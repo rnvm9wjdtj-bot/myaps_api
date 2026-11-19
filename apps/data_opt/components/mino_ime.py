@@ -498,10 +498,10 @@ class MoPushModel(PydanticModel):   # 对应 productionOrderVo
                     obl = []
                 otovl.append({
                     'equipmentFlag': '1',                           # 是否设备报工标志（0否 1是）
-                    # 'reportType': '0',                              # 报工类型（0 - 人工报工）
+                    # 'reportType': '0',                            # 报工类型（0 - 人工报工）
                     'sourceNo': orderwc['orderno'],                 # 外部工序任务单编号
                     'operationCode': orderwc['itemno'],             # 工序编码
-                    'workCenterCode': orderwc['workcenter'],        # 工作中心编码
+                    'workUnitCode': orderwc['workcenter'],          # 工作中心编码
                     'rowNumText': orderwc['sortno'],                # 工序顺序号
                     'plannedStartDateTime': orderwc['dt_start'],    # 计划开始时间
                     'plannedEndDateTime': orderwc['dt_end'],        # 计划结束时间
