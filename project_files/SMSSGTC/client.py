@@ -58,20 +58,20 @@ class MaterialPullModel(AcceptMaterial):
         cleaned_values['materialno'] = clean_value(values.get('materialno', ''))
         cleaned_values['description'] = clean_value(values.get('description', ''))
         cleaned_values['size'] = values.get('size')
-        cleaned_values['plant'] = pdv.MAT_PLANT
-        cleaned_values['planner'] = pdv.MAT_PLANNER
-        cleaned_values['fifo'] = pdv.MAT_FIFO
-        cleaned_values['leadday'] = pdv.MAT_LEADDAY_F
-        cleaned_values['expday'] = 0
-        cleaned_values['grday'] = 0
-        cleaned_values['abc'] = gc.AbcEnum.B
+        cleaned_values['plant'] = values.get('plant') or pdv.MAT_PLANT
+        cleaned_values['planner'] = values.get('planner') or pdv.MAT_PLANNER
+        cleaned_values['fifo'] = values.get('fifo') or pdv.MAT_FIFO
+        cleaned_values['leadday'] = values.get('leadday') or pdv.MAT_LEADDAY_F
+        cleaned_values['expday'] = values.get('expday') or 0
+        cleaned_values['grday'] = values.get('grday') or 0
+        cleaned_values['abc'] = values.get('abc') or gc.AbcEnum.B
         cleaned_values['candelay'] = values.get('candelay') or pdv.MAT_CANDELAY
         cleaned_values['lotsize'] = values.get('lotsize') or pdv.MAT_LOTSIZE
         cleaned_values['unit'] = values.get('unit', '')
         cleaned_values['price'] = values.get('price', 0)
         cleaned_values['groupno'] = values.get('groupno', '')
-        cleaned_values['type'] = gc.EfEnum.F
-        cleaned_values['phantom'] = gc.YesNoEnum.NO
+        cleaned_values['type'] = values.get('type') or gc.EfEnum.F
+        cleaned_values['phantom'] = values.get('phantom') or gc.YesNoEnum.NO
         values = cleaned_values
         return values
 
