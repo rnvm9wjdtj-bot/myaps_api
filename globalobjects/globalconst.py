@@ -142,6 +142,7 @@ class StaticString(str, Enum):
     RELEASE_SUCCESS = "✅"
     RELEASE_FAILED = "🚫"
     PLACEHOLDER_SENTINEL = "🈳❗"
+    PUSHING_MEMO = " 📤 正在推送..."
     ASSERT_CONNECTION = "未获得连接对象，请先注册"
     AUTH_AT = "_auth_at_"
     MERGE_ENTRIY_KEY = "_entries_"
