@@ -1932,6 +1932,45 @@ async def post_checkqty_report(
         return _error_response(e, "新增或修改班次报工失败")
 
 
+@rt.get(
+    "/v_checkqty_sum",
+    tags=["报表 - 计划日报"],
+    summary="获取计划日报",
+    description="按班次时点（CheckTime）时间范围获取计划日报"
+)
+async def get_checkqty_sum(
+    request: Request,
+    db_name: str = Query(MYAPS_MAIN_DB, examples={"default": {"value": MYAPS_MAIN_DB}}, description="账套"),
+    start_time: datetime = Query(None, description="班次时点起始时间"),
+    end_time: datetime = Query(None, description="班次时点结束时间"),
+):
+    log_api_request(request)
+    db_name = db_name.replace(" ", "")
+
+    from globalobjects.db_manager import build_safe_filter
+
+    if end_time and end_time.time() == datetime.min.time():
+        end_time = end_time.replace(hour=23, minute=59, second=59)
+
+    conditions = []
+    if start_time:
+        conditions.append(("CheckTime", ">=", start_time))
+    if end_time:
+        conditions.append(("CheckTime", "<=", end_time))
+    filter_string = build_safe_filter(conditions)
+    try:
+        result = await db_query(db_name=db_name, model_or_tablename="v_checkqty_sum", filter_string=filter_string)
+        return api_response(
+            status_code=status.HTTP_200_OK,
+            success=result.success,
+            message=result.message,
+            data=result.data,
+            meta=result.meta
+        )
+    except Exception as e:
+        return _error_response(e, "获取计划日报失败")
+
+
 ########################################################################
 # 模拟推送接收端点（仅限本机，调试用）
 ########################################################################
