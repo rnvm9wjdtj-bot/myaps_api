@@ -1631,22 +1631,25 @@ class ApsPayloadSponsor:
             supply_data = [AcceptSupply(**item).model_dump(exclude_none=True) for item in supply_data]
             
             # 首先删除该类型的所有供应记录
-            delete_result: MultiDbResult = await db_delete(db_names=dbs, model_or_tablename="t_supply", filter_string=f"`Type`='{type_}'")
+            # type_ 可能是枚举成员（gc.SupplyTypeEnum.ST）或字符串字面量（'ST'），
+            # 枚举成员 str() 得到 'SupplyTypeEnum.ST' 会导致 filter 不匹配，必须取 .value
+            type_value = type_.value if hasattr(type_, 'value') else type_
+            delete_result: MultiDbResult = await db_delete(db_names=dbs, model_or_tablename="t_supply", filter_string=f"`Type`='{type_value}'")
             
             # 然后新增这些供应记录
             if supply_data:
                 create_result: MultiDbResult = await db_bupsert(db_names=dbs, model_or_tablename="t_supply", data_list=supply_data)
                 if create_result.success:
-                    logger.success("刷新供应数据", f"type_{type_}", f"账套{dbs}")
+                    logger.success("刷新供应数据", f"type_{type_value}", f"账套{dbs}")
                 else:
-                    logger.fail("刷新供应数据", f"type_{type_}", create_result.message)
+                    logger.fail("刷新供应数据", f"type_{type_value}", create_result.message)
             else:
                 if delete_result.success:
-                    logger.success("刷新供应数据", f"type_{type_}", f"账套{dbs}")
+                    logger.success("刷新供应数据", f"type_{type_value}", f"账套{dbs}")
                 else:
-                    logger.fail("刷新供应数据", f"type_{type_}", delete_result.message)
+                    logger.fail("刷新供应数据", f"type_{type_value}", delete_result.message)
         except Exception as e:
-            logger.fail("刷新供应数据", f"type_{type_}", f"{e}")
+            logger.fail("刷新供应数据", f"type_{type_value}", f"{e}")
             raise e
 
 
