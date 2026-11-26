@@ -742,9 +742,9 @@ class AcceptSupply(BaseModel):
             except:
                 values["avail_qty"] = None
         
-        if values.get('type') in PL_OR_MO:
-            values['type'] = gc.SupplyTypeEnum.PL.value   # 如果外部输入的是MO则强制转换为PL，以适配后续工单推送相关逻辑
-            values['status'] = gc.OrderStatusEnum.CRE.value
+        # if values.get('type') in PL_OR_MO:
+            # values['type'] = gc.SupplyTypeEnum.PL.value   # 如果外部输入的是MO则强制转换为PL，以适配后续工单推送相关逻辑
+            # values['status'] = gc.OrderStatusEnum.CRE.value  # 旧逻辑：PL/MO 强制 status=CRE；新逻辑：合法 status 枚举值保留，非法值由下方 L750 兜底转 CRE
         if values.get('itemno') in gc.NONE_AND_EMPTY:
             values['itemno'] = pdv.ITEMNO
         if values.get("status") not in gc.OrderStatusEnum.__members__:
