@@ -46,6 +46,18 @@ def _coerce_to_str(values: Dict[str, Any], fields: List[str]) -> None:
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             values[field] = str(val)
 
+def _coerce_to_float(values: Dict[str, Any], field_defaults: Dict[str, float]) -> None:
+    """将指定字段容错转为 float，空串/None/非法值落到默认值，支持字符串形式浮点数"""
+    for field, default in field_defaults.items():
+        val = values.get(field)
+        if val is None or val == '' or val == 'None':
+            values[field] = default
+            continue
+        try:
+            values[field] = float(val)
+        except (TypeError, ValueError):
+            values[field] = default
+
 def _set_raw_input_data(self):
     if not hasattr(self, "_cached_raw_input_data"):
         return
@@ -630,21 +642,10 @@ class AcceptMatWcMold(BaseModel):
     @classmethod
     def model_valid(cls, values):
         _cache_raw_input_data(cls, values)
-        try:
-            # 先转换为 float 再转换为 int，支持字符串形式的浮点数（如 "30.00000000000000"）
-            values["fixsec"] = int(float(values["fixsec"]))  # 数据库该字段为整形
-        except:
-            values["fixsec"] = 0
-        try:
-            # 先转换为 float 再转换为 int，支持字符串形式的浮点数（如 "30.00000000000000"）
-            values["basesec"] = int(float(values["basesec"]))  # 数据库该字段为整形
-        except:
-            values["basesec"] = None
-        try:
-            # 先转换为 float 再转换为 int，支持字符串形式的浮点数（如 "30.00000000000000"）
-            values["priority"] = int(float(values["priority"]))  # 数据库该字段为整形
-        except:
-            values["priority"] = None
+        _coerce_to_float(values, {"fixsec": 0, "basesec": 0, "priority": 1, "worker": 0})
+        values["basesec"] = int(values["basesec"])
+        values["fixsec"] = int(values["fixsec"])
+        values["priority"] = int(values["priority"])
         if values.get("moldno") is None:
             values["moldno"] = ''
         return values

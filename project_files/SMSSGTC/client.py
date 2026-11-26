@@ -168,10 +168,15 @@ class WorkcenterMoldPullModel(AcceptMatWcMold):
         cleaned_values['workcenter'] = clean_value(values.get('workcenter', ''))
         cleaned_values['itemno'] = clean_value(values.get('itemno'))
         cleaned_values['moldno'] = values.get('moldno', '')
-        cleaned_values['basesec'] = values.get('basesec', 0)
-        cleaned_values['fixsec'] = values.get('fixsec', 0)
-        cleaned_values['priority'] = values.get('priority', 1)
-        cleaned_values['worker'] = values.get('worker', 0)
+        for _f, _d in (('basesec', 0), ('fixsec', 0), ('priority', 1), ('worker', 0)):
+            _v = values.get(_f)
+            if _v is None or _v == '' or _v == 'None':
+                cleaned_values[_f] = _d
+            else:
+                try:
+                    cleaned_values[_f] = float(_v)
+                except (TypeError, ValueError):
+                    cleaned_values[_f] = _d
         cleaned_values['memo'] = values.get('memo')
         return cleaned_values
 
