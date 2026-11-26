@@ -170,10 +170,12 @@ async def insert_to_staging_table(
     # 获取字段映射：Python字段名(小写) -> 数据库字段名(大驼峰)
     field_map = {}
     field_types = {}
+    field_defaults = {}
     for field in model_class._meta.fields_map.values():
         db_col_name = field.source_field if field.source_field else field.model_field_name
         field_map[field.model_field_name] = db_col_name
         field_types[field.model_field_name] = type(field).__name__
+        field_defaults[field.model_field_name] = field.default
     
     # 获取主键字段（确保配置已初始化）- 用于日志记录
     base_table_name = table_name.replace('_staging', '')
@@ -201,18 +203,18 @@ async def insert_to_staging_table(
                     try:
                         value = int(value)
                     except (ValueError, TypeError):
-                        pass
+                        value = field_defaults.get(key) or 0
                 elif field_type == 'FloatField':
                     try:
                         value = float(value)
                     except (ValueError, TypeError):
-                        pass
+                        value = field_defaults.get(key) or 0.0
                 elif field_type == 'DecimalField':
                     try:
                         from decimal import Decimal
                         value = Decimal(str(value))
                     except:
-                        pass
+                        value = field_defaults.get(key) or 0
                 elif field_type in ('CharField', 'TextField'):
                     if not isinstance(value, str):
                         value = str(value)
