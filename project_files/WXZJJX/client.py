@@ -50,6 +50,10 @@ async def task_confirm_workreport():
 
 
 
+@cron_task(hour=SCHEDULER_HOUR, minute=get_scheduler_minute(1))
+@async_service_operation(module="定时任务")
+async def task_confirm_workreport(description="确认报工"):
+    await ApsPayloadSponsor.confirm_workreport()
 #################################################################################
 # ⬇️ 数据库事件
 #################################################################################
