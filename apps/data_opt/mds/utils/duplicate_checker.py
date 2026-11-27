@@ -248,10 +248,16 @@ class DuplicateChecker:
             }
         
         pk_map = defaultdict(list)
+        no_pk_indices = []
         for idx, data in enumerate(data_list):
             pk_value = self._get_pk_value(data)
             if pk_value:
                 pk_map[pk_value].append(idx)
+            else:
+                no_pk_indices.append(idx)
+        
+        if no_pk_indices:
+            logger.warning(f"表={self.table_name} 有{len(no_pk_indices)}条记录主键字段含空值，将作为新数据插入(无法查重)")
         
         internal_duplicates = []
         for pk_value, indices in pk_map.items():
@@ -360,6 +366,13 @@ class DuplicateChecker:
                     "pk_value": dup_info["pk_value"],
                     "duplicate_count": dup_info["count"]
                 })
+        
+        for idx in no_pk_indices:
+            unique_data.append({
+                "index": idx,
+                "data": data_list[idx],
+                "pk_value": None
+            })
         
         return {
             "unique": unique_data,
