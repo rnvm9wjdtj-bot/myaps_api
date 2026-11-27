@@ -19,6 +19,7 @@ dist/
 .arts/
 .codeartsdoer/
 .codegraph/
+.security/
 *.suo
 *.ntvs*
 *.njsproj
