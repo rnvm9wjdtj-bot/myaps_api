@@ -8,6 +8,7 @@ from collections import defaultdict
 from enum import Enum
 
 from apps.data_opt.mds.staging_cleaner import STAGING_TABLE_CONFIG, STAGING_MODEL_MAPPING, ensure_config_initialized
+from apps.data_opt.mds._base import StagingStatus
 from globalobjects import logger as log_config, globalconst as gc
 
 logger = log_config.get_logger(__name__)
@@ -517,7 +518,7 @@ async def apply_dedup_strategy(
                 if removing_records:
                     # 将removing记录恢复为pending状态
                     for record in removing_records:
-                        await record.update_from_dict({_status: StagingStatus.PENDING}).save()
+                        await record.update_from_dict({'_status': StagingStatus.PENDING}).save()
                     logger.info(f"removing状态恢复为pending: {pk_value}, 共{len(removing_records)}条")
                     # 从existing_records中移除removing记录
                     existing_records = [r for r in existing_records if getattr(r, '_status', None) != 'removing']
@@ -587,7 +588,7 @@ async def apply_dedup_strategy(
             if removing_records:
                 # 将removing记录恢复为pending状态
                 for record in removing_records:
-                    await record.update_from_dict({_status: StagingStatus.PENDING}).save()
+                    await record.update_from_dict({'_status': StagingStatus.PENDING}).save()
                 logger.info(f"removing状态恢复为pending: {pk_value}, 共{len(removing_records)}条")
                 # 从existing_records中移除removing记录（已恢复为pending，会被覆盖）
                 existing_records = [r for r in existing_records if getattr(r, '_status', None) != 'removing']

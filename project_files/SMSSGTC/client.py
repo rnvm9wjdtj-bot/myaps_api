@@ -20,7 +20,7 @@ from apps.data_opt.components.qingflow import (
 from .._base import (
     get_scheduler_minute, async_rate_limit, CacheItem,
     ApsPayloadSponsor, EventResultPoster, CLIENT_LOGGER, standard_response, get_session, get_async_session, event_batch_handler,
-    cron_task, add_basic_auth_requests, db_delete, db_bupsert, db_query, PROJECT_JSON_FILE, pdv,
+    cron_task, add_basic_auth_requests, db_delete, db_bupsert, db_query, db_update_by_index, PROJECT_JSON_FILE, pdv,
     TSupply, batch_service_operation, async_service_operation
 )
 
@@ -482,8 +482,8 @@ async def _push_outplan_single(event_data: dict, _aps: ApsPayloadSponsor, _erp: 
             CLIENT_LOGGER.fail("推送出库通知单", supplyno, f"内层CODE={inner_code}, MSG={msg}")
 
     except asyncio.TimeoutError:
-        await _erp.rs_release_failed(rsno=supplyno, msg=f"WMS请求超时，超过{timeout}秒", msg_from='WMS')
-        CLIENT_LOGGER.fail("推送出库通知单", supplyno, f"WMS请求超时，超过{timeout}秒")
+        await _erp.rs_release_failed(rsno=supplyno, msg=f"WMS请求超时，超过{WMS_TOTAL_TIMEOUT}秒", msg_from='WMS')
+        CLIENT_LOGGER.fail("推送出库通知单", supplyno, f"WMS请求超时，超过{WMS_TOTAL_TIMEOUT}秒")
 
     except Exception as e:
         await _erp.rs_release_failed(rsno=supplyno, msg=str(e)[:64], push_data=payload, msg_from='WMS')
