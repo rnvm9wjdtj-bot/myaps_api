@@ -536,7 +536,11 @@ async def apply_dedup_strategy(
                     all_same = False
                 
                 if all_same:
-                    # 内容相同，跳过
+                    # 内容相同，跳过；但清理已存在的重复记录（只保留第一条）
+                    if len(existing_records) > 1:
+                        for record in existing_records[1:]:
+                            await record.delete()
+                        logger.info(f"清理重复记录(内部重复+内容相同): {pk_value}, 删除{len(existing_records)-1}条")
                     handled_data.append({
                         "data": new_data,
                         "reason": "内部重复+内容相同，跳过",
@@ -607,7 +611,11 @@ async def apply_dedup_strategy(
                 all_same = False
             
             if all_same:
-                # 所有已存在记录内容都相同，跳过覆盖
+                # 所有已存在记录内容都相同，跳过覆盖；但清理已存在的重复记录（只保留第一条）
+                if len(existing_records) > 1:
+                    for record in existing_records[1:]:
+                        await record.delete()
+                    logger.info(f"清理重复记录(内容相同): {pk_value}, 删除{len(existing_records)-1}条")
                 handled_data.append({
                     "data": new_data,
                     "reason": f"内容相同，跳过覆盖",
