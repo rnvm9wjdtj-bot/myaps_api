@@ -31,31 +31,43 @@ async def validate_material_type_e_rules(cleaner, data, staging_id):
     errors = []
     materialno = data.get("materialno")
     if materialno:
-        # 校验工艺路线存在（从缓冲表查找）
-        mat_wc_exists = await TMatWcStaging.filter(materialno=materialno).exists()
-        if not mat_wc_exists:
-            errors.append(cleaner._create_error(
-                staging_id, ErrorType.BUSINESS_RULE, 
-                ["materialno", "type"],
-                materialno, "自制件必须有工艺路线"
-            ))
-        # 校验BOM存在（从缓冲表查找）
-        bom_exists = await TMatWcBomStaging.filter(productno=materialno).exists()
-        if not bom_exists:
-            errors.append(cleaner._create_error(
-                staging_id, ErrorType.BUSINESS_RULE, 
-                ["materialno", "type"],
-                materialno, "自制件必须有BOM"
-            ))
-        # 校验产线版本存在（从缓冲表查找）
-        matver_exists = await TMatVerStaging.filter(materialno=materialno).exists()
-        if not matver_exists:
-            if not pdv.staging_auto_matver:
+        try:
+            # 校验工艺路线存在（从缓冲表查找）
+            mat_wc_exists = await TMatWcStaging.filter(materialno=materialno).exists()
+            if not mat_wc_exists:
+                # logger.warning(
+                #     f"[E类联检诊断-工艺路线] materialno={materialno!r} "
+                #     f"pytype={type(materialno).__name__} staging_id={staging_id} "
+                #     f"mat_wc_staging_count=0"
+                # )
                 errors.append(cleaner._create_error(
-                    staging_id, ErrorType.BUSINESS_RULE,
+                    staging_id, ErrorType.BUSINESS_RULE, 
                     ["materialno", "type"],
-                    materialno, "自制件必须有产线版本"
+                    materialno, "自制件必须有工艺路线"
                 ))
+            # 校验BOM存在（从缓冲表查找）
+            bom_exists = await TMatWcBomStaging.filter(productno=materialno).exists()
+            if not bom_exists:
+                errors.append(cleaner._create_error(
+                    staging_id, ErrorType.BUSINESS_RULE, 
+                    ["materialno", "type"],
+                    materialno, "自制件必须有BOM"
+                ))
+            # 校验产线版本存在（从缓冲表查找）
+            matver_exists = await TMatVerStaging.filter(materialno=materialno).exists()
+            if not matver_exists:
+                if not pdv.staging_auto_matver:
+                    errors.append(cleaner._create_error(
+                        staging_id, ErrorType.BUSINESS_RULE,
+                        ["materialno", "type"],
+                        materialno, "自制件必须有产线版本"
+                    ))
+        except Exception as e:
+            logger.error(
+                f"[E类联检] 数据库查询异常，中止本校验项: "
+                f"materialno={materialno!r} staging_id={staging_id} error={str(e)}"
+            )
+            raise
     return errors
 
 

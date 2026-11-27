@@ -219,7 +219,7 @@ class DuplicateChecker:
             return True, None
         except Exception as e:
             logger.error(f"检测重复失败: {str(e)}")
-            return True, None
+            raise
     
     async def batch_check_duplicates(
         self,
@@ -314,7 +314,7 @@ class DuplicateChecker:
                     logger.error(f"批量查询已存在记录失败: {str(e)}")
                     import traceback
                     logger.error(traceback.format_exc())
-                    existing_map = {}
+                    raise
             else:
                 logger.warning(f"无有效主键值，跳过批量查询")
                 existing_map = {}

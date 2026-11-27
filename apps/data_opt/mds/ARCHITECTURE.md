@@ -311,6 +311,8 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 
 钩子产出的错误通过 `context['batch_errors']` 传递给 `process_staging`，与逐条校验错误合并。`bom_structure_error` 视为合规错误（阻断同步），`bom_structure_warning` 仅警告不阻断。
 
+`validate_material_type_e_rules` 内三处 `.exists()` 查询包在 `try/except` 中，DB 异常 `logger.error` 后 `raise`（不静默返回空 `errors` 制造假阴性"校验通过"），由 `process_staging` 单条 `try/except` 兜底置 `compliance_error`。详见 [14.8 异常处理约定](#148-异常处理约定不静默返回假阴性)。
+
 ### 6.6 产线版本自动补充
 
 #### 6.6.1 两条路径
@@ -408,6 +410,19 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 同一批次内含相同业务主键的多条记录：
 - `overwrite`：保留最后一条，前面的跳过
 - `skip` / `reject`：全部视为重复
+
+### 7.5 重复记录清理（`overwrite` 跳过分支）
+
+`overwrite` 策略判定"内容相同 → 跳过覆盖"时，若 DB 中已存在多条相同业务主键的记录（`len(existing_records) > 1`，属历史瞬断或唯一约束未生效遗留的脏数据），主动物理删除多余记录只保留第一条：
+
+| 触发分支 | 位置 | 日志关键词 |
+|---------|------|-----------|
+| 内部重复 + 内容相同 | `duplicate_checker.py:538` | `清理重复记录(内部重复+内容相同)` |
+| 缓冲表已存在 + 内容相同 | `duplicate_checker.py:613` | `清理重复记录(内容相同)` |
+
+**与覆盖分支的收敛**：内容不同走覆盖时由 `delete_existing_records` 在路由层全删再插；内容相同走跳过时由本逻辑清理重复。两分支都收敛到"DB 中无重复记录"。
+
+**安全前提**：`existing_records` 已在 `:524`/`:598` 过滤掉 `removing` 状态记录，删除不会误伤待恢复记录。删除逐条 `await record.delete()` 无事务包裹，staging 为缓冲表影响有限；若历史脏数据量大建议改批量 `Model.filter(...).delete()`。
 
 ---
 
@@ -724,6 +739,22 @@ apps/data_opt/mds/
 
 多账套同步时，**先同步所有账套（不更新状态），再统一更新缓冲表状态**。避免某账套成功后状态被改，另一账套失败时无法重试。
 
+### 14.8 异常处理约定（不静默返回假阴性）
+
+DB 查询/校验异常**禁止静默吞掉返回"无重复/无已存在/校验通过"等假阴性结果**，必须 `raise` 向上抛出由调用方兜底。假阴性会让重复数据被当唯一插入、OVERWRITE 漏删产生重复、E 类联检漏报，污染缓冲表与下游。
+
+| 异常点 | 旧行为（假阴性） | 新行为 | 兜底层 |
+|--------|----------------|--------|--------|
+| `check_duplicate` | `return True, None`（当作无重复） | `raise` | `process_staging` 单条 `try/except` → `compliance_error` |
+| `batch_check_duplicates` | `existing_map = {}`（当作 DB 无已存在） | `raise` | 路由层 `try/except` → `success=0` 整批失败 |
+| `validate_material_type_e_rules` | 三处 `.exists()` 任一抛错则漏过 E 类联检 | `try/except` + `raise` | `process_staging` 单条 `try/except` → `compliance_error` |
+
+**取舍**：
+- 单条记录异常 → 标 `compliance_error`，不影响整批其他记录（`process_staging:1016` 兜底）
+- 整批查询异常（`batch_check_duplicates`）→ 整批返回 `success=0`，而非半成功留下重复数据
+
+**与 AGENTS.md 数据获取异常约定一致**：失败 `raise Exception`，调用方外层 `except Exception` 统一兜底，不在内层静默返回 `None`/空集合。
+
 ---
 
 ## 15. 维护操作手册
@@ -844,6 +875,7 @@ apps/data_opt/mds/
 | `ManualRemoveMode` 新增模式 | ① 三个删除接口（`/clear`、`/delete`、`/batch_delete`）的分支 ② `.env.example` 文档 |
 | `TABLE_PROCESS_ORDER` 调整 | ① `/validate_all` 与 `/sync_all` 顺序 ② 确保外键依赖先于引用方 |
 | `SYSTEM_RUNTIME_CONFIG` 改动 | ① 各路由的 `batch_size`/`page_size`/`limit` 默认值兜底 ② 前端运行时配置 |
+| 去重/校验异常处理改动 | ① `check_duplicate`/`batch_check_duplicates`/`validate_material_type_e_rules` 三处异常分支保持 `raise` 不退化为静默返回 ② `process_staging:1016` 单条兜底是否仍捕获 ③ 路由层 `try/except` 是否仍返回 `success=0` |
 
 ### 15.5 代码陷阱索引
 
@@ -861,6 +893,8 @@ apps/data_opt/mds/
 | `compare_content` 大小写不敏感 | `duplicate_checker.py:84` | 字符串字段比对 `.lower()`，数值型字符串自动转 float。改比对逻辑时注意此规范化 |
 | `staging_tables.sql` 优先 | `model_diff.py:382` | 表不存在时优先从 `scripts/migrate/staging/staging_tables.sql` 加载完整建表脚本（含索引/注释/触发器），脚本不存在才降级动态生成。新增表时建议同步更新此 SQL 文件 |
 | `_TABLES_COLUMNS_CONFIG` extra field `after` | `config_generator.py:366` | 不在 `proto_model._meta.fields_map` 的字段（如 StagingModel 自身新增）需在 `override` 用 `after` 定位插入，未指定 `after` 追加到列尾。漏配会丢失列 |
+| 假阴性异常吞掉 | `duplicate_checker.py:220,313` + `validators.py:65` | DB 查询异常曾静默返回"无重复/无已存在/校验通过"导致脏数据流入下游。现三处均 `raise`，由 `process_staging` 单条兜底置 `compliance_error` 或路由层返回 `success=0`。改异常分支时勿退化为静默返回 |
+| `overwrite` 跳过分支清理重复 | `duplicate_checker.py:538,613` | `overwrite` 内容相同跳过时若 `existing_records>1` 主动删多余记录只留首条，修复历史瞬断遗留重复。`existing_records` 已过滤 `removing` 记录，删除安全 |
 
 ### 15.6 测试入口
 
@@ -872,6 +906,8 @@ apps/data_opt/mds/
 **新增 MDS 测试建议**：
 - 校验逻辑：mock `STAGING_TABLE_CONFIG` + `DataCleaner.validate_from_config`，覆盖必填/枚举/范围/外键/重复/钩子
 - 去重策略：`apply_dedup_strategy` 三策略 × partial/full 两模式，含 removing 恢复场景
+- 重复记录清理：`overwrite` 内容相同跳过时构造 `existing_records>1`，验证多余记录被删、首条保留、`handled_data` 中 `action=skip`
+- 异常处理约定：mock DB 抛错验证 `check_duplicate`/`batch_check_duplicates`/`validate_material_type_e_rules` 三处均 `raise` 而非静默返回假阴性
 - 同步：mock `db_bupsert`，覆盖 incremental/refresh、单/多账套、removing 处理、冲突键去重
 - 迁移：`ModelDiffer.diff` 表不存在/表已存在/字段新增三场景
 
