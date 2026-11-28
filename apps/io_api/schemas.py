@@ -39,6 +39,18 @@ def _cache_raw_input_data(cls, values: Dict[str, Any]) -> Dict[str, Any]:
         cls._cached_raw_input_data = filtered_values
     return values
 
+
+
+_EMPTY_STR_TOKENS = {"", "NONE", "NULL"}
+
+def _is_empty(val) -> bool:
+    """统一空值判定：None / 空串 / "none"/"null" 各类大小写写法"""
+    if val is None:
+        return True
+    if isinstance(val, str) and val.upper() in _EMPTY_STR_TOKENS:
+        return True
+    return False
+
 def _coerce_to_str(values: Dict[str, Any], fields: List[str]) -> None:
     """将指定字段的 int/float 值转为 str，容错外部系统传数字而非字符串"""
     for field in fields:
@@ -46,17 +58,20 @@ def _coerce_to_str(values: Dict[str, Any], fields: List[str]) -> None:
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             values[field] = str(val)
 
-def _coerce_to_float(values: Dict[str, Any], field_defaults: Dict[str, float]) -> None:
-    """将指定字段容错转为 float，空串/None/非法值落到默认值，支持字符串形式浮点数"""
+def _coerce_to_num(values: Dict[str, Any], field_defaults: Dict[str, Any], target_type: type = float) -> None:
+    """将指定字段容错转为数值，支持字符串形式浮点数。
+    空值（None/空串/"none"/"null" 各类写法）落到 default，其他非法值落到 None。
+    target_type=float 返回 float；target_type=int 先 float 再 int（兼容 "30.00000000000000"）。"""
     for field, default in field_defaults.items():
         val = values.get(field)
-        if val is None or val == '' or val == 'None':
+        if _is_empty(val):
             values[field] = default
             continue
         try:
-            values[field] = float(val)
+            num = float(val)
+            values[field] = int(num) if target_type is int else num
         except (TypeError, ValueError):
-            values[field] = default
+            values[field] = None
 
 def _set_raw_input_data(self):
     if not hasattr(self, "_cached_raw_input_data"):
@@ -342,7 +357,7 @@ class AcceptMatWc(BaseModel):
     offsetsec: int = Field(0, description='偏置+/-(秒)', example=0)
     lotsize: float = Field(0.0, description='批量大小', example=0.0)
     lotsec: int = Field(0, description='批量时间(秒)', example=0)
-    rate: float = Field(pdv.MATWC_RATE, ge=0, description='配比', example=pdv.MATWC_RATE)
+    rate: float = Field(pdv.MATWC_RATE, gt=0, description='配比', example=pdv.MATWC_RATE)
     memo: Optional[str] = Field(None, max_length=255, description='备注', example="标准工序")
     _raw_input_data: Dict[str, Any] = PrivateAttr(default=None)
 
@@ -381,34 +396,7 @@ class AcceptMatWc(BaseModel):
             values["sortno"] = None
         if values.get("itemno") in gc.NONE_AND_EMPTY and "sortno" in values:
             values["itemno"] = f"{pdv.itemno_prefix}{values['sortno']:0{pdv.itemno_width}d}"
-        try:
-            values["basesec"] = float(values["basesec"])
-        except:
-            values["basesec"] = None
-        try:
-            # 先转换为 float 再转换为 int，支持字符串形式的浮点数（如 "30.00000000000000"）
-            values["offsetsec"] = int(float(values["offsetsec"]))
-        except:
-            if values.get("offsetsec") in gc.NONE_AND_EMPTY:
-                values["offsetsec"] = 0
-            else:
-                values["offsetsec"] = None
-        try:
-            # 先转换为 float 再转换为 int，支持字符串形式的浮点数（如 "30.00000000000000"）
-            values["fixqty"] = int(float(values["fixqty"]))
-        except:
-            if values.get("fixqty") in gc.NONE_AND_EMPTY:
-                values["fixqty"] = 0
-            else:
-                values["fixqty"] = None
-        try:
-            # 先转换为 float 再转换为 int，支持字符串形式的浮点数（如 "30.00000000000000"）
-            values["fixsec"] = int(float(values["fixsec"]))
-        except:
-            if values.get("fixsec") in gc.NONE_AND_EMPTY:
-                values["fixsec"] = 0
-            else:
-                values["fixsec"] = None
+        _coerce_to_num(values, {"offsetsec": 0, "fixqty": 0, "fixsec": 0, "basesec": None}, target_type=int)
         if values.get("sf") in gc.NONE_AND_EMPTY:
             values["sf"] = gc.SfEnum.F
         return values
@@ -642,10 +630,8 @@ class AcceptMatWcMold(BaseModel):
     @classmethod
     def model_valid(cls, values):
         _cache_raw_input_data(cls, values)
-        _coerce_to_float(values, {"fixsec": 0, "basesec": 0, "priority": 1, "worker": 0})
-        values["basesec"] = int(values["basesec"])
-        values["fixsec"] = int(values["fixsec"])
-        values["priority"] = int(values["priority"])
+        _coerce_to_num(values, {"fixsec": 0, "basesec": 0, "priority": 1}, target_type=int)
+        _coerce_to_num(values, {"worker": 0})
         if values.get("moldno") is None:
             values["moldno"] = ''
         return values
