@@ -212,16 +212,16 @@ STAGING_TABLE_CONFIG = {
                 "value_field": "moldno",
                 "label_field": "moldname"
             },
-            {
-                "field": "itemno",
-                "model": TMatWcStaging,
-                "display_name": "工艺路线",
-                "conditions": [
-                    {"local": "materialno", "foreign": "materialno"},
-                    {"local": "workcenter", "foreign": "workcenter"},
-                    {"local": "itemno", "foreign": "itemno"}
-                ]
-            },
+            # {
+            #     "field": "itemno",
+            #     "model": TMatWcStaging,
+            #     "display_name": "工艺路线",
+            #     "conditions": [
+            #         {"local": "materialno", "foreign": "materialno"},
+            #         {"local": "workcenter", "foreign": "workcenter"},
+            #         {"local": "itemno", "foreign": "itemno"}
+            #     ]
+            # },
         ],
         "display_name": "机台模具关联",
         "validator": lambda cleaner, data, staging_id: cleaner.validate_mat_wc_mold(data, staging_id),
