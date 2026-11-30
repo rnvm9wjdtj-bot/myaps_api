@@ -624,6 +624,12 @@ window.__i18n_zh_CN__ = {
     'mds.validation.processing': '校验中',
     'mds.validation.failed': '校验失败',
     'mds.validation.progress': '已处理 {current}/{total}',
+    'mds.validation.inProgress': '校验进行中，请稍候',
+    'mds.validation.noValidatable': '没有可校验的记录',
+    'mds.validation.interrupted': '校验中断（已处理{count}条）',
+    'mds.validation.versionMismatch': '后端不支持续扫（缺少 next_cursor），本次仅处理单轮，请确认前后端版本一致',
+    'mds.validation.remainingHint': '还有 {count} 条记录未校验，请再次点击校验',
+    'mds.validation.allIncomplete': '单次处理已达预算，部分表未校验，请再次点击',
     'mds.validation.rulesTitle': '校验规则',
     'mds.validation.noRules': '暂无校验规则',
     

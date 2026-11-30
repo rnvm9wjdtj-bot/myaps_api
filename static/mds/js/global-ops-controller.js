@@ -222,10 +222,13 @@ var GlobalOpsController = (function() {
                 
                 if (result.success === 1) {
                     var stats = result.data[m.key] || {};
-                    var successCount = state.operationType === 'validate' 
-                        ? (stats.processed || 0) 
+                    var isValidate = state.operationType === 'validate';
+                    var successCount = isValidate 
+                        ? (stats.relation_pass || 0) 
                         : (stats.synced || 0);
-                    var failedCount = stats.failed || 0;
+                    var failedCount = isValidate
+                        ? ((stats.relation_error || 0) + (stats.compliance_error || 0))
+                        : (stats.failed || 0);
                     
                     state.executionResults[m.key] = {
                         success: successCount,
@@ -235,6 +238,9 @@ var GlobalOpsController = (function() {
                     
                     updateModuleStatus(m.key, 'success', successCount, failedCount);
                     addLog(m.name + ' 完成: 成功 ' + successCount + ', 失败 ' + failedCount, 'success');
+                    if (isValidate && stats.incomplete) {
+                        addLog(m.name + ' 未完成（受单次处理预算限制），剩余 ' + (stats.remaining || 0) + ' 条，可再次执行', 'warning');
+                    }
                 } else {
                     throw new Error(result.message || '执行失败');
                 }

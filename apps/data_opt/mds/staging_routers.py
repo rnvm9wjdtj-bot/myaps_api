@@ -241,6 +241,8 @@ async def validate_staging(
     request: Request,
     table_name: str,
     batch_size: int = Query(None, description="每批处理数量"),
+    max_batches: int = Query(None, ge=1, le=1000, description="单次请求最大批次数"),
+    after_staging_id: int = Query(0, ge=0, description="起始游标，仅校验 _staging_id 大于该值的记录（跨请求续扫）"),
     db_name: str = Query(THIS_DB_NAME, description="账套")
 ):
     """校验指定缓冲表中的待处理数据"""
@@ -248,7 +250,11 @@ async def validate_staging(
         if batch_size is None:
             batch_size = SYSTEM_RUNTIME_CONFIG["validateBatchSize"]
         processor = StagingProcessor(db_name)
-        stats = await processor.process_staging(table_name, batch_size)
+        stats = await processor.process_staging(
+            table_name, batch_size,
+            max_batches=100 if max_batches is None else max_batches,
+            after_staging_id=after_staging_id
+        )
         
         return standard_response(
             success=1,
@@ -264,25 +270,67 @@ async def validate_staging(
 async def validate_all_staging(
     request: Request,
     batch_size: int = Query(None, description="每批处理数量"),
+    max_batches: int = Query(None, ge=1, le=1000, description="单轮续扫最大批次数"),
+    max_total_batches: int = Query(None, ge=1, le=10000, description="单次请求所有表合计最大批次数（默认100，防止单请求过长）"),
     db_name: str = Query(THIS_DB_NAME, description="账套"),
     table_name: Optional[str] = Query(None, description="指定模块表名，为空则处理全部")
 ):
-    """按依赖顺序校验所有缓冲表数据，支持指定单个模块"""
+    """按依赖顺序校验所有缓冲表数据，支持指定单个模块；每表自动推进游标直至校验完或达到单请求总预算"""
     try:
         if batch_size is None:
             batch_size = SYSTEM_RUNTIME_CONFIG["validateBatchSize"]
+        max_batches_val = 100 if max_batches is None else max_batches
+        total_quota = 100 if max_total_batches is None else max_total_batches
         processor = StagingProcessor(db_name)
         all_stats = {}
         
         tables_to_process = [table_name] if table_name else TABLE_PROCESS_ORDER
+        stat_keys = ("relation_pass", "relation_error", "compliance_error", "synced", "filled", "scanned")
         
+        used_batches = 0
+        incomplete = False
         for tbl in tables_to_process:
-            stats = await processor.process_staging(tbl, batch_size)
-            all_stats[tbl] = stats
+            merged = {k: 0 for k in stat_keys}
+            merged["batches"] = 0
+            merged["remaining"] = 0
+            merged["next_cursor"] = 0
+            after_id = 0
+            remaining = 0
+            if used_batches >= total_quota:
+                merged["incomplete"] = True
+                incomplete = True
+                all_stats[tbl] = merged
+                continue
+            # 游标推进：单请求内对每表循环续扫，直到剩余为 0、游标不再前进或总预算耗尽
+            while used_batches < total_quota:
+                budget = min(max_batches_val, total_quota - used_batches)
+                stats = await processor.process_staging(
+                    tbl, batch_size,
+                    max_batches=budget,
+                    after_staging_id=after_id
+                )
+                used_batches += stats.get("batches") or 0
+                merged["batches"] += stats.get("batches") or 0
+                for k in stat_keys:
+                    merged[k] += stats.get(k) or 0
+                next_cursor = stats.get("next_cursor") or 0
+                remaining = stats.get("remaining") or 0
+                scanned = stats.get("scanned") or 0
+                if scanned > 0 and next_cursor <= after_id:
+                    break
+                after_id = next_cursor
+                if scanned == 0 or remaining == 0:
+                    break
+            merged["remaining"] = remaining
+            merged["next_cursor"] = after_id
+            merged["incomplete"] = used_batches >= total_quota and remaining > 0
+            if merged["incomplete"]:
+                incomplete = True
+            all_stats[tbl] = merged
         
         return standard_response(
             success=1,
-            message="校验完成",
+            message="校验完成" if not incomplete else "单次处理已达预算，部分数据未校验，请再次点击",
             data=all_stats
         )
     except Exception as e:

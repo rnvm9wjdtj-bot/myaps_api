@@ -623,6 +623,12 @@ window.__i18n_en_US__ = {
     'mds.validation.processing': 'Validating',
     'mds.validation.failed': 'Validation failed',
     'mds.validation.progress': 'Processed {current}/{total}',
+    'mds.validation.inProgress': 'Validation in progress, please wait',
+    'mds.validation.noValidatable': 'No validatable records',
+    'mds.validation.interrupted': 'Validation interrupted ({count} records processed)',
+    'mds.validation.versionMismatch': 'Backend does not support resume scanning (missing next_cursor), only one round processed this time. Please check frontend/backend version consistency',
+    'mds.validation.remainingHint': '{count} records not yet validated, please click validate again',
+    'mds.validation.allIncomplete': 'Single-run budget reached, some tables not validated, please click again',
     'mds.validation.rulesTitle': 'Validation Rules',
     'mds.validation.noRules': 'No validation rules',
     

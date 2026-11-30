@@ -1,6 +1,6 @@
 import re
 
-from ._base import ErrorType
+from ._base import ErrorType, VALIDATION_STATUSES
 from .staging_models import (
     ValidationError, TransformRule,
     TMaterialStaging, TWorkcenterStaging, TMatVerStaging,
@@ -170,9 +170,9 @@ async def bom_structure_check_hook(processor, table_name: str, context: dict) ->
         SELECT "_staging_id", "ProductNo", "MaterialNo", "Qty", "MatVer", "ItemNo",
                "ProductUnit", "MaterialUnit"
         FROM t_mat_wc_bom_staging 
-        WHERE "_status" IN ('pending', 'relation_pass')
+        WHERE "_status" = ANY($1::text[])
     '''
-    result = await conn.execute_query(query)
+    result = await conn.execute_query(query, (list(VALIDATION_STATUSES),))
     records = result[1] if result[1] else []
     
     if not records:
@@ -359,9 +359,9 @@ async def mat_wc_route_check_hook(processor, table_name: str, context: dict) -> 
     query = '''
         SELECT "_staging_id", "MaterialNo", "MatVer", "ItemNo", "SortNo", "WorkCenter"
         FROM t_mat_wc_staging 
-        WHERE "_status" IN ('pending', 'relation_pass')
+        WHERE "_status" = ANY($1::text[])
     '''
-    result = await conn.execute_query(query)
+    result = await conn.execute_query(query, (list(VALIDATION_STATUSES),))
     records = result[1] if result[1] else []
     
     if not records:

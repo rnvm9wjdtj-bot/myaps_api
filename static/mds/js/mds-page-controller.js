@@ -17,6 +17,9 @@ class MDSPageController {
         this.nullFields = new Set();
         this.pendingFile = null;
         
+        // 校验进行中标志，防止重复点击并发校验同一批数据
+        this._validating = false;
+        
         // 外键选项缓存
         this.fkOptionsCache = new Map();
         
@@ -523,82 +526,118 @@ class MDSPageController {
     }
     
     async validateData() {
-        const pendingCount = await this.getPendingCount();
-        if (pendingCount === 0) {
-            showMessage('没有待处理的记录', 'warning');
+        if (this._validating) {
+            showMessage(typeof i18n !== 'undefined' ? i18n.t('mds.validation.inProgress') : '校验进行中，请稍候', 'warning');
             return;
         }
-        
-        const confirmMsg = typeof i18n !== 'undefined' ? 
-            i18n.t('mds.validation.confirmStart') : 
-            '缺失的字段值将自动填充为默认值，确定开始校验吗？';
-        
-        if (!confirm(confirmMsg)) {
-            return;
-        }
-        
-        const progressTitle = typeof i18n !== 'undefined' ? i18n.t('mds.validation.processing') : '校验中';
-        showProgress(progressTitle, pendingCount);
-        
-        let totalValidated = 0;
-        let totalRejected = 0;
-        let totalFilled = 0;
-        let processed = 0;
-        
-        while (true) {
+        this._validating = true;
+        try {
+            const confirmMsg = typeof i18n !== 'undefined' ? 
+                i18n.t('mds.validation.confirmStart') : 
+                '缺失的字段值将自动填充为默认值，确定开始校验吗？';
+            
+            if (!confirm(confirmMsg)) {
+                return;
+            }
+            
+            const progressTitle = typeof i18n !== 'undefined' ? i18n.t('mds.validation.processing') : '校验中';
+            showProgress(progressTitle, 1);
             setProgressIndeterminate(true);
             
             const batchSize = this.runtimeConfig.validateBatchSize || 200;
-            const response = await callApi(`/validate/${this.tableKey}?batch_size=${batchSize}`, 'POST');
+            const maxRounds = 200;
+            
+            let afterId = 0;
+            let totalValidated = 0;
+            let totalRejected = 0;
+            let totalFilled = 0;
+            let totalScanned = 0;
+            let lastRemaining = 0;
+            let versionMismatch = false;
+            let guard = 0;
+            
+            // 游标推进：每次请求从上次 _staging_id 之后续扫，直到剩余为 0 或游标不再前进
+            while (guard < maxRounds) {
+                guard += 1;
+                const response = await callApi(`/validate/${this.tableKey}?batch_size=${batchSize}&after_staging_id=${afterId}`, 'POST');
+                
+                if (response.success !== 1) {
+                    setProgressIndeterminate(false);
+                    hideProgress();
+                    if (totalScanned > 0) {
+                        this.dataTable.refresh();
+                        this.statusCard.refresh();
+                        const interruptedMsg = typeof i18n !== 'undefined' ? 
+                            i18n.t('mds.validation.interrupted', {count: totalScanned}) : 
+                            `校验中断（已处理${totalScanned}条）`;
+                        const failedMsg = typeof i18n !== 'undefined' ? 
+                            i18n.t('mds.validation.failed') : '校验失败';
+                        showMessage(`${interruptedMsg}: ${response.message || failedMsg}`, 'danger');
+                    } else {
+                        const failedMsg = typeof i18n !== 'undefined' ? 
+                            i18n.t('mds.validation.failed') : '校验失败';
+                        showMessage(response.message || failedMsg, 'danger');
+                    }
+                    return;
+                }
+                
+                const stats = response.data || {};
+                totalValidated += stats.relation_pass || 0;
+                totalRejected += (stats.relation_error || 0) + (stats.compliance_error || 0);
+                totalFilled += stats.filled || 0;
+                totalScanned += stats.scanned || 0;
+                lastRemaining = stats.remaining || 0;
+                
+                // 旧后端不支持续扫：单轮结束，避免重复请求同一批数据
+                if (typeof stats.next_cursor !== 'number') {
+                    versionMismatch = true;
+                    break;
+                }
+                // 防死循环：有扫描但游标未前进，立即退出
+                if ((stats.scanned || 0) > 0 && stats.next_cursor <= afterId) {
+                    break;
+                }
+                afterId = stats.next_cursor;
+                if ((stats.scanned || 0) === 0 || lastRemaining === 0) {
+                    break;
+                }
+            }
             
             setProgressIndeterminate(false);
+            hideProgress();
             
-            if (response.success !== 1) {
-                hideProgress();
-                showMessage(response.message || '校验失败', 'danger');
-                break;
+            if (versionMismatch) {
+                const mismatchMsg = typeof i18n !== 'undefined' ? 
+                    i18n.t('mds.validation.versionMismatch') : 
+                    '后端不支持续扫（缺少 next_cursor），本次仅处理单轮，请确认前后端版本一致';
+                showMessage(mismatchMsg, 'warning');
             }
             
-            const stats = response.data;
-            const batchValidated = stats.relation_pass || 0;
-            const batchRejected = (stats.relation_error || 0) + (stats.compliance_error || 0);
-            const batchProcessed = batchValidated + batchRejected;
-            
-            totalValidated += batchValidated;
-            totalRejected += batchRejected;
-            totalFilled += stats.filled || 0;
-            
-            if (batchProcessed > 0) {
-                await this.animateProgress(processed, processed + batchProcessed, pendingCount, `已处理 ${processed + batchProcessed}/${pendingCount}`);
-                processed += batchProcessed;
+            if (totalScanned === 0) {
+                const noRecordsMsg = typeof i18n !== 'undefined' ? 
+                    i18n.t('mds.validation.noValidatable') : 
+                    '没有可校验的记录';
+                showMessage(noRecordsMsg, 'warning');
+                return;
             }
             
-            if (batchProcessed === 0) {
-                break;
+            const filledMsg = totalFilled ? `，填充默认值${totalFilled}条` : '';
+            const msg = typeof i18n !== 'undefined' ? 
+                i18n.t('mds.validation.complete', {pass: totalValidated, fail: totalRejected}) + filledMsg : 
+                `校验完成: 通过${totalValidated}条，失败${totalRejected}条${filledMsg}`;
+            if (lastRemaining > 0) {
+                const remainingMsg = typeof i18n !== 'undefined' ? 
+                    i18n.t('mds.validation.remainingHint', {count: lastRemaining}) : 
+                    `还有 ${lastRemaining} 条记录未校验，请再次点击校验`;
+                showMessage(`${msg}，${remainingMsg}`, 'warning');
+            } else {
+                showMessage(msg, 'success');
             }
             
-            await this.sleep(50);
-        }
-        
-        hideProgress();
-        
-        const filledMsg = totalFilled ? `，填充默认值${totalFilled}条` : '';
-        const msg = typeof i18n !== 'undefined' ? 
-            i18n.t('mds.validation.complete', {pass: totalValidated, fail: totalRejected}) + filledMsg : 
-            `校验完成: 通过${totalValidated}条，失败${totalRejected}条${filledMsg}`;
-        showMessage(msg, 'success');
-        this.dataTable.refresh();
-        this.statusCard.refresh();
-    }
-    
-    async animateProgress(from, to, total, text) {
-        const steps = 10;
-        const stepSize = (to - from) / steps;
-        
-        for (let i = 1; i <= steps; i++) {
-            const current = Math.round(from + stepSize * i);
-            updateProgress(current, total, text);
-            await this.sleep(30);
+            this.dataTable.refresh();
+            this.statusCard.refresh();
+        } finally {
+            this._validating = false;
         }
     }
     
@@ -606,33 +645,58 @@ class MDSPageController {
         return new Promise(resolve => setTimeout(resolve, ms));
     }
     
-    async getPendingCount() {
-        const response = await callApi(`/status/${this.tableKey}`);
-        if (response.success === 1) {
-            return response.data.pending || 0;
-        }
-        return 0;
-    }
-    
     async validateAllData() {
-        const confirmMsg = typeof i18n !== 'undefined' ? 
-            i18n.t('mds.validation.confirmStart') : 
-            '缺失的字段值将自动填充为默认值，确定校验所有待处理数据吗？';
-        if (!confirm(confirmMsg)) return;
-        
-        const progressTitle = typeof i18n !== 'undefined' ? i18n.t('mds.validation.processing') : '校验所有表';
-        showProgress(progressTitle, 100);
-        
-        const response = await callApi('/validate_all', 'POST');
-        
-        hideProgress();
-        
-        handleResponse(response, (data) => {
-            const msg = typeof i18n !== 'undefined' ? i18n.t('mds.success.validateComplete') : '所有表校验完成';
-            showMessage(msg, 'success');
-            this.dataTable.refresh();
-            this.statusCard.refresh();
-        });
+        if (this._validating) {
+            showMessage(typeof i18n !== 'undefined' ? i18n.t('mds.validation.inProgress') : '校验进行中，请稍候', 'warning');
+            return;
+        }
+        this._validating = true;
+        try {
+            const confirmMsg = typeof i18n !== 'undefined' ? 
+                i18n.t('mds.validation.confirmStart') : 
+                '缺失的字段值将自动填充为默认值，确定校验所有待处理数据吗？';
+            if (!confirm(confirmMsg)) return;
+            
+            const progressTitle = typeof i18n !== 'undefined' ? i18n.t('mds.validation.processing') : '校验所有表';
+            showProgress(progressTitle, 100);
+            setProgressIndeterminate(true);
+            
+            const response = await callApi('/validate_all', 'POST');
+            
+            setProgressIndeterminate(false);
+            hideProgress();
+            
+            if (response.success !== 1) {
+                this.dataTable.refresh();
+                this.statusCard.refresh();
+            }
+            
+            handleResponse(response, (data) => {
+                const tables = Object.values(data || {});
+                const totalRemaining = tables.reduce((sum, s) => sum + ((s && s.remaining) || 0), 0);
+                const incomplete = tables.some(s => s && s.incomplete);
+                
+                if (incomplete) {
+                    const incompleteMsg = typeof i18n !== 'undefined' ? 
+                        i18n.t('mds.validation.allIncomplete') : 
+                        '单次处理已达预算，部分表未校验，请再次点击';
+                    showMessage(incompleteMsg, 'warning');
+                } else if (totalRemaining > 0) {
+                    const remainingMsg = typeof i18n !== 'undefined' ? 
+                        i18n.t('mds.validation.remainingHint', {count: totalRemaining}) : 
+                        `还有 ${totalRemaining} 条记录未校验，请再次点击`;
+                    showMessage(remainingMsg, 'warning');
+                } else {
+                    const msg = typeof i18n !== 'undefined' ? i18n.t('mds.success.validateComplete') : '所有表校验完成';
+                    showMessage(msg, 'success');
+                }
+                
+                this.dataTable.refresh();
+                this.statusCard.refresh();
+            });
+        } finally {
+            this._validating = false;
+        }
     }
     
     async syncData() {

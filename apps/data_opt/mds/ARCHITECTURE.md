@@ -105,6 +105,7 @@ insert_to_staging_table（INSERT 到 t_xxx_staging，状态=pending）
     │  POST /mds/validate/{table_name}  或  /validate_all
     ▼
 StagingProcessor.process_staging
+    │  按 `_staging_id` 游标分批处理 `VALIDATION_STATUSES`（pending/relation_pass/relation_error）
     │  pre_batch_hook（表级，如 BOM 结构校验）
     │  └─ 逐条：fill_defaults → validate_from_config → 写回状态
     │     pre_validate_hook → Schema 校验 → 外键 → 重复 → business_rules → config_rules → post_validate_hook
@@ -127,11 +128,11 @@ synced / sync_error
 
 | 值 | 标签 | 颜色 | 含义 |
 |----|------|------|------|
-| `pending` | 待处理 | warning | 刚导入或被编辑重置，等待校验 |
+| `pending` | 待处理 | warning | 刚导入或被编辑重置，等待校验（可校验） |
 | `compliance_pass` | 初检通过 | info | Schema 校验通过（当前代码中未实际写入，校验直接进 relation_pass） |
-| `compliance_error` | 初检错误 | danger | 合规校验失败（必填/枚举/范围/长度/结构错误） |
-| `relation_pass` | 联检通过 | success | 全部校验通过，可同步 |
-| `relation_error` | 联检错误 | warning | 外键校验失败 |
+| `compliance_error` | 初检错误 | danger | 合规校验失败（必填/枚举/范围/长度/结构错误），不参与自动重校验 |
+| `relation_pass` | 联检通过 | success | 全部校验通过，可同步（可重校验） |
+| `relation_error` | 联检错误 | warning | 外键校验失败（可重校验，依赖补齐后可自动转通过） |
 | `sync_error` | 推送失败 | warning | 同步正式表失败，可重试 |
 | `synced` | 已推送 | secondary | 同步成功 |
 | `removing` | 待删除 | secondary | 标记删除，下次同步时真正删除 |
@@ -238,7 +239,8 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 ### 5.4 StagingProcessor（`staging_cleaner.py:829`）
 
 清洗编排器，两个核心方法：
-- `process_staging(table_name, batch_size)`：校验循环，分批处理 pending 记录直到清空或达 max_batches
+- `process_staging(table_name, batch_size, max_batches=100, after_staging_id=0)`：校验循环，按 `_staging_id` 游标分批处理 `VALIDATION_STATUSES`（默认 pending/relation_pass/relation_error）内的记录，直到游标耗尽或达 max_batches。`after_staging_id` 为起始游标（跨请求续扫，默认 0）；返回 `next_cursor`（本次处理到的最大 `_staging_id`，供下次续扫）、`scanned`（本次扫描数）、`batches`（本次批次数）、`remaining`（游标之后仍未处理的记录数）与 `hook_backfilled`（补回写结构错误的历史记录数）。`/validate` 由前端按 `next_cursor` 循环续扫，`/validate_all` 在单请求内对每表循环推进游标，受 `max_total_batches` 总预算约束，超限返回 `incomplete=true`
+- `_apply_hook_errors_before_cursor(...)`：表级钩子扫描全表但逐条回写只覆盖本轮批次，续扫时对 `_staging_id` 小于起始游标、且状态为 `relation_pass`/`relation_error` 的命中记录补回写 `compliance_error`（命中 `SEVERE_HOOK_ERROR_TYPES`，含 BOM 与工艺路线两类结构错误），并与记录旧 `_error_msg` 按 `(error_type, error_message)` 去重合并后回写、同步错误明细，避免历史记录的结构错误漏报或旧错误被覆盖
 - `sync_to_production(table_name, ..., mode, target_db)`：同步到正式表，处理 removing + TRUNCATE + db_bupsert + 状态回写
 
 ### 5.5 DataTransformer（`staging_cleaner.py:766`）
@@ -250,6 +252,13 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 ## 6. 校验体系
 
 ### 6.1 校验执行顺序（`validate_from_config`）
+
+**校验范围**：由 `_base.py` 的模块常量 `VALIDATION_STATUSES` 决定，默认 `pending` / `relation_pass` / `relation_error`。前端不维护状态范围：`/validate` 由前端按 `next_cursor` 循环续扫直至 `remaining=0`（超出单次 `max_batches` 的数据在后续请求中继续处理），`scanned` 为 0 时提示"没有可校验的记录"，中途请求失败会刷新表格并提示已处理条数。`/validate_all` 受 `max_total_batches`（默认 100）单请求总预算约束，超限时未处理的表返回 `incomplete=true`，前端提示再次点击，避免单 worker 下长请求超过 Gunicorn 超时。表级结构钩子（BOM/工艺路线）使用同一常量，并额外对起始游标之前的历史记录补回写结构错误。`compliance_error`、`sync_error`、`synced`、`removing` 不参与自动校验，需修正后经编辑/重导回到 `pending`。
+
+**边界约定**：
+- `remaining` 只统计起始游标之后的可校验记录，本轮中途被编辑重置为 `pending` 的旧记录（`_staging_id` 小于游标）不计入、也不在本轮续扫范围，属快照语义，需下次校验处理。
+- 前端续扫上限 200 轮，耗尽且仍有剩余时提示再次点击；校验进行中重复点击直接提示"校验进行中"，不再发起请求。
+- 前端若从 `/validate` 响应中拿不到 `next_cursor`（与旧版后端混用），只处理单轮并提示版本不一致，避免重复请求同一批数据。
 
 | 步骤 | 内容 | 来源 |
 |------|------|------|
@@ -624,7 +633,7 @@ extra field（不在 proto_model 中）：按 after 定位插入，未指定 aft
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | `/validate/{table_name}` | 校验单表 |
-| POST | `/validate_all` | 按依赖顺序校验全部（可指定 `table_name`） |
+| POST | `/validate_all` | 按依赖顺序校验全部（可指定 `table_name`）；每表在单请求内循环推进 `_staging_id` 游标，受 `max_total_batches` 总预算约束，超限返回每表 `incomplete=true` 与 `remaining` |
 | POST | `/sync/{table_name}` | 同步单表到正式表，支持 `mode`/`target_dbs`/`reset_retry` |
 | POST | `/sync_all` | 按依赖顺序同步全部 |
 | POST | `/retry_failed/{table_name}` | 重置失败记录为 pending 重试 |
@@ -819,7 +828,7 @@ DB 查询/校验异常**禁止静默吞掉返回"无重复/无已存在/校验�
    - 行级前置：`async (cleaner, data, staging_id) -> list[dict]`
    - 行级后置：`async (cleaner, data, staging_id, errors) -> list[dict]`
 2. 在 `STAGING_TABLE_CONFIG` 对应表配置 `pre_batch_hook` / `post_batch_hook` / `pre_validate_hook` / `post_validate_hook`，单函数直接挂、多函数用列表
-3. 表级钩子产出错误通过 `context['batch_errors']` 传递给 `process_staging` 合并；`bom_structure_error` 视为合规错误阻断同步，`bom_structure_warning` 仅警告
+3. 表级钩子产出错误通过 `context['batch_errors']` 传递给 `process_staging` 合并；严重结构错误（`SEVERE_HOOK_ERROR_TYPES`）视为合规错误阻断同步，结构警告（`HOOK_WARNING_ERROR_TYPES`）仅警告
 
 ### 15.3 排障路径
 
@@ -883,9 +892,9 @@ DB 查询/校验异常**禁止静默吞掉返回"无重复/无已存在/校验�
 |------|------|------|
 | 配置延迟初始化 | `staging_cleaner.py:257` `_config_initialized` | 模块加载时 `STAGING_TABLE_CONFIG` 不完整，`table_name`/`defaults`/`business_keys` 待 Tortoise 连接建立后填充。读取配置前必须调 `ensure_config_initialized()` |
 | removing 状态自动恢复 | `duplicate_checker.py:516,586` | `overwrite` 策略下，已存在记录若处于 `removing`，自动 `update_from_dict({_status: PENDING}).save()` 恢复后再覆盖。改去重逻辑时勿破坏此行为，否则"先删后导同一条"会丢数据 |
-| 状态优先级判断 | `staging_cleaner.py:979` | 同条记录多种错误时：`compliance_error` > `relation_error` > `relation_pass`（仅警告）。`has_compliance_error` 排除 `fk_not_found` 和 `bom_structure_warning` |
+| 状态优先级判断 | `staging_cleaner.py:999` | 同条记录多种错误时：`compliance_error` > `relation_error` > `relation_pass`（仅警告）。`has_compliance_error` 排除 `fk_not_found` 和 `bom_structure_warning` |
 | `drop_fields` 作用 | `STAGING_TABLE_CONFIG` 各表 | 外键校验时跳过的字段（如 `t_mat_wc` 的 `["materialno", "matver"]`），避免复合外键的局部字段被单独校验。当前代码中未实际消费此配置（外键校验由 `foreign_keys` 控制），保留作扩展 |
-| `_error_msg` 清空时机 | `staging_cleaner.py:903` | 每批 pending 记录处理前先清空旧 `_error_msg`，防止旧错误影响新校验结果。改批处理逻辑时勿移除 |
+| `_error_msg` 清空时机 | `staging_cleaner.py:914` | 每批待校验记录（`VALIDATION_STATUSES`）处理前先清空旧 `_error_msg` 并删除 `t_validation_error` 中对应明细，防止旧错误影响新校验结果，也避免重校验导致错误表重复累积。改批处理逻辑时勿移除 |
 | `db_bupsert` 静默去重 | `staging_cleaner.py:1275` | 同批次内相同冲突键会被 `db_bupsert` 去重，`distinct_total < len(staging_ids)` 时多余记录标记为 `sync_error`。改同步逻辑时需保留此去重追踪 |
 | 多账套两步提交 | `staging_routers.py:341` | 多账套同步先全部 `update_status=False` 同步，再统一回写状态。改为单步提交会导致某账套失败时其他账套已成功记录无法回滚 |
 | `MDS_MANUAL_REMOVE` 字符串比较 | `core/settings.py:231` + `staging_routers.py:785` 等 | 该变量是 `str` 类型，与 `ManualRemoveMode.NEVER`（`str` Enum）直接 `==` 比较，未做 Enum 构造。新增枚举值时字符串必须完全一致（已 `.lower()`） |

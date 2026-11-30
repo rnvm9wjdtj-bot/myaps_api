@@ -51,6 +51,31 @@ class StagingStatus(str, Enum):
         return None
 
 
+# 参与校验的状态范围（单一来源，调整此常量即可变更校验范围）
+
+VALIDATION_STATUSES = (
+    StagingStatus.PENDING.value,
+    StagingStatus.RELATION_PASS.value,
+    StagingStatus.RELATION_ERROR.value,
+)
+
+
+# 表级结构钩子（BOM/工艺路线）产生的严重结构错误类型（单一来源，
+# 主循环 has_batch_error 判定与补回写筛选共用，新增结构钩子时须同步此常量）
+
+SEVERE_HOOK_ERROR_TYPES = (
+    "bom_structure_error",
+    "route_structure_error",
+)
+
+# 结构钩子产生的"仅警告"错误类型（不阻断、不改变状态，与严重错误相对）
+
+HOOK_WARNING_ERROR_TYPES = (
+    "bom_structure_warning",
+    "route_structure_warning",
+)
+
+
 class ManualRemoveMode(str, Enum):
     """手动删除模式"""
     NEVER = "never"  # 禁止手动删除

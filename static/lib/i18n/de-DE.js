@@ -624,6 +624,12 @@ window.__i18n_de_DE__ = {
     'mds.validation.processing': 'Validierung läuft',
     'mds.validation.failed': 'Validierung fehlgeschlagen',
     'mds.validation.progress': 'Verarbeitet {current}/{total}',
+    'mds.validation.inProgress': 'Validierung läuft, bitte warten',
+    'mds.validation.noValidatable': 'Keine validierbaren Datensätze',
+    'mds.validation.interrupted': 'Validierung unterbrochen ({count} Datensätze verarbeitet)',
+    'mds.validation.versionMismatch': 'Backend unterstützt keine Fortsetzung (next_cursor fehlt), nur ein Durchlauf verarbeitet. Bitte Frontend-/Backend-Version prüfen',
+    'mds.validation.remainingHint': '{count} Datensätze noch nicht validiert, bitte erneut klicken',
+    'mds.validation.allIncomplete': 'Budget eines Durchlaufs erreicht, einige Tabellen nicht validiert, bitte erneut klicken',
     'mds.validation.rulesTitle': 'Validierungsregeln',
     'mds.validation.noRules': 'Keine Validierungsregeln',
     

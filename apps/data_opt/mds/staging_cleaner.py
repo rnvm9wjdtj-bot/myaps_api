@@ -11,7 +11,8 @@ from tortoise import Tortoise
 from tortoise.models import Model
 
 from ._base import (
-    StagingStatus, ErrorType,
+    StagingStatus, ErrorType, VALIDATION_STATUSES,
+    SEVERE_HOOK_ERROR_TYPES, HOOK_WARNING_ERROR_TYPES,
     get_field_map, extract_defaults_from_schema, extract_required_fields,
     extract_enum_fields, extract_range_fields, extract_max_length_fields,
     extract_business_keys_from_model, extract_display_name_from_model,
@@ -839,14 +840,99 @@ class StagingProcessor:
         self.cleaner = DataCleaner(db_name)
         self.transformer = DataTransformer()
 
-    async def process_staging(self, table_name: str, batch_size: int = 100, use_transaction: bool = True, max_batches: int = 100) -> Dict[str, int]:
-        """处理缓冲表数据（校验前先填充默认值，循环处理直到没有pending记录）
+    async def _apply_hook_errors_before_cursor(
+        self, table_name: str, table_name_staging: str,
+        batch_errors: Dict[int, List[Dict]], before_staging_id: int
+    ) -> int:
+        """将表级钩子发现的严重结构错误回写到起始游标之前的历史记录
+
+        表级钩子每次加载全表，但逐条回写只覆盖本轮批次。跨请求续扫时，
+        _staging_id 小于起始游标的历史记录不在本轮扫描范围，若不补回写，
+        其结构错误会被漏掉并保持 relation_pass 状态。
+        仅处理已完成逐条校验的 relation_pass / relation_error，不触碰 pending。
+        """
+        if not batch_errors or before_staging_id <= 0:
+            return 0
+
+        severe_errors = {
+            sid: errs for sid, errs in batch_errors.items()
+            if any(e.get("error_type") in SEVERE_HOOK_ERROR_TYPES for e in errs)
+        }
+        if not severe_errors:
+            return 0
+
+        conn = Tortoise.get_connection(self.db_name)
+        target_ids = list(severe_errors.keys())
+        matched_statuses = [StagingStatus.RELATION_PASS.value, StagingStatus.RELATION_ERROR.value]
+        try:
+            query = (
+                f'SELECT "_staging_id", "_error_msg" FROM "{table_name_staging}" '
+                'WHERE "_staging_id" = ANY($1::int[]) AND "_staging_id" < $2 '
+                'AND "_status" = ANY($3::text[])'
+            )
+            result = await conn.execute_query(query, (target_ids, before_staging_id, matched_statuses))
+            matched_rows = result[1] or []
+        except Exception as e:
+            logger.warning(f"查询待补回写记录失败 [{table_name}]: {str(e)}")
+            return 0
+
+        if not matched_rows:
+            return 0
+
+        merged_errors_by_sid: Dict[int, List[Dict]] = {}
+        for row in matched_rows:
+            sid = row["_staging_id"]
+            # 合并旧错误而非覆盖：relation_error 记录的旧外键错误、relation_pass
+            # 记录的旧警告不丢失，与本轮钩子错误按 (error_type, error_message) 去重
+            old_errors = []
+            raw_old = row.get("_error_msg")
+            if raw_old:
+                try:
+                    parsed = json.loads(raw_old)
+                    if isinstance(parsed, list):
+                        old_errors = [e for e in parsed if isinstance(e, dict)]
+                except (TypeError, ValueError):
+                    old_errors = []
+            seen_keys = set()
+            merged = []
+            for e in severe_errors[sid] + old_errors:
+                key = (e.get("error_type"), e.get("error_message"))
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                merged.append(e)
+            merged_errors_by_sid[sid] = merged
+
+            error_json = json.dumps(merged, ensure_ascii=False)
+            update_query = (
+                f'UPDATE "{table_name_staging}" SET "_status" = $1, "_error_msg" = $2 '
+                'WHERE "_staging_id" = $3'
+            )
+            await conn.execute_query(update_query, ("compliance_error", error_json, sid))
+
+        matched_ids = list(merged_errors_by_sid.keys())
+        try:
+            await ValidationError.filter(
+                staging_table=table_name, staging_id__in=matched_ids
+            ).delete()
+            await self.cleaner.save_errors(
+                table_name, [e for sid in matched_ids for e in merged_errors_by_sid[sid]]
+            )
+        except Exception as e:
+            logger.warning(f"补回写结构错误明细失败 [{table_name}]: {str(e)}")
+
+        logger.info(f"补回写历史记录结构错误: {len(matched_ids)} 条（起始游标={before_staging_id}）")
+        return len(matched_ids)
+
+    async def process_staging(self, table_name: str, batch_size: int = 100, use_transaction: bool = True, max_batches: int = 100, after_staging_id: int = 0) -> Dict[str, int]:
+        """处理缓冲表数据（校验前先填充默认值，按 _staging_id 游标分批处理 VALIDATION_STATUSES 内的记录）
         
         Args:
             table_name: 表名
             batch_size: 每批处理数量
             use_transaction: 是否使用事务
             max_batches: 最大批次数（防止无限循环）
+            after_staging_id: 起始游标，仅处理 _staging_id 大于该值的记录（跨请求续扫用，默认从头开始）
         """
         from tortoise import Tortoise
         
@@ -859,13 +945,19 @@ class StagingProcessor:
             "relation_error": 0, 
             "compliance_error": 0, 
             "synced": 0, 
-            "filled": 0
+            "filled": 0,
+            "scanned": 0,
+            "remaining": 0,
+            "batches": 0,
+            "next_cursor": after_staging_id
         }
         
         conn = Tortoise.get_connection(self.db_name)
         table_name_staging = f"{table_name}_staging"
         
         field_map = get_field_map(staging_model)
+        validation_statuses = list(VALIDATION_STATUSES)
+        cursor = after_staging_id
         
         # 执行表级别前置钩子（仅一次，支持多个函数）
         config = STAGING_TABLE_CONFIG.get(table_name, {})
@@ -885,27 +977,41 @@ class StagingProcessor:
         batch_count = 0
         while batch_count < max_batches:
             try:
-                query = f'SELECT * FROM "{table_name_staging}" WHERE "_status" = $1 LIMIT $2'
-                result = await conn.execute_query(query, ("pending", batch_size))
-                pending_records = result[1] if result[1] else []
+                query = (
+                    f'SELECT * FROM "{table_name_staging}" '
+                    'WHERE "_status" = ANY($1::text[]) AND "_staging_id" > $2 '
+                    'ORDER BY "_staging_id" LIMIT $3'
+                )
+                result = await conn.execute_query(query, (validation_statuses, cursor, batch_size))
+                batch_records = result[1] if result[1] else []
             except Exception as e:
-                logger.error(f"查询pending记录失败: {str(e)}")
+                logger.error(f"查询待校验记录失败: {str(e)}")
                 break
             
-            if not pending_records:
+            if not batch_records:
                 break
             
+            cursor = batch_records[-1]["_staging_id"]
             batch_count += 1
-            logger.info(f"处理第{batch_count}批，共{len(pending_records)}条记录")
+            stats["scanned"] += len(batch_records)
+            logger.info(f"处理第{batch_count}批，共{len(batch_records)}条记录，游标={cursor}")
             
             # 清空这批记录的旧错误信息（防止旧错误影响新校验结果）
-            staging_ids = [record["_staging_id"] for record in pending_records]
+            staging_ids = [record["_staging_id"] for record in batch_records]
             placeholders = ", ".join(["$" + str(i + 1) for i in range(len(staging_ids))])
             clear_error_query = f'UPDATE "{table_name_staging}" SET "_error_msg" = NULL WHERE "_staging_id" IN ({placeholders})'
             await conn.execute_query(clear_error_query, tuple(staging_ids))
             logger.debug(f"已清空{len(staging_ids)}条记录的旧错误信息")
             
-            for raw_record in pending_records:
+            # 重校验时清除该批记录的历史错误明细，避免错误表重复累积
+            try:
+                await ValidationError.filter(
+                    staging_table=table_name, staging_id__in=staging_ids
+                ).delete()
+            except Exception as e:
+                logger.warning(f"清理旧校验错误明细失败 [{table_name}]: {str(e)}")
+            
+            for raw_record in batch_records:
                 record_dict = dict(raw_record)
                 staging_id = record_dict["_staging_id"]
                 
@@ -932,9 +1038,11 @@ class StagingProcessor:
                     # 先添加前置钩子错误
                     if staging_id in batch_errors:
                         all_errors.extend(batch_errors[staging_id])
-                        # 检查是否有严重的前置错误
+                        # 检查是否有严重的前置错误（BOM 与工艺路线结构错误同待遇，
+                        # 否则 t_mat_wc 的 route_structure_error 在字段校验通过时
+                        # 会被 final_is_valid 丢弃）
                         has_batch_error = any(
-                            e.get('error_type') == 'bom_structure_error' 
+                            e.get('error_type') in SEVERE_HOOK_ERROR_TYPES
                             for e in batch_errors[staging_id]
                         )
                     
@@ -979,7 +1087,7 @@ class StagingProcessor:
                         
                         has_fk_error = any(error.get("error_type") == "fk_not_found" for error in all_errors)
                         has_compliance_error = any(
-                            error.get("error_type") not in ["fk_not_found", "bom_structure_warning"]
+                            error.get("error_type") not in (["fk_not_found"] + list(HOOK_WARNING_ERROR_TYPES))
                             for error in all_errors
                         )
                         
@@ -1033,7 +1141,32 @@ class StagingProcessor:
                     except Exception as e2:
                         logger.error(f"更新错误状态失败: {str(e2)}")
 
-        logger.info(f"校验完成: relation_pass={stats['relation_pass']}, relation_error={stats.get('relation_error', 0)}, compliance_error={stats.get('compliance_error', 0)}, batches={batch_count}")
+        # 表级钩子扫描全表，但逐条回写只覆盖本轮批次；续扫时起始游标之前的
+        # 历史记录需补回写，避免结构错误漏报为 relation_pass
+        try:
+            applied = await self._apply_hook_errors_before_cursor(
+                table_name, table_name_staging, batch_errors, after_staging_id
+            )
+            if applied:
+                stats["hook_backfilled"] = applied
+        except Exception as e:
+            logger.warning(f"补回写结构错误失败 [{table_name}]: {str(e)}")
+
+        # 统计游标之后剩余的可校验记录（用于提示是否再次校验）
+        try:
+            remaining_query = (
+                f'SELECT COUNT(*) AS cnt FROM "{table_name_staging}" '
+                'WHERE "_status" = ANY($1::text[]) AND "_staging_id" > $2'
+            )
+            remaining_result = await conn.execute_query(remaining_query, (validation_statuses, cursor))
+            stats["remaining"] = remaining_result[1][0]["cnt"] if remaining_result[1] else 0
+        except Exception as e:
+            logger.warning(f"统计剩余待校验记录失败 [{table_name}]: {str(e)}")
+
+        stats["next_cursor"] = cursor
+        stats["batches"] = batch_count
+        
+        logger.info(f"校验完成: relation_pass={stats['relation_pass']}, relation_error={stats.get('relation_error', 0)}, compliance_error={stats.get('compliance_error', 0)}, scanned={stats['scanned']}, remaining={stats['remaining']}, next_cursor={cursor}, batches={batch_count}, hook_backfilled={stats.get('hook_backfilled', 0)}")
         
         # 执行表级别后置钩子（仅一次，支持多个函数）
         post_batch_hooks = config.get("post_batch_hook")
