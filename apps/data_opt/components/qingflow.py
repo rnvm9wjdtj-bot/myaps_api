@@ -27,7 +27,8 @@ from ._base import (
     model_validator, Field,
     AcceptMaterial, AcceptSupply, AcceptMatWcBom, AcceptWorkcenter, AcceptMatWcMold,
     db_query, ExternalBaseConnection, BaseSource, ExternalData, ExternalDataSet,
-    async_rate_limit, async_service_operation, batch_service_operation
+    async_rate_limit, async_service_operation, batch_service_operation,
+    with_auth_circuit
 )
 
 
@@ -109,7 +110,16 @@ class QingflowConnection(ExternalBaseConnection):
             setattr(self, key, cache_qf.get(key, _defaults.get(key, "")))
         self._auth_lock = asyncio.Lock()
 
+    def _auth_cache_usable(self) -> bool:
+        """熔断期间缓存 token 仍有效时放行，避免误伤本可复用的凭证"""
+        if not self._auth_at_:
+            return False
+        expire_time = datetime.strptime(self._auth_at_, "%Y-%m-%d %H:%M:%S") + timedelta(
+            seconds=self.config.token_expire_seconds
+        )
+        return datetime.now() < expire_time
 
+    @with_auth_circuit
     async def auth(self, force: bool = False, max_retries: int = 5):
         """
         异步认证连接，获取accessToken
@@ -132,6 +142,7 @@ class QingflowConnection(ExternalBaseConnection):
                 if datetime.now() < expire_time and not force:
                     logger.debug(f"轻流accessToken有效（锁后复检），有效期至：{expire_time.strftime('%Y-%m-%d %H:%M:%S')}")
                     return self.access_token
+
 
             retry_count = 0
             last_error = None
@@ -164,6 +175,7 @@ class QingflowConnection(ExternalBaseConnection):
                     err_code = auth_response.get("errCode", -1)
                     if err_code == 0:
                         result = auth_response.get("result", {})
+
                         self._auth_at_ = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                         self.access_token = result.get("accessToken", "")
                         self.cache_file.update("qingflow", {
@@ -193,6 +205,7 @@ class QingflowConnection(ExternalBaseConnection):
                     if retry_count >= max_retries:
                         break
                     await asyncio.sleep(2 ** retry_count)
+
             logger.fail("轻流认证", str(last_error))
             raise last_error
 

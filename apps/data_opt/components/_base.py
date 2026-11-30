@@ -18,7 +18,7 @@ from typing import List, Dict, Optional, Literal, Callable, Union, Any, Type
 from collections import defaultdict
 from abc import ABC, abstractmethod
 from Crypto.Util.Padding import unpad
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pydantic import BaseModel as PydanticModel
 import uuid
 from dataclasses import dataclass, field
@@ -405,6 +405,33 @@ class AdaptiveAsyncTokenBucket:
         await self._adjust_qps()
 
 
+class AuthCircuitOpenError(Exception):
+    """认证熔断快速失败异常：冷却期内拒绝重复认证，避免雪崩式重试"""
+
+
+def with_auth_circuit(func):
+    """认证熔断装饰器：包裹子类 auth，失败后冷却期内快速失败，成功清除熔断。
+
+    冷却期内若子类声明缓存凭证仍可用（_auth_cache_usable），且本次非强制刷新，
+    则放行由 auth 走缓存快路径，不阻断仍可用的请求。
+    """
+    @wraps(func)
+    async def wrapper(self, *args, **kwargs):
+        force = kwargs.get("force", False)
+        if self._check_auth_circuit() and not (not force and self._auth_cache_usable()):
+            raise AuthCircuitOpenError(
+                f"认证熔断中（前次失败后冷却 {self._auth_circuit_cooldown:g}s）"
+            )
+        try:
+            result = await func(self, *args, **kwargs)
+            self._auth_fail_until = None
+            return result
+        except Exception:
+            self._trip_auth_circuit()
+            raise
+    return wrapper
+
+
 class ExternalBaseConnection(ABC):
     """
     外部系统连接基类 - 提供统一的连接管理、限流控制和会话复用机制
@@ -503,6 +530,9 @@ class ExternalBaseConnection(ABC):
     _connect_timeout: float = 15.0
     _read_timeout: float = 60.0
     _acquire_timeout: float = 30.0
+
+    # 认证熔断冷却时间（秒），子类可覆写
+    _auth_circuit_cooldown: float = 30.0
     
     # 会话复用配置
     _max_session_reuse: int = 100
@@ -595,6 +625,27 @@ class ExternalBaseConnection(ABC):
             'total_retry_failures': 0,
             'retry_by_code': {},
         }
+
+        # 认证熔断状态：失败后冷却期内快速失败，避免雪崩式重试
+        self._auth_fail_until: Optional[datetime] = None
+
+    def _check_auth_circuit(self) -> bool:
+        """认证熔断检查，返回 True 表示熔断中（调用方应快速失败）"""
+        if self._auth_fail_until and datetime.now() < self._auth_fail_until:
+            return True
+        self._auth_fail_until = None
+        return False
+
+    def _trip_auth_circuit(self, cooldown_seconds: float = None):
+        """触发认证熔断，cooldown_seconds 内后续认证请求快速失败"""
+        if cooldown_seconds is None:
+            cooldown_seconds = self._auth_circuit_cooldown
+        self._auth_fail_until = datetime.now() + timedelta(seconds=cooldown_seconds)
+
+    def _auth_cache_usable(self) -> bool:
+        """熔断期间是否仍有可用的缓存凭证，子类按需覆写（默认无缓存，必须快速失败）"""
+        return False
+
 
     def _get_sync_session(self):
         """
