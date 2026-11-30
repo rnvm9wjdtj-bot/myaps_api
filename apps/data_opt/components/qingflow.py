@@ -25,7 +25,7 @@ from ._base import (
     DataProcessor, gc, PROJECT_JSON_FILE, pdv,
     convert_timeunit, clean_value,
     model_validator, Field,
-    AcceptMaterial, AcceptSupply, AcceptMatWcBom, AcceptWorkcenter, AcceptMatWcMold,
+    AcceptMaterial, AcceptSupply, AcceptMatWcBom, AcceptWorkcenter, AcceptMatWcMold, AcceptMold,
     db_query, ExternalBaseConnection, BaseSource, ExternalData, ExternalDataSet,
     async_rate_limit, async_service_operation, batch_service_operation,
     with_auth_circuit

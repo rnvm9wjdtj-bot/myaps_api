@@ -13,7 +13,7 @@ from globalobjects import globalconst as gc
 
 from apps.data_opt.components.qingflow import (
     QingflowConnection, QingflowSource, model_validator,
-    AcceptMaterial, AcceptMatWcBom, AcceptWorkcenter, AcceptMatWcMold,
+    AcceptMaterial, AcceptMatWcBom, AcceptWorkcenter, AcceptMatWcMold, AcceptMold,
     Field, clean_value
 )
 
@@ -249,6 +249,47 @@ async def pull_all_bom():
 async def task_pull_all_bom():
     bom = await pull_all_bom()
     return bom
+
+
+class MoldPullModel(AcceptMold):
+    """
+    模具主数据清洗模型（无锡西门子燃气轮机租户专属）
+    """
+
+    class Config:
+        extra = 'allow'
+
+    @model_validator(mode="before")
+    @classmethod
+    def model_valid(cls, values: Dict[str, Any]):
+        cleaned_values = {}
+        cleaned_values['moldno'] = clean_value(values.get('moldno', ''))
+        cleaned_values['moldname'] = clean_value(values.get('moldname', ''))
+        cleaned_values['type'] = values.get('type', '')
+        cleaned_values['status'] = values.get('status', '')
+        cleaned_values['moldnum'] = values.get('moldnum', 1)
+        cleaned_values['qty'] = values.get('qty', 1)
+        cleaned_values['memo'] = values.get('memo')
+        return cleaned_values
+
+
+if _qingflow_app_keys.get("t_mold"):
+    QingflowMold = QingflowSource.configure(
+        pydantic_model=MoldPullModel,
+        app_key=_qingflow_app_keys["t_mold"],
+        class_name="QingflowMold",
+    )
+    smssgtc_qingflow_conn.register_source(QingflowMold)
+
+    async def pull_all_mold():
+        """拉取所有模具主数据"""
+        molds = await QingflowMold.query_batch()
+        return await molds.persist(to_dbtable='t_mold', to_dbs=STAGING_DB_NAME, source_system='轻流')
+
+    @cron_task(hour=SCHEDULER_HOUR, minute=get_scheduler_minute(5))
+    async def task_pull_all_mold():
+        molds = await pull_all_mold()
+        return molds
 
 
 #################################################################################
