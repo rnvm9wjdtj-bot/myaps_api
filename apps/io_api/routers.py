@@ -7,6 +7,7 @@ import inspect, functools, pandas as pd, asyncio
 import re
 # import httpx
 from fastapi import APIRouter, Path, Query, Body, status, Request, HTTPException, Depends
+from fastapi.responses import JSONResponse
 # from tortoise import Tortoise
 
 from core.settings import MYAPS_DB_SET, MYAPS_DBSET_LIST, MYAPS_MAIN_DB, THIS_BASE_URL, STAGING_DB_NAME
@@ -120,16 +121,17 @@ def is_staging_mode(db_name: str) -> bool:
     return db_name == STAGING_DB_NAME
 
 
-def map_staging_response_to_direct(staging_response: dict) -> dict:
+def staging_json_response(staging_response: dict) -> JSONResponse:
     staging_data = staging_response.get("data", {})
     if staging_data is None:
         staging_data = staging_response.get("meta", {})
-    return {
-        "success": staging_response.get("success", 1),
-        "message": staging_response.get("message", ""),
-        "data": None,
-        "meta": staging_data if isinstance(staging_data, dict) else {}
-    }
+    return api_response(
+        status_code=staging_response.get("status_code", status.HTTP_200_OK),
+        success=staging_response.get("success", 1),
+        message=staging_response.get("message", ""),
+        data=None,
+        meta=staging_data if isinstance(staging_data, dict) else {}
+    )
 
 
 async def dispatch_to_staging(
@@ -147,6 +149,7 @@ async def dispatch_to_staging(
         compare_fields = None
     if not STAGING_MODULES_AVAILABLE:
         return {
+            "status_code": status.HTTP_500_INTERNAL_SERVER_ERROR,
             "success": 0,
             "message": "清洗模块未安装，请检查依赖配置",
             "data": None,
@@ -159,6 +162,7 @@ async def dispatch_to_staging(
         config = STAGING_TABLE_CONFIG.get(table_key)
         if not config:
             return {
+                "status_code": status.HTTP_400_BAD_REQUEST,
                 "success": 0,
                 "message": f"未知的表: {table_key}",
                 "data": None,
@@ -190,6 +194,7 @@ async def dispatch_to_staging(
         except Exception as e:
             logger.error(f"数据转换失败: {str(e)}", exc_info=True)
             return {
+                "status_code": status.HTTP_400_BAD_REQUEST,
                 "success": 0,
                 "message": f"数据转换失败: {str(e)}",
                 "data": None,
@@ -221,6 +226,7 @@ async def dispatch_to_staging(
         skip_count = len(handled_data) - overwrite_count
         
         return {
+            "status_code": status.HTTP_200_OK,
             "success": 1,
             "message": f"导入完成: 新增{inserted_count - overwrite_count}条, 覆盖{overwrite_count}条, 跳过{skip_count}条",
             "data": None,
@@ -235,6 +241,7 @@ async def dispatch_to_staging(
     except Exception as e:
         logger.error(f"清洗模式处理失败: {str(e)}", exc_info=True)
         return {
+            "status_code": status.HTTP_500_INTERNAL_SERVER_ERROR,
             "success": 0,
             "message": f"清洗模式处理失败: {str(e)}",
             "data": None,
@@ -511,7 +518,7 @@ async def post_material(
             update_mode=update_mode,
             compare_fields=compare_fields
         )
-        return map_staging_response_to_direct(staging_response)
+        return staging_json_response(staging_response)
     
     logger.info_console(f"路由分发: post_material -> 直接模式 (db_name={db_name})")
 
@@ -574,7 +581,7 @@ async def post_workcenter(
             dedup_strategy=dedup_strategy,
             update_mode=update_mode
         )
-        return map_staging_response_to_direct(staging_response)
+        return staging_json_response(staging_response)
     
     logger.info_console(f"路由分发: post_workcenter -> 直接模式 (db_name={db_name})")
     try:
@@ -622,7 +629,7 @@ async def post_mat_wc(
             update_mode=update_mode,
             drop=drop
         )
-        return map_staging_response_to_direct(staging_response)
+        return staging_json_response(staging_response)
     
     logger.info_console(f"路由分发: post_mat_wc -> 直接模式 (db_name={db_name})")
     try:
@@ -676,7 +683,7 @@ async def post_mat_ver(
             dedup_strategy=dedup_strategy,
             update_mode=update_mode
         )
-        return map_staging_response_to_direct(staging_response)
+        return staging_json_response(staging_response)
     
     logger.info_console(f"路由分发: post_mat_ver -> 直接模式 (db_name={db_name})")
     try:
@@ -723,7 +730,7 @@ async def post_mat_wc_bom(
             update_mode=update_mode,
             drop=drop
         )
-        return map_staging_response_to_direct(staging_response)
+        return staging_json_response(staging_response)
     
     logger.info_console(f"路由分发: post_mat_wc_bom -> 直接模式 (db_name={db_name})")
     try:
@@ -777,7 +784,7 @@ async def post_mold(
             dedup_strategy=dedup_strategy,
             update_mode=update_mode
         )
-        return map_staging_response_to_direct(staging_response)
+        return staging_json_response(staging_response)
     
     logger.info_console(f"路由分发: post_mold -> 直接模式 (db_name={db_name})")
     try:
@@ -824,7 +831,7 @@ async def post_mat_wc_mold(
             update_mode=update_mode,
             drop=drop
         )
-        return map_staging_response_to_direct(staging_response)
+        return staging_json_response(staging_response)
     
     logger.info_console(f"路由分发: post_mat_wc_mold -> 直接模式 (db_name={db_name})")
     try:
