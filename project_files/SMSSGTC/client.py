@@ -89,7 +89,7 @@ smssgtc_qingflow_conn.register_source(QingflowMaterial)
 async def pull_all_material():
     """拉取所有物料数据"""
     materials = await QingflowMaterial.query_batch()
-    return await materials.persist(to_dbtable='t_material', to_dbs=STAGING_DB_NAME, source_system='轻流')
+    return await materials.persist(to_dbtable='t_material', to_dbs=STAGING_DB_NAME, source_system='轻流', mark_missing_removing=True)
     # return await materials.persist(to_dbtable='t_material')
 
 
@@ -142,7 +142,7 @@ smssgtc_qingflow_conn.register_source(QingflowWorkcenter)
 async def pull_all_workcenter():
     """拉取所有工作中心数据"""
     workcenters = await QingflowWorkcenter.query_batch()
-    return await workcenters.persist(to_dbtable='t_workcenter', to_dbs=STAGING_DB_NAME, source_system='轻流')
+    return await workcenters.persist(to_dbtable='t_workcenter', to_dbs=STAGING_DB_NAME, source_system='轻流', mark_missing_removing=True)
     # return await workcenters.persist(to_dbtable='t_workcenter')
 
 
@@ -193,7 +193,7 @@ smssgtc_qingflow_conn.register_source(QingflowWorkcenterMold)
 async def pull_all_wcmold():
     """拉取所有机台模具数据"""
     molds = await QingflowWorkcenterMold.query_batch()
-    return await molds.persist(to_dbtable='t_mat_wc_mold', to_dbs=STAGING_DB_NAME, source_system='轻流')
+    return await molds.persist(to_dbtable='t_mat_wc_mold', to_dbs=STAGING_DB_NAME, source_system='轻流', mark_missing_removing=True)
     # return await molds.persist(to_dbtable='t_mat_wc_mold')
 
 
@@ -241,7 +241,7 @@ smssgtc_qingflow_conn.register_source(QingflowBom)
 async def pull_all_bom():
     """拉取所有BOM数据"""
     bom = await QingflowBom.query_batch()
-    return await bom.persist(to_dbtable='t_mat_wc_bom', to_dbs=STAGING_DB_NAME, source_system='轻流')
+    return await bom.persist(to_dbtable='t_mat_wc_bom', to_dbs=STAGING_DB_NAME, source_system='轻流', mark_missing_removing=True)
     # return await bom.persist(to_dbtable='t_mat_wc_bom')
 
 
@@ -284,7 +284,7 @@ if _qingflow_app_keys.get("t_mold"):
     async def pull_all_mold():
         """拉取所有模具主数据"""
         molds = await QingflowMold.query_batch()
-        return await molds.persist(to_dbtable='t_mold', to_dbs=STAGING_DB_NAME, source_system='轻流')
+        return await molds.persist(to_dbtable='t_mold', to_dbs=STAGING_DB_NAME, source_system='轻流', mark_missing_removing=True)
 
     @cron_task(hour=SCHEDULER_HOUR, minute=get_scheduler_minute(5))
     async def task_pull_all_mold():

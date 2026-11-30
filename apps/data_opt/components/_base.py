@@ -1767,6 +1767,141 @@ class ExternalData:
 
 
 
+# 源端删除同步的标记比例保护阈值：标记数超过存量非 removing 行数该比例时视为源端异常部分返回，中止标记
+_MARK_REMOVAL_RATIO_LIMIT = 0.5
+# 差集比对分批拉取行数，避免大表全量载入内存
+_MARK_DIFF_BATCH_SIZE = 1000
+# 标记 removing 的 UPDATE 分批大小，避免单条语句参数超过 asyncpg 上限（32767）
+_MARK_UPDATE_BATCH_SIZE = 1000
+
+
+async def _mark_missing_staging_rows_as_removing(
+    table_key: str, data_list: List[Dict[str, Any]], removal_ratio_limit: float = None
+) -> int:
+    """按业务键比对本次全量数据与缓冲表，将源端已缺失的记录标记为 removing
+
+    仅清洗模式使用，调用方需保证 data_list 是本次源端全量快照。
+    本次数据为空或业务键为空时直接跳过，避免接口异常返回空数据导致全表误标。
+    比例分母只统计业务键完整、可参与比对的行；标记占比超过 removal_ratio_limit
+    （默认 _MARK_REMOVAL_RATIO_LIMIT）时视为源端部分返回异常，告警并中止。调用方可显式
+    传 1.0 关闭保护，用于处理合法的大批量删除。
+    只标记非 removing 记录，synced 记录同样纳入（否则正式表会残留源端已删除的数据）。
+    差集比对按 _staging_id keyset 分批拉取，避免大表全量载入内存与 OFFSET 并发漂移。
+    标记 UPDATE 按 _MARK_UPDATE_BATCH_SIZE 分批执行，避免单条语句参数超过 asyncpg 32767 上限。
+    标记条数按 UPDATE 实际影响行数累计（execute_query 返回 (rows_affected, rows)）。
+
+    Returns:
+        本次标记的记录数
+    """
+    from core.settings import THIS_DB_NAME
+    from core.database import get_db_connection_safely
+    from apps.data_opt.mds.staging_cleaner import STAGING_TABLE_CONFIG, ensure_config_initialized
+    from apps.data_opt.mds._base import get_field_map, StagingStatus
+
+    ensure_config_initialized()
+    config = STAGING_TABLE_CONFIG.get(table_key) or {}
+    business_keys = config.get("business_keys") or []
+    staging_model = config.get("model")
+    if not business_keys or not staging_model:
+        return 0
+
+    def _norm(value):
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
+    new_keys = set()
+    for item in data_list or []:
+        values = tuple(_norm(item.get(key)) for key in business_keys)
+        if all(values):
+            new_keys.add(values)
+
+    if not new_keys:
+        logger.warning(
+            f"[源端删除同步] {table_key} 本次拉取无有效业务键数据，跳过 removing 标记（防止误标全表）"
+        )
+        return 0
+
+    field_map = get_field_map(staging_model)
+    db_cols = [field_map.get(key, key) for key in business_keys]
+    table_name = staging_model._meta.db_table
+    select_cols = ", ".join(f'"{col}"' for col in db_cols)
+    conn = await get_db_connection_safely(THIS_DB_NAME)
+
+    stale_ids = []
+    comparable_rows = 0
+    scanned_rows = 0
+    last_id = 0
+    batch_query = (
+        f'SELECT "_staging_id", {select_cols} FROM "{table_name}" '
+        'WHERE "_status" <> $1 AND "_staging_id" > $2 '
+        'ORDER BY "_staging_id" '
+        'LIMIT $3'
+    )
+    while True:
+        result = await conn.execute_query(
+            batch_query,
+            (StagingStatus.REMOVING.value, last_id, _MARK_DIFF_BATCH_SIZE),
+        )
+        rows = result[1] if result[1] else []
+        if not rows:
+            break
+        scanned_rows += len(rows)
+        for row in rows:
+            values = tuple(_norm(row.get(col)) for col in db_cols)
+            if not all(values):
+                continue
+            comparable_rows += 1
+            if values not in new_keys:
+                stale_ids.append(row["_staging_id"])
+        last_id = rows[-1]["_staging_id"]
+
+    if not stale_ids:
+        if scanned_rows and not comparable_rows:
+            logger.warning(
+                f"[源端删除同步] {table_key} 存量 {scanned_rows} 条记录业务键均不完整，无法比对，跳过标记"
+            )
+        return 0
+
+    # 比例保护：分母只统计业务键完整、可参与比对的行，避免空键行稀释比例
+    ratio_limit = _MARK_REMOVAL_RATIO_LIMIT if removal_ratio_limit is None else removal_ratio_limit
+    try:
+        ratio_limit = float(ratio_limit)
+    except (TypeError, ValueError):
+        ratio_limit = -1.0
+    if not 0 < ratio_limit <= 1:
+        logger.warning(
+            f"[源端删除同步] {table_key} 比例阈值 {removal_ratio_limit!r} 超出 (0, 1]，"
+            f"回退默认 {_MARK_REMOVAL_RATIO_LIMIT:.0%}"
+        )
+        ratio_limit = _MARK_REMOVAL_RATIO_LIMIT
+
+    removal_ratio = len(stale_ids) / comparable_rows
+    if removal_ratio > ratio_limit:
+        logger.warning(
+            f"[源端删除同步] {table_key} 标记比例过高"
+            f"（{len(stale_ids)}/{comparable_rows} 可比对行 = {removal_ratio:.1%} > {ratio_limit:.0%}），"
+            "疑似源端异常部分返回，中止 removing 标记；确属合法批量删除可传 1.0 关闭保护"
+        )
+        return 0
+
+    updated = 0
+    for start in range(0, len(stale_ids), _MARK_UPDATE_BATCH_SIZE):
+        chunk = stale_ids[start:start + _MARK_UPDATE_BATCH_SIZE]
+        placeholders = ", ".join(f"${i + 1}" for i in range(len(chunk)))
+        update_query = (
+            f'UPDATE "{table_name}" SET "_status" = ${len(chunk) + 1} '
+            f'WHERE "_staging_id" IN ({placeholders})'
+        )
+        result = await conn.execute_query(update_query, tuple(chunk) + (StagingStatus.REMOVING.value,))
+        # execute_query 返回 (rows_affected, rows)，UPDATE 的 rows 恒为空列表，需取下标 0
+        updated += result[0] or 0
+
+    logger.info(f"[源端删除同步] {table_key}: 标记 {updated} 条源端已删除记录为 removing")
+    return updated
+
+
 class ExternalDataSet:
     """外部系统数据列表包装器"""
 
@@ -1813,6 +1948,8 @@ class ExternalDataSet:
         dedup_strategy: str = "overwrite",
         update_mode: str = "partial",
         drop: str = None,
+        mark_missing_removing: bool = False,
+        mark_missing_ratio_limit: float = None,
     ) -> List[dict]:
         """
         持久化数据到指定账套和表
@@ -1824,6 +1961,10 @@ class ExternalDataSet:
             dedup_strategy: 去重策略：overwrite（覆盖）/ skip（跳过）/ reject（拒绝），仅路由路径生效
             update_mode: 更新模式：partial（部分字段更新）/ full（全字段更新），仅路由路径生效
             drop: 丢弃旧数据方式：all（清空表）/ matched（删除匹配记录），仅 t_mat_wc/t_mat_wc_bom/t_mat_wc_mold 路由支持，其余表静默忽略
+            mark_missing_removing: 是否将"本次全量数据中已不存在"的缓冲表记录标记为 removing（源端删除同步），仅清洗模式生效。
+                依赖 STAGING_TABLE_CONFIG 的 business_keys；本次数据为空时跳过，防止接口异常导致全表误标。
+            mark_missing_ratio_limit: 比例保护上限，取值 (0, 1]，默认 0.5。标记数占"业务键完整可比对行数"超过该比例时
+                告警并中止；确属合法的大批量删除可显式传 1.0 关闭保护。非法值回退默认 0.5。
         """
         assert to_dbtable, "persist 需要指定 to_dbtable"
         # 账套统一为逗号分隔字符串，避免 list 输入时只写第一个账套
@@ -1888,6 +2029,10 @@ class ExternalDataSet:
                 kwargs["compare_fields"] = getattr(model, "_compare_fields", None)
             if drop is not None:
                 kwargs["drop"] = drop
+            if mark_missing_removing and to_dbs == STAGING_DB_NAME:
+                await _mark_missing_staging_rows_as_removing(
+                    to_dbtable, write_data, mark_missing_ratio_limit
+                )
             response = await router_fn(**kwargs)
             if response.get("success") != 1:
                 raise RuntimeError(f"写库 {to_dbtable} 失败: {response.get('message')}")

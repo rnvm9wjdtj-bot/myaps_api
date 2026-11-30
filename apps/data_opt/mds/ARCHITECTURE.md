@@ -454,9 +454,9 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 
 ### 8.3 removing 处理（`sync_to_production` 步骤 1）
 
-同步前先处理 `removing` 状态记录：
+同步前先处理 `removing` 状态记录（步骤 1 在 TRUNCATE 之前）：
 - **incremental 模式**：按 `business_keys` 删除正式表对应记录，再删缓冲表记录
-- **refresh 模式**：正式表已被 TRUNCATE，直接删缓冲表记录
+- **refresh 模式**：直接删缓冲表记录，正式表随后由 TRUNCATE 清空，因此无需逐条删正式表
 
 ### 8.4 冲突键去重追踪
 
@@ -483,16 +483,24 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 
 ### 9.2 三种删除模式（`ManualRemoveMode`）
 
-| 模式 | 行为 |
-|------|------|
-| `never` | 所有删除接口返回失败 |
-| `now` | 立即物理删除（DELETE FROM） |
-| `next` | 标记为 `removing`，下次 `/sync` 时统一删除正式表 + 缓冲表记录 |
+配置项 `MDS_MANUAL_REMOVE`（默认 `never`，见第 12 章），仅约束 9.1 的三个手工删除接口，不影响 `drop` 参数与同步内部的 removing 处理。
+
+| 模式 | 行为 | 作用对象 |
+|------|------|----------|
+| `never` | 所有删除接口返回失败 | — |
+| `now` | 立即物理删除缓冲表记录（DELETE FROM） | **仅缓冲表**，正式表数据不动 |
+| `next` | 标记为 `removing`，下次 `/sync` 时统一删除正式表 + 缓冲表记录 | 缓冲表标记，推送时删正式表 |
+
+**`now` 与 `next` 的关键差异**：`now` 只是把缓冲表记录直接删掉，不会删除正式表中已推送的数据；要让正式表同步删除，必须用 `next` 并在随后执行 `/sync`。`removing` 记录会一直阻塞该业务键的正式表数据，直到下一次推送。
+
+**清理卡住的 removing**：`DELETE /mds/clear/{table_name}?status_filter=removing` 在 `now` 模式下可直接物理清除缓冲表的 `removing` 记录（正式表仍保留旧数据）。
 
 ### 9.3 removing 状态的保护
 
 - `removing` 状态记录**禁止编辑**：`/update` 和 `/batch_update` 接口检测到 `removing` 直接返回失败
+- 不参与校验：`removing` 不在 `VALIDATION_STATUSES` 中，结构钩子也不加载
 - 外键校验排除 `removing` 记录：不作为有效外键存在
+- 不参与推送：`/sync` 只取 `relation_pass` / `sync_error`
 - `overwrite` 导入时自动恢复 `removing` 为 `pending`（见 7.3）
 
 ### 9.4 编辑重置状态
@@ -509,6 +517,17 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 | **直接模式**（db_name=账套） | `persist` → `post_mat_wc` → `drop_matched_data` | **正式表**（如 `t_mat_wc`） | 物理删除匹配记录（`db_delete`） |
 
 **仅三表支持**（`_DROP_SUPPORTED_TABLES`）：`t_mat_wc` / `t_mat_wc_bom` / `t_mat_wc_mold`，其余表静默忽略 `drop`。
+
+**与删除模式的关系**：`drop` 是外部系统写入时显式声明的"覆盖旧数据"语义，不读取 `MDS_MANUAL_REMOVE`，即使配置为 `never` 也会执行；它与 9.1 的手工删除接口是两条独立通道。清洗模式只做软删除（标记 `removing`），正式表删除仍由后续 `/sync` 步骤 1 完成。
+
+**源端删除同步（差集标记）**：MDS 不主动探测源端删除，提供 `ExternalDataSet.persist(mark_missing_removing=True)` 由调用方开启：
+- 仅清洗模式（`to_dbs == STAGING_DB_NAME`）且表在 `STAGING_TABLE_CONFIG` 中配置了 `business_keys` 时生效；写入前先比对，再调用路由 upsert。
+- 业务键取 `business_keys`（Python 字段名），经 `get_field_map` 映射为数据库列名；本次全量数据中不存在的键，其缓冲表记录（非 `removing`）标记为 `removing`。
+- 本次拉取为空或业务键全部为空时**跳过并告警**，防止接口异常返回空数据导致全表误标；标记数占"业务键完整、可比对行数"超过 `mark_missing_ratio_limit`（默认 0.5）时**告警并中止**，防止源端部分返回（如分页截断）导致批量误标。空键行不计入分母，避免稀释比例；确属合法大批量删除可显式传 `1.0` 关闭保护，非法值回退默认。
+- 差集比对按 `_staging_id` keyset 游标分批拉取（1000 行/批，`WHERE "_staging_id" > last_id`），避免大表全量载入内存与 `OFFSET` 在并发写入下的漂移漏行；标记 UPDATE 同样按 1000 条/批执行，避免单条语句参数超过 asyncpg 的 32767 上限。
+- `synced` 记录同样纳入差集（否则正式表会残留源端已删除的数据）；`removing` 记录跳过，避免重复标记。标记后仍需 `/sync` 步骤 1 才会删除正式表数据。
+- 当前 SMSSGTC 轻流 5 张拉取表（`t_material` / `t_workcenter` / `t_mat_wc_mold` / `t_mat_wc_bom` / `t_mold`）已接入。
+- 备选：对支持 `drop` 的三表可显式传 `drop="all"`，但属"全表标记后重插"的重建语义；`drop="matched"` 无法覆盖源端删除，因为被删记录不在本次 `data_list` 中。
 
 **匹配字段**（`STAGING_TABLE_CONFIG` 的 `drop_fields`）：
 
