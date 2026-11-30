@@ -8,8 +8,19 @@ import time
 import inspect
 import asyncio
 from typing import Dict, Any, Optional, Union
+from urllib.parse import urlencode
 import json
 from .collectors.outbound_http_collector import outbound_http_collector
+
+
+def _build_record_url(url: str, params: Any) -> str:
+    """拼接 url 与 params 形成完整记录用 URL（含 query string）"""
+    if not params:
+        return url
+    try:
+        return f"{url}?{urlencode(params, doseq=True)}"
+    except Exception:
+        return url
 
 
 class HTTPMonitorWrapper:
@@ -106,7 +117,7 @@ class HTTPMonitorWrapper:
             # 记录请求信息
             self.collector.record_request_sync(
                 method=method,
-                url=url,
+                url=_build_record_url(url, kwargs.get('params')),
                 status_code=status_code,
                 duration=duration,
                 request_headers=kwargs.get('headers', {}),
@@ -437,7 +448,7 @@ class HTTPAsyncMonitorWrapper:
                 try:
                     await self.collector.record_request(
                         method=method,
-                        url=url,
+                        url=_build_record_url(url, kwargs.get('params')),
                         status_code=status_code,
                         duration=duration,
                         request_headers=kwargs.get('headers', {}),

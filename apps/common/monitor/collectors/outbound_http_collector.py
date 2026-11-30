@@ -170,8 +170,8 @@ class OutboundHTTPCollector:
             if is_slow:
                 self._stats["total_slow_requests"] += 1
 
-            # URL 统计
-            url_key = f"{method} {url}"
+            # URL 统计（按 base url 聚合，剥离 query string 避免动态 params 导致统计项爆炸）
+            url_key = f"{method} {url.split('?')[0]}"
             self._stats["url_stats"][url_key]["count"] += 1
             self._stats["url_stats"][url_key]["total_time"] += duration
             if is_error:
@@ -395,8 +395,8 @@ class OutboundHTTPCollector:
                 if request_info["is_slow"]:
                     self._stats["total_slow_requests"] += 1
 
-                # URL 统计
-                url_key = f"{method} {url}"
+                # URL 统计（按 base url 聚合，剥离 query string 避免动态 params 导致统计项爆炸）
+                url_key = f"{method} {url.split('?')[0]}"
                 self._stats["url_stats"][url_key]["count"] += 1
                 self._stats["url_stats"][url_key]["total_time"] += duration
                 if request_info["is_error"]:
