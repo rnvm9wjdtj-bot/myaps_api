@@ -294,7 +294,7 @@ class DuplicateChecker:
                         data = data_list[idx]
                         for pk in self.pk_fields:
                             val = data.get(pk)
-                            if val is not None and val != '':
+                            if val is not None:
                                 pk_field_values[pk].add(val)
                     
                     # 步骤2：构建查询条件（每个字段用 __in）
@@ -392,7 +392,7 @@ class DuplicateChecker:
         values = []
         for pk in self.pk_fields:
             value = data.get(pk)
-            if value is not None and value != '':
+            if value is not None:
                 v = str(value)
                 values.append(v.lower() if isinstance(value, str) else v)
             else:
@@ -404,7 +404,7 @@ class DuplicateChecker:
         values = []
         for pk in self.pk_fields:
             value = getattr(record, pk, None)
-            if value is not None and value != '':
+            if value is not None:
                 v = str(value)
                 values.append(v.lower() if isinstance(value, str) else v)
             else:
