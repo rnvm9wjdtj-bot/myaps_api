@@ -210,9 +210,12 @@
                 const badgeEl = document.querySelector('[data-badge-table="' + item.table + '"]');
                 
                 if (statsEl) {
+                    const total = formatNumber(item.total || 0);
                     const pending = formatNumber(item.pending || 0);
+                    const synced = formatNumber(item.synced || 0);
                     const error = (item.compliance_error || 0) + (item.relation_error || 0);
-                    statsEl.innerHTML = '待处理: ' + pending + '条' + (error > 0 ? ' | 异常: ' + error + '条' : '');
+                    statsEl.innerHTML = (item.pending > 0 ? '<span style="color:#ff9300">待处理 ' + pending + '条</span>' : '待处理 ' + pending + '条') + (error > 0 ? ' | <span style="color:#dc3545">异常 ' + error + '条</span>' : '')
+                        + '<br>共 ' + total + '条 | 已推送 ' + synced + '条';
                     
                     if (badgeEl) {
                         if (item.pending > 0 || error > 0) {
