@@ -849,7 +849,7 @@ class StagingProcessor:
         表级钩子每次加载全表，但逐条回写只覆盖本轮批次。跨请求续扫时，
         _staging_id 小于起始游标的历史记录不在本轮扫描范围，若不补回写，
         其结构错误会被漏掉并保持 relation_pass 状态。
-        仅处理已完成逐条校验的 relation_pass / relation_error，不触碰 pending。
+        仅处理已完成逐条校验的 relation_pass / relation_error / compliance_error，不触碰 pending。
         """
         if not batch_errors or before_staging_id <= 0:
             return 0
@@ -863,7 +863,11 @@ class StagingProcessor:
 
         conn = Tortoise.get_connection(self.db_name)
         target_ids = list(severe_errors.keys())
-        matched_statuses = [StagingStatus.RELATION_PASS.value, StagingStatus.RELATION_ERROR.value]
+        matched_statuses = [
+            StagingStatus.RELATION_PASS.value,
+            StagingStatus.RELATION_ERROR.value,
+            StagingStatus.COMPLIANCE_ERROR.value,
+        ]
         try:
             query = (
                 f'SELECT "_staging_id", "_error_msg" FROM "{table_name_staging}" '

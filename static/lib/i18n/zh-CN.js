@@ -625,6 +625,7 @@ window.__i18n_zh_CN__ = {
     'mds.validation.failed': '校验失败',
     'mds.validation.progress': '已处理 {current}/{total}',
     'mds.validation.inProgress': '校验进行中，请稍候',
+    'mds.sync.inProgress': '推送进行中，请稍候',
     'mds.validation.noValidatable': '没有可校验的记录',
     'mds.validation.interrupted': '校验中断（已处理{count}条）',
     'mds.validation.versionMismatch': '后端不支持续扫（缺少 next_cursor），本次仅处理单轮，请确认前后端版本一致',

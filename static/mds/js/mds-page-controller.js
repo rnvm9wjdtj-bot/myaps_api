@@ -19,6 +19,9 @@ class MDSPageController {
         
         // 校验进行中标志，防止重复点击并发校验同一批数据
         this._validating = false;
+
+        // 推送进行中标志，防止校验/推送并发操作同一批缓冲表数据
+        this._syncing = false;
         
         // 外键选项缓存
         this.fkOptionsCache = new Map();
@@ -525,6 +528,17 @@ class MDSPageController {
         }
     }
     
+    /**
+     * 校验/推送互斥：运行期间禁用全部动作按钮，避免并发流程共用进度浮层
+     * 与并发操作同一批缓冲表数据
+     */
+    setActionButtonsDisabled(disabled) {
+        ['validateBtn', 'validateAllBtn', 'syncBtn', 'syncAllBtn'].forEach(id => {
+            const btn = document.getElementById(id);
+            if (btn) btn.disabled = disabled;
+        });
+    }
+
     async validateData() {
         if (this._validating) {
             showMessage(typeof i18n !== 'undefined' ? i18n.t('mds.validation.inProgress') : '校验进行中，请稍候', 'warning');
@@ -539,7 +553,9 @@ class MDSPageController {
             if (!confirm(confirmMsg)) {
                 return;
             }
-            
+
+            this.setActionButtonsDisabled(true);
+
             const progressTitle = typeof i18n !== 'undefined' ? i18n.t('mds.validation.processing') : '校验中';
             showProgress(progressTitle, 1);
             setProgressIndeterminate(true);
@@ -638,9 +654,10 @@ class MDSPageController {
             this.statusCard.refresh();
         } finally {
             this._validating = false;
+            this.setActionButtonsDisabled(false);
         }
     }
-    
+
     sleep(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
     }
@@ -656,7 +673,9 @@ class MDSPageController {
                 i18n.t('mds.validation.confirmStart') : 
                 '缺失的字段值将自动填充为默认值，确定校验所有待处理数据吗？';
             if (!confirm(confirmMsg)) return;
-            
+
+            this.setActionButtonsDisabled(true);
+
             const progressTitle = typeof i18n !== 'undefined' ? i18n.t('mds.validation.processing') : '校验所有表';
             showProgress(progressTitle, 100);
             setProgressIndeterminate(true);
@@ -696,10 +715,33 @@ class MDSPageController {
             });
         } finally {
             this._validating = false;
+            this.setActionButtonsDisabled(false);
         }
     }
-    
+
+    /**
+     * 推送入口：互斥守卫 + 禁用动作按钮，实际逻辑在 _syncDataInner
+     */
     async syncData() {
+        if (this._syncing) {
+            showMessage(typeof i18n !== 'undefined' ? i18n.t('mds.sync.inProgress') : '推送进行中，请稍候', 'warning');
+            return;
+        }
+        if (this._validating) {
+            showMessage(typeof i18n !== 'undefined' ? i18n.t('mds.validation.inProgress') : '校验进行中，请稍候', 'warning');
+            return;
+        }
+        this._syncing = true;
+        this.setActionButtonsDisabled(true);
+        try {
+            await this._syncDataInner();
+        } finally {
+            this._syncing = false;
+            this.setActionButtonsDisabled(false);
+        }
+    }
+
+    async _syncDataInner() {
         const response = await callApi(`/status/${this.tableKey}`);
         if (response.success !== 1) {
             const errorMsg = typeof i18n !== 'undefined' ? i18n.t('mds.error.queryFailed') : '获取状态失败';
@@ -727,7 +769,7 @@ class MDSPageController {
         if (!mode || !targetDbs || targetDbs.length === 0) return;
         
         const targetDbParam = targetDbs.join(',');
-        const totalCount = (relationPassCount + syncErrorCount) * targetDbs.length;
+        let totalCount = (relationPassCount + syncErrorCount) * targetDbs.length;
         
         const syncModeText = mode === 'incremental' ? 
             (typeof i18n !== 'undefined' ? i18n.t('mds.sync.incremental') : '增量推送中') :
@@ -772,8 +814,10 @@ class MDSPageController {
             processed += batchSynced + batchFailed + batchDedup;
             
             if (processed > 0) {
-                const progressText = typeof i18n !== 'undefined' ? 
-                    i18n.t('mds.validation.progress', {current: processed, total: totalCount}) : 
+                // 失败重试会重复计数，动态上调分母避免进度条倒挂
+                totalCount = Math.max(totalCount, processed);
+                const progressText = typeof i18n !== 'undefined' ?
+                    i18n.t('mds.validation.progress', {current: processed, total: totalCount}) :
                     `已处理 ${processed}/${totalCount}`;
                 updateProgress(processed, totalCount, progressText);
             }
@@ -899,20 +943,35 @@ class MDSPageController {
     }
     
     async syncAllData() {
-        if (!confirm('确定要推送所有校验通过的数据吗？')) return;
-        
-        showLoading();
-        
-        const response = await callApi('/sync_all', 'POST');
-        
-        hideLoading();
-        
-        handleResponse(response, (data) => {
-            const msg = typeof i18n !== 'undefined' ? i18n.t('mds.success.syncComplete') : '所有表推送完成';
-            showMessage(msg, 'success');
-            this.dataTable.refresh();
-            this.statusCard.refresh();
-        });
+        if (this._syncing) {
+            showMessage(typeof i18n !== 'undefined' ? i18n.t('mds.sync.inProgress') : '推送进行中，请稍候', 'warning');
+            return;
+        }
+        if (this._validating) {
+            showMessage(typeof i18n !== 'undefined' ? i18n.t('mds.validation.inProgress') : '校验进行中，请稍候', 'warning');
+            return;
+        }
+        this._syncing = true;
+        this.setActionButtonsDisabled(true);
+        try {
+            if (!confirm('确定要推送所有校验通过的数据吗？')) return;
+
+            showLoading();
+
+            const response = await callApi('/sync_all', 'POST');
+
+            hideLoading();
+
+            handleResponse(response, (data) => {
+                const msg = typeof i18n !== 'undefined' ? i18n.t('mds.success.syncComplete') : '所有表推送完成';
+                showMessage(msg, 'success');
+                this.dataTable.refresh();
+                this.statusCard.refresh();
+            });
+        } finally {
+            this._syncing = false;
+            this.setActionButtonsDisabled(false);
+        }
     }
     
     getErrorFields(row) {

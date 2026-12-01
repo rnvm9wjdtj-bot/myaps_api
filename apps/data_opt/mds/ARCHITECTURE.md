@@ -105,7 +105,7 @@ insert_to_staging_table（INSERT 到 t_xxx_staging，状态=pending）
     │  POST /mds/validate/{table_name}  或  /validate_all
     ▼
 StagingProcessor.process_staging
-    │  按 `_staging_id` 游标分批处理 `VALIDATION_STATUSES`（pending/relation_pass/relation_error）
+    │  按 `_staging_id` 游标分批处理 `VALIDATION_STATUSES`（pending/compliance_error/relation_pass/relation_error）
     │  pre_batch_hook（表级，如 BOM 结构校验）
     │  └─ 逐条：fill_defaults → validate_from_config → 写回状态
     │     pre_validate_hook → Schema 校验 → 外键 → 重复 → business_rules → config_rules → post_validate_hook
@@ -130,7 +130,7 @@ synced / sync_error
 |----|------|------|------|
 | `pending` | 待处理 | warning | 刚导入或被编辑重置，等待校验（可校验） |
 | `compliance_pass` | 初检通过 | info | Schema 校验通过（当前代码中未实际写入，校验直接进 relation_pass） |
-| `compliance_error` | 初检错误 | danger | 合规校验失败（必填/枚举/范围/长度/结构错误），不参与自动重校验 |
+| `compliance_error` | 初检错误 | danger | 合规校验失败（必填/枚举/范围/长度/结构错误），参与自动重校验（修正依赖数据后再次校验即可转通过，无需手工编辑重置） |
 | `relation_pass` | 联检通过 | success | 全部校验通过，可同步（可重校验） |
 | `relation_error` | 联检错误 | warning | 外键校验失败（可重校验，依赖补齐后可自动转通过） |
 | `sync_error` | 推送失败 | warning | 同步正式表失败，可重试 |
@@ -239,8 +239,8 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 ### 5.4 StagingProcessor（`staging_cleaner.py:829`）
 
 清洗编排器，两个核心方法：
-- `process_staging(table_name, batch_size, max_batches=100, after_staging_id=0)`：校验循环，按 `_staging_id` 游标分批处理 `VALIDATION_STATUSES`（默认 pending/relation_pass/relation_error）内的记录，直到游标耗尽或达 max_batches。`after_staging_id` 为起始游标（跨请求续扫，默认 0）；返回 `next_cursor`（本次处理到的最大 `_staging_id`，供下次续扫）、`scanned`（本次扫描数）、`batches`（本次批次数）、`remaining`（游标之后仍未处理的记录数）与 `hook_backfilled`（补回写结构错误的历史记录数）。`/validate` 由前端按 `next_cursor` 循环续扫，`/validate_all` 在单请求内对每表循环推进游标，受 `max_total_batches` 总预算约束，超限返回 `incomplete=true`
-- `_apply_hook_errors_before_cursor(...)`：表级钩子扫描全表但逐条回写只覆盖本轮批次，续扫时对 `_staging_id` 小于起始游标、且状态为 `relation_pass`/`relation_error` 的命中记录补回写 `compliance_error`（命中 `SEVERE_HOOK_ERROR_TYPES`，含 BOM 与工艺路线两类结构错误），并与记录旧 `_error_msg` 按 `(error_type, error_message)` 去重合并后回写、同步错误明细，避免历史记录的结构错误漏报或旧错误被覆盖
+- `process_staging(table_name, batch_size, max_batches=100, after_staging_id=0)`：校验循环，按 `_staging_id` 游标分批处理 `VALIDATION_STATUSES`（默认 pending/compliance_error/relation_pass/relation_error）内的记录，直到游标耗尽或达 max_batches。`after_staging_id` 为起始游标（跨请求续扫，默认 0）；返回 `next_cursor`（本次处理到的最大 `_staging_id`，供下次续扫）、`scanned`（本次扫描数）、`batches`（本次批次数）、`remaining`（游标之后仍未处理的记录数）与 `hook_backfilled`（补回写结构错误的历史记录数）。`/validate` 由前端按 `next_cursor` 循环续扫，`/validate_all` 在单请求内对每表循环推进游标，受 `max_total_batches` 总预算约束，超限返回 `incomplete=true`
+- `_apply_hook_errors_before_cursor(...)`：表级钩子扫描全表但逐条回写只覆盖本轮批次，续扫时对 `_staging_id` 小于起始游标、且状态为 `relation_pass`/`relation_error`/`compliance_error` 的命中记录补回写 `compliance_error`（命中 `SEVERE_HOOK_ERROR_TYPES`，含 BOM 与工艺路线两类结构错误），并与记录旧 `_error_msg` 按 `(error_type, error_message)` 去重合并后回写、同步错误明细，避免历史记录的结构错误漏报或旧错误被覆盖
 - `sync_to_production(table_name, ..., mode, target_db)`：同步到正式表，处理 removing + TRUNCATE + db_bupsert + 状态回写
 
 ### 5.5 DataTransformer（`staging_cleaner.py:766`）
@@ -253,7 +253,7 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 
 ### 6.1 校验执行顺序（`validate_from_config`）
 
-**校验范围**：由 `_base.py` 的模块常量 `VALIDATION_STATUSES` 决定，默认 `pending` / `relation_pass` / `relation_error`。前端不维护状态范围：`/validate` 由前端按 `next_cursor` 循环续扫直至 `remaining=0`（超出单次 `max_batches` 的数据在后续请求中继续处理），`scanned` 为 0 时提示"没有可校验的记录"，中途请求失败会刷新表格并提示已处理条数。`/validate_all` 受 `max_total_batches`（默认 100）单请求总预算约束，超限时未处理的表返回 `incomplete=true`，前端提示再次点击，避免单 worker 下长请求超过 Gunicorn 超时。表级结构钩子（BOM/工艺路线）使用同一常量，并额外对起始游标之前的历史记录补回写结构错误。`compliance_error`、`sync_error`、`synced`、`removing` 不参与自动校验，需修正后经编辑/重导回到 `pending`。
+**校验范围**：由 `_base.py` 的模块常量 `VALIDATION_STATUSES` 决定，默认 `pending` / `compliance_error` / `relation_pass` / `relation_error`。前端不维护状态范围：`/validate` 由前端按 `next_cursor` 循环续扫直至 `remaining=0`（超出单次 `max_batches` 的数据在后续请求中继续处理），`scanned` 为 0 时提示"没有可校验的记录"，中途请求失败会刷新表格并提示已处理条数。`/validate_all` 受 `max_total_batches`（默认 100）单请求总预算约束，超限时未处理的表返回 `incomplete=true`，前端提示再次点击，避免单 worker 下长请求超过 Gunicorn 超时。表级结构钩子（BOM/工艺路线）使用同一常量，并额外对起始游标之前的历史记录补回写结构错误。`compliance_error` 参与自动重校验（如 E 类物料在产线版本/工艺路线/BOM 补齐后，再次校验即可自动转通过，无需手工编辑重置）；`sync_error`、`synced`、`removing` 不参与自动校验，需经编辑/重导（或 `/retry_failed` 重置 `sync_error`）回到 `pending`。
 
 **边界约定**：
 - `remaining` 只统计起始游标之后的可校验记录，本轮中途被编辑重置为 `pending` 的旧记录（`_staging_id` 小于游标）不计入、也不在本轮续扫范围，属快照语义，需下次校验处理。

@@ -625,6 +625,7 @@ window.__i18n_de_DE__ = {
     'mds.validation.failed': 'Validierung fehlgeschlagen',
     'mds.validation.progress': 'Verarbeitet {current}/{total}',
     'mds.validation.inProgress': 'Validierung läuft, bitte warten',
+    'mds.sync.inProgress': 'Sync läuft, bitte warten',
     'mds.validation.noValidatable': 'Keine validierbaren Datensätze',
     'mds.validation.interrupted': 'Validierung unterbrochen ({count} Datensätze verarbeitet)',
     'mds.validation.versionMismatch': 'Backend unterstützt keine Fortsetzung (next_cursor fehlt), nur ein Durchlauf verarbeitet. Bitte Frontend-/Backend-Version prüfen',

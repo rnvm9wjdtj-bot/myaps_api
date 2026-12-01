@@ -55,6 +55,7 @@ class StagingStatus(str, Enum):
 
 VALIDATION_STATUSES = (
     StagingStatus.PENDING.value,
+    StagingStatus.COMPLIANCE_ERROR.value,
     StagingStatus.RELATION_PASS.value,
     StagingStatus.RELATION_ERROR.value,
 )

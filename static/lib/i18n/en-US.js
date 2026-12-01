@@ -624,6 +624,7 @@ window.__i18n_en_US__ = {
     'mds.validation.failed': 'Validation failed',
     'mds.validation.progress': 'Processed {current}/{total}',
     'mds.validation.inProgress': 'Validation in progress, please wait',
+    'mds.sync.inProgress': 'Sync in progress, please wait',
     'mds.validation.noValidatable': 'No validatable records',
     'mds.validation.interrupted': 'Validation interrupted ({count} records processed)',
     'mds.validation.versionMismatch': 'Backend does not support resume scanning (missing next_cursor), only one round processed this time. Please check frontend/backend version consistency',
