@@ -3051,7 +3051,7 @@ async def _apiex_mo_release_success_in_db(
         supply_sql = (
             "UPDATE t_supply SET "
             "`Type` = 'MO', "
-            "`Memo` = %s, "
+            "`ApiEx_Info` = %s, "
             "`Status` = IFNULL(%s, `Status`), "
             "`ApiEx_SN` = %s, "
             "`ApiEx_ID` = IFNULL(NULLIF(%s, ''), `ApiEx_ID`), "
@@ -3146,7 +3146,7 @@ class EventResultPoster:
         _entryid: str = None
     ):
         """
-        修改PL的Status、SupplyNo、Memo等字段
+        修改PL的Status、SupplyNo、ApiEx_Info等字段
         🅰 native_plno: 原生PL计划单编号
         🅰 mono: MO号，可选，若传值则更改PL的原生SupplyNo
         🅰 to_status: 转化成MO后，Status设为哪个状态，默认'REL'
@@ -3229,7 +3229,7 @@ class EventResultPoster:
         
         patch_data = {
             'Status': to_status,
-            'Memo': memo[:255],
+            'ApiEx_Info': memo[:255],
         }
         
         async with _acquire_release_presem(f"release:{self.db_name}"):
@@ -3270,7 +3270,7 @@ class EventResultPoster:
         
         patch_data = {
             'Status': to_status,
-            'Memo': memo[:255],
+            'ApiEx_Info': memo[:255],
             'ApiEx_SN': _code or "",
             'ApiEx_ID': _id or "",
             'ApiEx_EntryID': _entryid or "",
@@ -3316,7 +3316,7 @@ class EventResultPoster:
 
         patch_data = {
             'Status': to_status,
-            'Memo': memo[:255],
+            'ApiEx_Info': memo[:255],
         }
         
         response_json: MultiDbResult = await db_update_by_index(
@@ -3388,7 +3388,7 @@ class EventResultPoster:
                 # Status CASE WHEN 参数
                 for p in batch_prnos:
                     params.extend([p, to_status])
-                # Memo CASE WHEN 参数
+                # ApiEx_Info CASE WHEN 参数
                 for p in batch_prnos:
                     params.extend([p, memo[:255]])
                 # ApiEx_SN CASE WHEN 参数
@@ -3403,7 +3403,7 @@ class EventResultPoster:
                 # WHERE IN 子句参数
                 params.extend(batch_prnos)
                 
-                sql = f"UPDATE t_supply SET Status = {status_case}, Memo = {memo_case}, ApiEx_SN = {sn_case}, ApiEx_ID = {id_case}, ApiEx_EntryID = {entryid_case} WHERE SupplyNo IN ({','.join(['%s'] * len(batch_prnos))})"
+                sql = f"UPDATE t_supply SET Status = {status_case}, ApiEx_Info = {memo_case}, ApiEx_SN = {sn_case}, ApiEx_ID = {id_case}, ApiEx_EntryID = {entryid_case} WHERE SupplyNo IN ({','.join(['%s'] * len(batch_prnos))})"
                 
                 try:
                     response_json: MultiDbResult = await db_exec_sql(
@@ -3430,7 +3430,7 @@ class EventResultPoster:
                         logger.update("PR状态", p, "逐条更新（批量失败）")
                         patch_data = {
                             'Status': to_status,
-                            'Memo': memo[:255],
+                            'ApiEx_Info': memo[:255],
                             'ApiEx_SN': _code or "",
                             'ApiEx_ID': _id or "",
                             'ApiEx_EntryID': _entryid or "",
@@ -3511,13 +3511,13 @@ class EventResultPoster:
             # Status CASE WHEN 参数
             for p in batch_prnos:
                 params.extend([p, to_status])
-            # Memo CASE WHEN 参数
+            # ApiEx_Info CASE WHEN 参数
             for p in batch_prnos:
                 params.extend([p, memo[:255]])
             # WHERE IN 子句参数
             params.extend(batch_prnos)
             
-            sql = f"UPDATE t_supply SET Status = {status_case}, Memo = {memo_case} WHERE SupplyNo IN ({','.join(['%s'] * len(batch_prnos))})"
+            sql = f"UPDATE t_supply SET Status = {status_case}, ApiEx_Info = {memo_case} WHERE SupplyNo IN ({','.join(['%s'] * len(batch_prnos))})"
             
             try:
                 response_json: MultiDbResult = await db_exec_sql(
@@ -3544,7 +3544,7 @@ class EventResultPoster:
                     logger.update("PR发布失败", p, "逐条更新（批量失败）")
                     patch_data = {
                         'Status': to_status,
-                        'Memo': memo[:255],
+                        'ApiEx_Info': memo[:255],
                     }
                     response_json: MultiDbResult = await db_update_by_index(
                         db_names=self.db_name,

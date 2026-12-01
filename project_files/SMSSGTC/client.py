@@ -566,7 +566,7 @@ async def batch_handle_mo_release_success(event_data_list: list[dict], _erp: Eve
                     db_names=MYAPS_MAIN_DB,
                     model_or_tablename="t_supply",
                     index_dict={"SupplyNo": item["supplyno"]},
-                    new_values_dict={"Status": gc.OrderStatusEnum.CRE, "Memo": f"{now} 推送失败，请重试"},
+                    new_values_dict={"Status": gc.OrderStatusEnum.CRE, "ApiEx_Info": f"{now} 推送失败，请重试"},
                     not_found_behavior="skip",
                 )
             )

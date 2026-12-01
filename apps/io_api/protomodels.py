@@ -212,12 +212,13 @@ class ProtoDemand(TortoiseBaseModel):
     free2 = fields.CharField(source_field='Free2', max_length=255, blank=True, null=True)  # Field name made lowercase.
     free3 = fields.CharField(source_field='Free3', max_length=255, blank=True, null=True)  # Field name made lowercase.
     memo = fields.CharField(source_field='Memo', max_length=255, blank=True, null=True, description='备注')  # Field name made lowercase.
-    apiex_sn = fields.CharField(source_field='ApiEx_SN', max_length=32, blank=True, null=True)  # Field name made lowercase.
-    apiex_id = fields.CharField(source_field='ApiEx_ID', max_length=32, blank=True, null=True)  # Field name made lowercase.
-    apiex_entryid = fields.CharField(source_field='ApiEx_EntryID', max_length=32, blank=True, null=True)  # Field name made lowercase.
     sys_date = fields.DatetimeField(source_field='Sys_Date', blank=True, null=True)  # Field name made lowercase.
     sys_user = fields.CharField(source_field='Sys_User', max_length=32, blank=True, null=True)  # Field name made lowercase.
     sys_stamp = fields.DatetimeField(source_field='Sys_Stamp', blank=True, null=True)  # Field name made lowercase.
+    apiex_sn = fields.CharField(source_field='ApiEx_SN', max_length=32, blank=True, null=True)
+    apiex_id = fields.CharField(source_field='ApiEx_ID', max_length=32, blank=True, null=True)
+    apiex_entryid = fields.CharField(source_field='ApiEx_EntryID', max_length=32, blank=True, null=True)
+    apiex_info = fields.CharField(source_field='ApiEx_Info', max_length=255, blank=True, null=True, description='API信息')
 
     class Meta:
         abstract = True
@@ -706,8 +707,9 @@ class ProtoOrderwc(TortoiseBaseModel):
     offsetsec = fields.IntField(source_field='OffSetSec', blank=True, null=True)  # Field name made lowercase.
     memo = fields.CharField(source_field='MEMO', max_length=255, blank=True, null=True)  # Field name made lowercase.
     sys_stamp = fields.DatetimeField(source_field='Sys_Stamp')  # Field name made lowercase.
-    apiex_firstpush = fields.DatetimeField(source_field='ApiEx_FirstPush', blank=True, null=True, description='首次对外推送')  # Field name made lowercase.
-    apiex_lastpush = fields.DatetimeField(source_field='ApiEx_LastPush', blank=True, null=True, description='最近对外推送')  # Field name made lowercase.
+    apiex_firstpush = fields.DatetimeField(source_field='ApiEx_FirstPush', blank=True, null=True, description='首次对外推送')
+    apiex_lastpush = fields.DatetimeField(source_field='ApiEx_LastPush', blank=True, null=True, description='最近对外推送')
+    apiex_info = fields.CharField(source_field='ApiEx_Info', max_length=255, blank=True, null=True, description='API信息')
 
     class Meta:
         abstract = True
@@ -1127,15 +1129,16 @@ class ProtoSupply(TortoiseBaseModel):
     free1 = fields.CharField(source_field='Free1', max_length=255, blank=True, null=True)  # Field name made lowercase.
     free2 = fields.CharField(source_field='Free2', max_length=255, blank=True, null=True)  # Field name made lowercase.
     free3 = fields.CharField(source_field='Free3', max_length=255, blank=True, null=True)  # Field name made lowercase.
-    apiex_sn = fields.CharField(source_field='ApiEx_SN', max_length=32, blank=True, null=True)  # Field name made lowercase.
-    apiex_id = fields.CharField(source_field='ApiEx_ID', max_length=32, blank=True, null=True)  # Field name made lowercase.
-    apiex_entryid = fields.CharField(source_field='ApiEx_EntryID', max_length=32, blank=True, null=True)
     memo = fields.CharField(source_field='Memo', max_length=255, blank=True, null=True)
     sys_date = fields.DatetimeField(source_field='Sys_Date', blank=True, null=True)
     sys_user = fields.CharField(source_field='Sys_User', max_length=32, blank=True, null=True)
     sys_stamp = fields.DatetimeField(source_field='Sys_Stamp', blank=True, null=True)
-    apiex_firstpush = fields.DatetimeField(source_field='ApiEx_FirstPush', blank=True, null=True, description='首次对外推送')  # Field name made lowercase.
-    apiex_lastpush = fields.DatetimeField(source_field='ApiEx_LastPush', blank=True, null=True, description='最近对外推送')  # Field name made lowercase.
+    apiex_sn = fields.CharField(source_field='ApiEx_SN', max_length=32, blank=True, null=True)  # Field name made lowercase.
+    apiex_id = fields.CharField(source_field='ApiEx_ID', max_length=32, blank=True, null=True)  # Field name made lowercase.
+    apiex_entryid = fields.CharField(source_field='ApiEx_EntryID', max_length=32, blank=True, null=True)
+    apiex_firstpush = fields.DatetimeField(source_field='ApiEx_FirstPush', blank=True, null=True, description='首次对外推送')
+    apiex_lastpush = fields.DatetimeField(source_field='ApiEx_LastPush', blank=True, null=True, description='最近对外推送')
+    apiex_info = fields.CharField(source_field='ApiEx_Info', max_length=255, blank=True, null=True, description='API信息')
 
     class Meta:
         abstract = True
