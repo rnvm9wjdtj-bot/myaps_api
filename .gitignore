@@ -20,6 +20,7 @@ dist/
 .codeartsdoer/
 .codegraph/
 .security/
+.trae-html-share-packages/
 *.suo
 *.ntvs*
 *.njsproj
