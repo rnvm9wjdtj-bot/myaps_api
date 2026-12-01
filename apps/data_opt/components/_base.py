@@ -2034,6 +2034,9 @@ class ExternalDataSet:
                     to_dbtable, write_data, mark_missing_ratio_limit
                 )
             response = await router_fn(**kwargs)
+            # 路由函数可能返回 JSONResponse（如 staging_json_response/api_response），解析为 dict
+            if hasattr(response, "body") and not isinstance(response, dict):
+                response = json.loads(response.body)
             if response.get("success") != 1:
                 raise RuntimeError(f"写库 {to_dbtable} 失败: {response.get('message')}")
             return data
