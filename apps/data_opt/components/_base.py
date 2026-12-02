@@ -1648,7 +1648,7 @@ class MoVoucher(BaseVoucher):
             production_cache_items = [CacheItem.SUPPLY_MO]
         supply_nos = [s['supplyno'] for s in event_data_list]
         now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        await TSupply.filter(supplyno__in=supply_nos).update(memo=f" {now}{gc.StaticString.PUSHING_MEMO.value}")
+        await TSupply.filter(supplyno__in=supply_nos).update(apiex_info=f" {now}{gc.StaticString.PUSHING_MEMO.value}")
         _aps = ApsPayloadSponsor(production_cache_items=production_cache_items)
         await _aps.establish_production_cache(supplynos=supply_nos)
 
@@ -1711,7 +1711,7 @@ class RsVoucher(BaseVoucher):
         if production_cache_items is None:
             production_cache_items = [CacheItem.SUPPLY_MO, CacheItem.DEMAND]
         supply_nos = [s['supplyno'] for s in event_data_list]
-        await TDemand.filter(demandno__in=supply_nos).update(status=gc.OrderStatusEnum.A2E, memo=gc.StaticString.PUSHING_MEMO.value)
+        await TDemand.filter(demandno__in=supply_nos).update(status=gc.OrderStatusEnum.A2E, apiex_info=gc.StaticString.PUSHING_MEMO.value)
 
         _aps = ApsPayloadSponsor(production_cache_items=production_cache_items)
         await _aps.establish_production_cache(supplynos=supply_nos)

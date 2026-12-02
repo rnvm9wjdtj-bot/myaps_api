@@ -545,7 +545,7 @@ async def batch_handle_mo_release_success(event_data_list: list[dict], _erp: Eve
         _erp: EventResultPoster 实例
     """
     supply_nos = [s['supplyno'] for s in event_data_list]
-    await TSupply.filter(supplyno__in=supply_nos).update(memo="📤 正在推送出库通知单...")
+    await TSupply.filter(supplyno__in=supply_nos).update(apiex_info="📤 正在推送出库通知单...")
 
     _aps = ApsPayloadSponsor(production_cache_items=[CacheItem.SUPPLY_MO, CacheItem.DEMAND])
     await _aps.establish_production_cache(supplynos=supply_nos)
