@@ -1294,6 +1294,8 @@ class StagingProcessor:
         query = f'SELECT * FROM "{staging_table_name}" WHERE "_status" IN ($1, $2) AND ("_retry_count" IS NULL OR "_retry_count" < $3) LIMIT $4'
         result = await pg_conn.execute_query(query, ("relation_pass", "sync_error", max_retries, batch_size))
         records_to_sync = result[1] if result[1] else []
+        # 本轮实际取到的记录数，供调用方判断是否"取满一批"从而可能仍有剩余
+        stats["fetched"] = len(records_to_sync)
         
         # 检查各状态数量分布
         status_check = await pg_conn.execute_query(
@@ -1441,7 +1443,8 @@ class StagingProcessor:
                             "error_message": f"数据重复：存在相同主键的记录，被去重丢弃"
                         }], ensure_ascii=False)
                         update_query = f'UPDATE "{staging_table_name}" SET "_status" = $1, "_error_msg" = $2 WHERE "_staging_id" = $3'
-                        await pg_conn.execute_query(update_query, ("sync_error", error_json, staging_id))
+                        # 去重丢弃属于数据关系问题，标记 relation_error（不再进入同步查询），与多账套两步提交口径一致
+                        await pg_conn.execute_query(update_query, ("relation_error", error_json, staging_id))
                 
                 # 标记成功同步的记录
                 if synced_staging_ids:
@@ -1461,7 +1464,6 @@ class StagingProcessor:
             logger.error(traceback.format_exc())
             stats["failed"] = len(data_list)
             for staging_id in staging_ids:
-                retry_count = 1
                 error_json = json.dumps([{
                     "staging_id": staging_id,
                     "error_type": "sync_error",
@@ -1469,8 +1471,9 @@ class StagingProcessor:
                     "error_value": None,
                     "error_message": f"推送失败: {str(e)}"
                 }], ensure_ascii=False)
-                update_query = f'UPDATE "{staging_table_name}" SET "_retry_count" = $1, "_error_msg" = $2, "_status" = $3 WHERE "_staging_id" = $4'
-                await pg_conn.execute_query(update_query, (retry_count, error_json, "sync_error", staging_id))
+                # 重试次数累加，达到 max_retries 后不再被下次同步查询取到，避免同一批失败记录被无限重试
+                update_query = f'UPDATE "{staging_table_name}" SET "_retry_count" = COALESCE("_retry_count", 0) + 1, "_error_msg" = $1, "_status" = $2 WHERE "_staging_id" = $3'
+                await pg_conn.execute_query(update_query, (error_json, "sync_error", staging_id))
 
         return stats
 

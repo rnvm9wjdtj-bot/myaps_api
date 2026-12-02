@@ -338,6 +338,82 @@ async def validate_all_staging(
         return standard_response(success=0, message=str(e))
 
 
+async def _sync_batch_to_accounts(processor: StagingProcessor, table_name: str, batch_size: int,
+                                  max_retries: int, target_db_list: list,
+                                  mode: str = "incremental", skip_truncate: bool = False) -> dict:
+    """推送一个批次到指定账套列表。
+
+    多账套两步提交：先同步所有账套（不更新状态），最后统一更新缓冲表状态，
+    避免某账套成功后状态被改、另一账套失败时无法重试；单账套直接推送并立即更新状态。
+    返回 {target_db: stats} 映射，stats 含 synced_staging_ids/dedup_staging_ids/failed/skipped/removed。
+    """
+    all_stats = {}
+    if len(target_db_list) > 1:
+        # 第一步：同步到所有账套（不更新状态）
+        for target_db in target_db_list:
+            stats = await processor.sync_to_production(
+                table_name=table_name,
+                batch_size=batch_size,
+                max_retries=max_retries,
+                mode=mode,
+                target_db=target_db,
+                update_status=False,  # 不更新状态
+                skip_truncate=skip_truncate
+            )
+            all_stats[target_db] = stats
+
+        # 第二步：统一更新缓冲表状态
+        all_synced_ids = []
+        all_dedup_ids = []
+
+        for target_db, db_stats in all_stats.items():
+            all_synced_ids.extend(db_stats.get("synced_staging_ids", []))
+            all_dedup_ids.extend(db_stats.get("dedup_staging_ids", []))
+
+        if all_synced_ids or all_dedup_ids:
+            staging_model = STAGING_MODEL_MAPPING.get(table_name)
+            if staging_model:
+                conn = await get_db_connection_safely(THIS_DB_NAME)
+                staging_table_name = staging_model._meta.db_table
+                synced_time = datetime.now(timezone.utc)
+
+                # 更新成功同步的记录
+                if all_synced_ids:
+                    update_query = f'UPDATE "{staging_table_name}" SET "_status" = $1, "_synced_time" = $2 WHERE "_staging_id" = ANY($3)'
+                    await conn.execute_query(update_query, ("synced", synced_time, all_synced_ids))
+                    logger.info(f"已更新成功记录状态: {len(all_synced_ids)}条")
+
+                # 更新去重失败的记录
+                if all_dedup_ids:
+                    for staging_id in all_dedup_ids:
+                        error_json = json.dumps([{
+                            "staging_id": staging_id,
+                            "error_type": "duplicate_key",
+                            "error_field": None,
+                            "error_value": None,
+                            "error_message": f"数据重复：存在相同主键的记录，被去重丢弃"
+                        }], ensure_ascii=False)
+                        update_query = f'UPDATE "{staging_table_name}" SET "_status" = $1, "_error_msg" = $2 WHERE "_staging_id" = $3'
+                        await conn.execute_query(update_query, ("relation_error", error_json, staging_id))
+                    logger.info(f"已更新去重失败记录状态: {len(all_dedup_ids)}条")
+
+                logger.info(f"同步完成: {staging_table_name}, 成功{len(all_synced_ids)}条, 去重失败{len(all_dedup_ids)}条")
+    else:
+        # 单账套：同步后立即更新状态
+        for target_db in target_db_list:
+            stats = await processor.sync_to_production(
+                table_name=table_name,
+                batch_size=batch_size,
+                max_retries=max_retries,
+                mode=mode,
+                target_db=target_db,
+                update_status=True,  # 立即更新状态
+                skip_truncate=skip_truncate
+            )
+            all_stats[target_db] = stats
+    return all_stats
+
+
 @rt.post("/sync/{table_name}", summary="同步缓冲表数据到正式表")
 async def sync_to_production(
     request: Request,
@@ -386,80 +462,13 @@ async def sync_to_production(
                 logger.info(f"已重置重试次数: {staging_table_name}")
         
         processor = StagingProcessor(db_name)
-        
-        # 多账套同步：先同步所有账套，最后统一更新状态
-        if len(target_db_list) > 1:
-            all_stats = {}
-            
-            # 第一步：同步到所有账套（不更新状态）
-            for target_db in target_db_list:
-                stats = await processor.sync_to_production(
-                    table_name=table_name,
-                    batch_size=batch_size,
-                    max_retries=max_retries,
-                    mode=mode,
-                    target_db=target_db,
-                    update_status=False,  # 不更新状态
-                    skip_truncate=skip_truncate
-                )
-                all_stats[target_db] = stats
-            
-            # 第二步：统一更新缓冲表状态
-            all_synced_ids = []
-            all_dedup_ids = []
-            
-            for target_db, db_stats in all_stats.items():
-                all_synced_ids.extend(db_stats.get("synced_staging_ids", []))
-                all_dedup_ids.extend(db_stats.get("dedup_staging_ids", []))
-            
-            total_synced = len(all_synced_ids)
-            total_failed = sum(s.get("failed", 0) for s in all_stats.values())
-            
-            if all_synced_ids or all_dedup_ids:
-                from tortoise import Tortoise
-                
-                staging_model = STAGING_MODEL_MAPPING.get(table_name)
-                if staging_model:
-                    conn = await get_db_connection_safely(THIS_DB_NAME)
-                    staging_table_name = staging_model._meta.db_table
-                    synced_time = datetime.now(timezone.utc)
-                    
-                    # 更新成功同步的记录
-                    if all_synced_ids:
-                        update_query = f'UPDATE "{staging_table_name}" SET "_status" = $1, "_synced_time" = $2 WHERE "_staging_id" = ANY($3)'
-                        await conn.execute_query(update_query, ("synced", synced_time, all_synced_ids))
-                        logger.info(f"已更新成功记录状态: {len(all_synced_ids)}条")
-                    
-                    # 更新去重失败的记录
-                    if all_dedup_ids:
-                        for staging_id in all_dedup_ids:
-                            error_json = json.dumps([{
-                                "staging_id": staging_id,
-                                "error_type": "duplicate_key",
-                                "error_field": None,
-                                "error_value": None,
-                                "error_message": f"数据重复：存在相同主键的记录，被去重丢弃"
-                            }], ensure_ascii=False)
-                            update_query = f'UPDATE "{staging_table_name}" SET "_status" = $1, "_error_msg" = $2 WHERE "_staging_id" = $3'
-                            await conn.execute_query(update_query, ("relation_error", error_json, staging_id))
-                        logger.info(f"已更新去重失败记录状态: {len(all_dedup_ids)}条")
-                    
-                    logger.info(f"同步完成: {staging_table_name}, 成功{len(all_synced_ids)}条, 去重失败{len(all_dedup_ids)}条, 其他失败{total_failed}条")
-        else:
-            # 单账套：同步后立即更新状态
-            all_stats = {}
-            for target_db in target_db_list:
-                stats = await processor.sync_to_production(
-                    table_name=table_name,
-                    batch_size=batch_size,
-                    max_retries=max_retries,
-                    mode=mode,
-                    target_db=target_db,
-                    update_status=True,  # 立即更新状态
-                    skip_truncate=skip_truncate
-                )
-                all_stats[target_db] = stats
-        
+
+        # 多账套两步提交 / 单账套直接推送（含统一状态更新）
+        all_stats = await _sync_batch_to_accounts(
+            processor, table_name, batch_size, max_retries,
+            target_db_list, mode=mode, skip_truncate=skip_truncate
+        )
+
         # 汇总统计
         total_synced = sum(len(s.get("synced_staging_ids", [])) for s in all_stats.values())
         total_failed = sum(s.get("failed") or 0 for s in all_stats.values())
@@ -503,25 +512,76 @@ async def sync_all_to_production(
     request: Request,
     batch_size: int = Query(None, description="每批同步数量"),
     max_retries: int = Query(3, description="最大重试次数"),
+    max_total_batches: int = Query(None, ge=1, le=10000, description="单次请求所有表合计最大批次数（默认100，防止单请求过长）"),
+    target_dbs: str = Query(None, description="目标账套列表(逗号分隔)，为空则同步到所有账套"),
     db_name: str = Query(THIS_DB_NAME, description="账套"),
     table_name: Optional[str] = Query(None, description="指定模块表名，为空则处理全部")
 ):
-    """按依赖顺序同步所有缓冲表数据到正式表，支持指定单个模块"""
+    """按依赖顺序同步所有缓冲表数据到正式表（默认全部账套，多账套两步提交），支持指定单个模块；每表自动分批推送直至推完或达到单请求总预算"""
     try:
         if batch_size is None:
             batch_size = SYSTEM_RUNTIME_CONFIG["syncBatchSize"]
+        from core.settings import MYAPS_DBSET_LIST
+
+        # 目标账套：默认全部账套（与 /sync 单表推送口径一致）
+        if target_dbs:
+            target_db_list = [db.strip() for db in target_dbs.split(",") if db.strip()]
+        else:
+            target_db_list = MYAPS_DBSET_LIST
+        if not target_db_list:
+            raise ValueError("未配置目标账套")
+
+        total_quota = 100 if max_total_batches is None else max_total_batches
         processor = StagingProcessor(db_name)
         all_stats = {}
-        
+
         tables_to_process = [table_name] if table_name else TABLE_PROCESS_ORDER
-        
+
+        used_batches = 0
+        incomplete = False
         for tbl in tables_to_process:
-            stats = await processor.sync_to_production(tbl, batch_size, max_retries)
-            all_stats[tbl] = stats
-        
+            merged = {"synced": 0, "failed": 0, "skipped": 0, "dedup": 0, "removed": 0, "batches": 0}
+            if used_batches >= total_quota:
+                merged["incomplete"] = True
+                incomplete = True
+                all_stats[tbl] = merged
+                continue
+            # 分批推进：单请求内对每表循环推送，直到某轮无数据处理或总预算耗尽
+            last_round_processed = 0
+            last_round_full = False
+            while used_batches < total_quota:
+                round_stats = await _sync_batch_to_accounts(
+                    processor, tbl, batch_size, max_retries, target_db_list
+                )
+                round_synced = sum(len(s.get("synced_staging_ids", [])) for s in round_stats.values())
+                round_dedup = sum(len(s.get("dedup_staging_ids", [])) for s in round_stats.values())
+                round_failed = sum(s.get("failed") or 0 for s in round_stats.values())
+                round_skipped = sum(s.get("skipped") or 0 for s in round_stats.values())
+                round_removed = sum(s.get("removed") or 0 for s in round_stats.values())
+                last_round_processed = round_synced + round_dedup + round_failed + round_skipped + round_removed
+                # 任一账套本轮取满 batch_size，说明该账套可能仍有下一批待推送
+                last_round_full = any(
+                    (s.get("fetched") or 0) >= batch_size for s in round_stats.values()
+                )
+                if last_round_processed == 0:
+                    break
+                used_batches += 1
+                merged["batches"] += 1
+                merged["synced"] += round_synced
+                merged["failed"] += round_failed
+                merged["skipped"] += round_skipped
+                merged["dedup"] += round_dedup
+                merged["removed"] += round_removed
+            # 预算耗尽且最后一轮仍取满，才判定未推完；避免数据恰好推完时的假阳性
+            # merged["incomplete"] = used_batches >= total_quota and last_round_processed > 0
+            merged["incomplete"] = used_batches >= total_quota and last_round_full
+            if merged["incomplete"]:
+                incomplete = True
+            all_stats[tbl] = merged
+
         return standard_response(
             success=1,
-            message="同步完成",
+            message="同步完成" if not incomplete else "单次推送已达预算，部分数据未推送，请再次执行",
             data=all_stats
         )
     except Exception as e:

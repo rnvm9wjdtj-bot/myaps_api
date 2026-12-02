@@ -13,7 +13,8 @@ var GlobalOpsController = (function() {
         pending: '<i class="bi bi-circle text-secondary"></i>',
         processing: '<i class="bi bi-arrow-repeat spin-animation text-primary"></i>',
         success: '<i class="bi bi-check-circle text-success"></i>',
-        failed: '<i class="bi bi-x-circle text-danger"></i>'
+        failed: '<i class="bi bi-x-circle text-danger"></i>',
+        warning: '<i class="bi bi-exclamation-triangle text-warning"></i>'
     };
 
     var state = {
@@ -23,7 +24,10 @@ var GlobalOpsController = (function() {
         isExecuting: true,
         startTime: null,
         reloadTimer: null,
-        cancelled: false
+        cancelled: false,
+        // 续推护栏：各模块连续无进展的续推次数 / 续推前成功数快照
+        stallCount: {},
+        progressBeforeResume: {}
     };
 
     var dom = {};
@@ -199,15 +203,42 @@ var GlobalOpsController = (function() {
         if (dom.moduleStatusCards) dom.moduleStatusCards.innerHTML = cardsHtml;
     }
 
-    async function executeOperation() {
+    async function executeOperation(resumeKeys) {
         var apiEndpoint = state.operationType === 'validate' 
             ? '/api/mds/validate_all' 
             : '/api/mds/sync_all';
-        
-        for (var i = 0; i < MODULE_ORDER.length; i++) {
+
+        var isResume = !!(resumeKeys && resumeKeys.length);
+        var modules = isResume
+            ? MODULE_ORDER.filter(function(m) { return resumeKeys.indexOf(m.key) >= 0; })
+            : MODULE_ORDER;
+
+        // 续推重入时复位进度展示并重新计时（正常入口由 initProgressUI 负责）
+        if (dom.progressIcon) dom.progressIcon.className = 'bi bi-hourglass-split';
+        if (dom.progressTitle) dom.progressTitle.textContent = '执行中...';
+        if (dom.execLog) dom.execLog.innerHTML = '';
+        if (dom.summaryReport) dom.summaryReport.style.display = 'none';
+        if (isResume) {
+            state.startTime = Date.now();
+            if (dom.overallProgress) {
+                dom.overallProgress.style.width = '0%';
+                dom.overallProgress.textContent = '0%';
+            }
+            // 记录续推前各模块成功数，用于判断本轮续推是否取得同步进展
+            state.progressBeforeResume = {};
+            modules.forEach(function(m) {
+                var prev = state.executionResults[m.key];
+                state.progressBeforeResume[m.key] = prev ? (prev.success || 0) : 0;
+            });
+        } else {
+            // 全新执行：重置续推停滞计数
+            state.stallCount = {};
+        }
+
+        for (var i = 0; i < modules.length; i++) {
             if (!state.isExecuting) break;
             
-            var m = MODULE_ORDER[i];
+            var m = modules[i];
             updateModuleStatus(m.key, 'processing');
             addLog('开始处理: ' + m.name, 'info');
             
@@ -228,18 +259,21 @@ var GlobalOpsController = (function() {
                         : (stats.synced || 0);
                     var failedCount = isValidate
                         ? ((stats.relation_error || 0) + (stats.compliance_error || 0))
-                        : (stats.failed || 0);
+                        : ((stats.failed || 0) + (stats.dedup || 0));
                     
                     state.executionResults[m.key] = {
                         success: successCount,
                         failed: failedCount,
-                        status: 'success'
+                        status: 'success',
+                        incomplete: !!stats.incomplete
                     };
-                    
-                    updateModuleStatus(m.key, 'success', successCount, failedCount);
-                    addLog(m.name + ' 完成: 成功 ' + successCount + ', 失败 ' + failedCount, 'success');
-                    if (isValidate && stats.incomplete) {
-                        addLog(m.name + ' 未完成（受单次处理预算限制），剩余 ' + (stats.remaining || 0) + ' 条，可再次执行', 'warning');
+
+                    if (stats.incomplete) {
+                        updateModuleStatus(m.key, 'warning', successCount, failedCount);
+                        addLog(m.name + ' 未完成（受单次处理预算限制），可再次执行', 'warning');
+                    } else {
+                        updateModuleStatus(m.key, 'success', successCount, failedCount);
+                        addLog(m.name + ' 完成: 成功 ' + successCount + ', 失败 ' + failedCount, 'success');
                     }
                 } else {
                     throw new Error(result.message || '执行失败');
@@ -255,7 +289,7 @@ var GlobalOpsController = (function() {
                 addLog(m.name + ' 失败: ' + error.message, 'danger');
             }
             
-            updateOverallProgress(i + 1);
+            updateOverallProgress(i + 1, modules.length);
         }
         
         showSummaryReport();
@@ -264,28 +298,31 @@ var GlobalOpsController = (function() {
     function updateModuleStatus(moduleKey, status, success, failed) {
         var card = document.getElementById('card-' + moduleKey);
         var statusEl = document.getElementById('card-status-' + moduleKey);
-        
+
         if (card) {
-            card.classList.remove('border-primary', 'border-success', 'border-danger');
+            card.classList.remove('border-primary', 'border-success', 'border-danger', 'border-warning');
             if (status === 'processing') card.classList.add('border-primary');
             if (status === 'success') card.classList.add('border-success');
             if (status === 'failed') card.classList.add('border-danger');
+            if (status === 'warning') card.classList.add('border-warning');
         }
-        
+
         if (statusEl) {
             var icon = STATUS_ICONS[status] || STATUS_ICONS.pending;
             if (status === 'processing') {
                 statusEl.innerHTML = icon + ' 处理中...';
             } else if (status === 'success') {
                 statusEl.innerHTML = icon + ' 成功:' + (success || 0) + ' 失败:' + (failed || 0);
+            } else if (status === 'warning') {
+                statusEl.innerHTML = icon + ' 成功:' + (success || 0) + ' 失败:' + (failed || 0) + ' <span class="text-warning">未完成</span>';
             } else if (status === 'failed') {
                 statusEl.innerHTML = icon + ' 失败';
             }
         }
     }
 
-    function updateOverallProgress(completed) {
-        var percent = Math.round((completed / MODULE_ORDER.length) * 100);
+    function updateOverallProgress(completed, total) {
+        var percent = Math.round((completed / total) * 100);
         if (dom.overallProgress) {
             dom.overallProgress.style.width = percent + '%';
             dom.overallProgress.textContent = percent + '%';
@@ -318,11 +355,16 @@ var GlobalOpsController = (function() {
             var result = state.executionResults[m.key] || {};
             totalSuccess += result.success || 0;
             totalFailed += result.failed || 0;
-            
-            var statusIcon = result.status === 'success' 
-                ? '<i class="bi bi-check-circle text-success"></i>' 
-                : '<i class="bi bi-x-circle text-danger"></i>';
-            
+
+            var statusIcon;
+            if (result.status !== 'success') {
+                statusIcon = '<i class="bi bi-x-circle text-danger"></i>';
+            } else if (result.incomplete) {
+                statusIcon = '<i class="bi bi-exclamation-triangle text-warning"></i>';
+            } else {
+                statusIcon = '<i class="bi bi-check-circle text-success"></i>';
+            }
+
             detailHtml += '<tr>' +
                 '<td>' + m.name + '</td>' +
                 '<td>' + (result.success || 0) + '</td>' +
@@ -336,18 +378,74 @@ var GlobalOpsController = (function() {
         if (dom.totalTime) dom.totalTime.textContent = totalTime + 's';
         if (dom.detailResultBody) dom.detailResultBody.innerHTML = detailHtml;
         
-        if (dom.progressIcon) dom.progressIcon.className = 'bi bi-check-circle text-success';
-        if (dom.progressTitle) dom.progressTitle.textContent = '执行完成';
+        var incompleteModules = [];
+        MODULE_ORDER.forEach(function(m) {
+            var result = state.executionResults[m.key] || {};
+            if (result.incomplete) {
+                incompleteModules.push(m);
+            }
+        });
+
         if (dom.summaryReport) dom.summaryReport.style.display = 'block';
-        
+
         if (dom.cancelExecutionBtn) dom.cancelExecutionBtn.classList.add('d-none');
         if (dom.viewDetailBtn) dom.viewDetailBtn.classList.remove('d-none');
         if (dom.closeProgressBtn) dom.closeProgressBtn.classList.remove('d-none');
-        
-        if (!state.cancelled) {
+
+        if (state.cancelled) {
+            if (dom.progressIcon) dom.progressIcon.className = 'bi bi-slash-circle text-secondary';
+            if (dom.progressTitle) dom.progressTitle.textContent = '已取消执行';
+            return;
+        }
+
+        if (incompleteModules.length > 0) {
+            // 存在未推完/未校验完的模块：先按"是否有同步进展"分流，再决定自动续推或人工介入
+            var stalledModules = [];
+            var retryModules = [];
+            incompleteModules.forEach(function(m) {
+                var result = state.executionResults[m.key] || {};
+                var before = state.progressBeforeResume[m.key];
+                // 续推后成功数无增长，视为本轮无同步进展（仅有失败/跳过）
+                var stalled = before !== undefined && (result.success || 0) <= before;
+                if (stalled) {
+                    state.stallCount[m.key] = (state.stallCount[m.key] || 0) + 1;
+                } else {
+                    state.stallCount[m.key] = 0;
+                }
+                if ((state.stallCount[m.key] || 0) >= 2) {
+                    stalledModules.push(m);
+                } else {
+                    retryModules.push(m);
+                }
+            });
+
+            stalledModules.forEach(function(m) {
+                addLog(m.name + ' 连续多次续推无同步进展，已停止自动续推，请人工检查失败原因', 'danger');
+            });
+
+            var actionText = state.operationType === 'sync' ? '推送' : '校验';
+
+            if (retryModules.length > 0) {
+                // 醒目提示并询问是否立即续推，不做自动刷新
+                if (dom.progressIcon) dom.progressIcon.className = 'bi bi-exclamation-triangle text-warning';
+                if (dom.progressTitle) dom.progressTitle.textContent = '执行完成，部分模块未处理完';
+                var retry = confirm(
+                    '以下模块因单次处理预算限制，本次未' + actionText + '完：\n\n' +
+                    retryModules.map(function(m) { return m.name; }).join('、') + '\n\n' +
+                    '点击"确定"立即再次执行，续推剩余数据；点击"取消"稍后手动执行。'
+                );
+                if (retry) {
+                    executeOperation(retryModules.map(function(m) { return m.key; }));
+                }
+            } else {
+                // 全部停滞：不弹窗、不自动刷新，等待人工处理
+                if (dom.progressIcon) dom.progressIcon.className = 'bi bi-exclamation-triangle text-warning';
+                if (dom.progressTitle) dom.progressTitle.textContent = '执行完成，部分模块需人工介入';
+            }
+        } else {
+            if (dom.progressIcon) dom.progressIcon.className = 'bi bi-check-circle text-success';
+            if (dom.progressTitle) dom.progressTitle.textContent = '执行完成';
             startAutoReload();
-        } else if (dom.progressTitle) {
-            dom.progressTitle.textContent = '已取消执行';
         }
     }
     

@@ -653,8 +653,8 @@ extra field（不在 proto_model 中）：按 after 定位插入，未指定 aft
 |------|------|------|
 | POST | `/validate/{table_name}` | 校验单表 |
 | POST | `/validate_all` | 按依赖顺序校验全部（可指定 `table_name`）；每表在单请求内循环推进 `_staging_id` 游标，受 `max_total_batches` 总预算约束，超限返回每表 `incomplete=true` 与 `remaining` |
-| POST | `/sync/{table_name}` | 同步单表到正式表，支持 `mode`/`target_dbs`/`reset_retry` |
-| POST | `/sync_all` | 按依赖顺序同步全部 |
+| POST | `/sync/{table_name}` | 同步单表到正式表，支持 `mode`/`target_dbs`/`reset_retry`/`skip_truncate` |
+| POST | `/sync_all` | 按依赖顺序同步全部（可指定 `table_name`/`target_dbs`），**默认全部账套**、多账套两步提交；每表在单请求内分批循环推送，直至某轮无数据处理或达到 `max_total_batches` 总预算（默认100，一轮=对全部目标账套推送一批），超限返回每表 `incomplete=true`，前端提示再次执行 |
 | POST | `/retry_failed/{table_name}` | 重置失败记录为 pending 重试 |
 
 ### 12.3 查询
@@ -765,7 +765,7 @@ apps/data_opt/mds/
 
 ### 14.7 多账套同步状态更新
 
-多账套同步时，**先同步所有账套（不更新状态），再统一更新缓冲表状态**。避免某账套成功后状态被改，另一账套失败时无法重试。
+多账套同步时，**先同步所有账套（不更新状态），再统一更新缓冲表状态**。避免某账套成功后状态被改，另一账套失败时无法重试。该逻辑抽取于 `_sync_batch_to_accounts()` 辅助函数（[staging_routers.py](staging_routers.py)），`/sync` 与 `/sync_all` 共用；`/sync_all` 默认推送到全部账套（`MYAPS_DBSET_LIST`），与单表推送弹窗的默认全选口径一致。
 
 ### 14.8 异常处理约定（不静默返回假阴性）
 
