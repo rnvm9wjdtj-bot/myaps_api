@@ -786,18 +786,28 @@ async def clean_all_old_data(days: int = MONITOR_RETENTION_DAYS):
 
 
 async def vacuum_sqlite_database():
-    """执行 SQLite VACUUM 命令回收磁盘空间"""
+    """执行 SQLite VACUUM 命令回收磁盘空间
+
+    VACUUM 需要重写整个数据库文件，耗时可能达数分钟，必须放到线程池执行，
+    否则会同步阻塞事件循环，导致本服务的所有 HTTP 请求（含静态页面）挂起。
+    """
+    import asyncio
+    import sqlite3
     from core.settings import SQLITE_DB_PATH
-    
-    try:
-        # 尝试使用 tortoise 连接
-        from tortoise.backends.sqlite.client import SqliteClient
-        client = SqliteClient(db_url=f"sqlite://{SQLITE_DB_PATH}")
-        await client.execute_query("VACUUM")
-        await client.close()
-    except Exception as e:
-        # 降级使用 sqlite3 标准库
-        import sqlite3
-        conn = sqlite3.connect(str(SQLITE_DB_PATH))
-        conn.execute("VACUUM")
-        conn.close()
+
+    def _vacuum():
+        # 加长锁等待，VACUUM 需独占锁，避免与其它写入并发时过早报 database is locked
+        conn = sqlite3.connect(str(SQLITE_DB_PATH), timeout=30)
+        try:
+            # WAL 模式下先把 WAL 合并回主库，确保 VACUUM 后主文件空间可回收（非WAL库为no-op）
+            # 其他连接占用 WAL 时 checkpoint 可能超时报 database is locked，
+            # 此时仅跳过 checkpoint（WAL 文件暂不收缩），主文件 VACUUM 仍继续执行
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.OperationalError:
+                pass
+            conn.execute("VACUUM")
+        finally:
+            conn.close()
+
+    await asyncio.to_thread(_vacuum)

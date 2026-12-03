@@ -130,6 +130,7 @@ class SchedulerManager:
         self._redis_client = None  # Redis客户端
         self._sync_task: Optional[asyncio.Task] = None  # 后台同步任务
         self._sync_running = False  # 同步任务运行标志
+        self._sync_pending = False  # 事件驱动同步是否在执行中，避免高频事件堆积线程池任务
         
     def set_main_loop(self, loop: asyncio.AbstractEventLoop):
         self.main_loop = loop
@@ -370,8 +371,8 @@ class SchedulerManager:
                 logger.success("任务执行完成", event.job_id, "")
                 logger.info(f"任务 {event.job_id} 的执行记录已添加到历史，执行成功")
             
-            # 同步状态到Redis，供其他worker读取
-            self._sync_to_redis()
+            # 同步状态到Redis，供其他worker读取（放到线程池，避免同步Redis调用阻塞事件循环）
+            self._sync_to_redis_offloop()
         else:
             logger.warning_msg("任务错过执行", event.job_id, "")
     
@@ -384,46 +385,80 @@ class SchedulerManager:
             except Exception as e:
                 logger.warning_msg("Redis客户端获取失败", "", str(e))
         return self._redis_client
-    
-    def _sync_to_redis(self):
-        """将调度器状态同步到Redis，供其他worker读取"""
+
+    def _sync_to_redis_offloop(self):
+        """在事件循环线程构建状态快照，仅将Redis I/O放入线程池
+
+        快照必须在事件循环线程构建：get_jobs_info 会读取 APScheduler 的
+        MemoryJobStore 内部状态，跨线程读取可能与调度器修改 job 产生竞态。
+        Redis 不可达时同步调用最长阻塞10~20秒，故只把写Redis的部分放线程池。
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # 不在事件循环内（如线程池执行器中调用），直接执行
+            self._sync_to_redis()
+            return
+
+        # 上次同步未完成时跳过，避免高频执行事件堆积线程池任务，后台30秒循环兜底
+        if self._sync_pending:
+            return
+        try:
+            status = self._build_status_snapshot()
+        except Exception as e:
+            logger.warning_msg("构建调度器状态快照失败", "", str(e))
+            return
+
+        self._sync_pending = True
+        future = loop.run_in_executor(None, self._write_status_to_redis, status)
+        future.add_done_callback(self._clear_sync_pending)
+
+    def _clear_sync_pending(self, _future):
+        self._sync_pending = False
+
+    def _build_status_snapshot(self) -> Dict:
+        """构建调度器状态快照，转换 datetime 但不修改内部共享状态"""
+        jobs_info = self.get_jobs_info()
+        for job in jobs_info:
+            # 转换datetime对象为ISO字符串
+            if job.get('next_run_time'):
+                job['next_run_time'] = job['next_run_time'].isoformat() if hasattr(job['next_run_time'], 'isoformat') else str(job['next_run_time'])
+            if job.get('last_run_time'):
+                job['last_run_time'] = job['last_run_time'].isoformat() if hasattr(job['last_run_time'], 'isoformat') else str(job['last_run_time'])
+            # 在副本上转换执行历史，避免把 _job_execution_history 中的 datetime 就地改成字符串
+            history = []
+            for record in job.get('execution_history', []):
+                item = dict(record)
+                if item.get('time'):
+                    item['time'] = item['time'].isoformat() if hasattr(item['time'], 'isoformat') else str(item['time'])
+                history.append(item)
+            job['execution_history'] = history
+
+        return {
+            'initialized': self._initialized,
+            'running': self.scheduler.running if self.scheduler else False,
+            'job_count': len(self.scheduler.get_jobs()) if self.scheduler else 0,
+            'timestamp': time.time(),
+            'jobs': jobs_info
+        }
+
+    def _write_status_to_redis(self, status: Dict):
+        """将状态快照写入Redis（纯I/O，可在线程池执行）"""
         try:
             redis_client = self._get_redis_client()
             if not redis_client:
                 return
-            
-            # 获取任务信息，并序列化datetime对象
-            jobs_info = self.get_jobs_info()
-            for job in jobs_info:
-                # 转换datetime对象为ISO字符串
-                if job.get('next_run_time'):
-                    job['next_run_time'] = job['next_run_time'].isoformat() if hasattr(job['next_run_time'], 'isoformat') else str(job['next_run_time'])
-                if job.get('last_run_time'):
-                    job['last_run_time'] = job['last_run_time'].isoformat() if hasattr(job['last_run_time'], 'isoformat') else str(job['last_run_time'])
-                # 转换执行历史中的datetime
-                for record in job.get('execution_history', []):
-                    if record.get('time'):
-                        record['time'] = record['time'].isoformat() if hasattr(record['time'], 'isoformat') else str(record['time'])
-            
-            status = {
-                'initialized': self._initialized,
-                'running': self.scheduler.running if self.scheduler else False,
-                'job_count': len(self.scheduler.get_jobs()) if self.scheduler else 0,
-                'timestamp': time.time(),
-                'jobs': jobs_info
-            }
-            
-            # 序列化状态
-            status_json = json.dumps(status)
-            
-            # 存储到Redis，设置过期时间
             redis_client.setex(
                 SCHEDULER_STATUS_REDIS_KEY,
                 SCHEDULER_STATUS_EXPIRE,
-                status_json
+                json.dumps(status)
             )
         except Exception as e:
             logger.warning_msg("调度器状态同步到Redis失败", "", str(e))
+
+    def _sync_to_redis(self):
+        """同步构建快照并写入Redis（仅用于非事件循环线程）"""
+        self._write_status_to_redis(self._build_status_snapshot())
     
     def _load_from_redis(self) -> Optional[Dict]:
         """从Redis加载调度器状态"""
@@ -449,8 +484,9 @@ class SchedulerManager:
         
         while self._sync_running:
             try:
-                # 同步状态到Redis
-                self._sync_to_redis()
+                # 在事件循环线程构建快照，仅Redis I/O放线程池
+                status = self._build_status_snapshot()
+                await asyncio.to_thread(self._write_status_to_redis, status)
                 # 等待30秒
                 await asyncio.sleep(30)
             except asyncio.CancelledError:
@@ -476,8 +512,8 @@ class SchedulerManager:
                 if self.main_loop and not self._sync_task:
                     self._sync_task = asyncio.create_task(self._background_sync_loop())
                 
-                # 立即同步一次
-                self._sync_to_redis()
+                # 立即同步一次（仅快照在事件循环线程构建，Redis写入放线程池）
+                self._sync_to_redis_offloop()
                 
                 return True
             else:
@@ -623,9 +659,9 @@ def get_scheduler_status() -> Dict:
         'jobs': scheduler_manager.get_jobs_info()
     }
     
-    # 如果本地有调度器，同步到Redis
+    # 如果本地有调度器，异步同步到Redis（不阻塞事件循环）
     if local_status['initialized']:
-        scheduler_manager._sync_to_redis()
+        scheduler_manager._sync_to_redis_offloop()
     
     return local_status
 
