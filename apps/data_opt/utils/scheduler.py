@@ -203,12 +203,12 @@ class SchedulerManager:
                 
                 # 检查任务是否已存在
                 if task_key in seen_tasks:
-                    logger.warning_msg("任务注册", task_key, "任务已存在，跳过重复注册")
+                    logger.warning_msg("任务注册", f"{task_key} 任务已存在，跳过重复注册")
                     continue
                 
                 # 检查是否存在功能重复的任务（相同函数名和执行时间）
                 if task_signature in seen_task_signatures:
-                    logger.warning_msg("任务注册", task_key, "存在功能重复的任务，跳过注册")
+                    logger.warning_msg("任务注册", f"{task_key} 存在功能重复的任务，跳过注册")
                     continue
                 
                 seen_tasks.add(task_key)
