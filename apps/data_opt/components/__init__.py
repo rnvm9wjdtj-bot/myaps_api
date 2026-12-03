@@ -1736,7 +1736,24 @@ class ApsPayloadSponsor:
             proc_result: Optional[MultiDbResult] = None
             proc_error: Optional[Exception] = None
             try:
-                proc_result = await call_dbprocdure(db_names=db_name, procedure_name="UpdateConfirmQtyToOrderWC")
+                # 事务B（报工存储过程批量更新t_OrderWC）与MO回写4表事务共用同一把锁，
+                # 谁先拿到锁谁先执行，另一方排队等待，避免锁序冲突死锁(1213)。
+                # 锁TTL取DISTRIBUTED_LOCK_TIMEOUT（默认200秒），需覆盖存储过程最坏耗时；
+                # 若等待/持锁超时，本次任务失败并由下个调度周期重试，不影响回写补偿链路。
+                # 注意残余缺口：本函数前后对 t_orderwc 的钳制/恢复 UPDATE 不在锁内——
+                # 钳制在取锁前执行（多行 IN 更新可持A等B），恢复在放锁后的 finally 执行
+                # （有意设计：取锁失败也必须恢复钳制值，避免 DT_End 静默停留）。
+                # 这两处与持锁事务仍可能形成 1213，靠 InnoDB 检测回滚 + 重试兜底。
+                from apps.common.utils.distributed_lock import DistributedLock, get_distributed_lock_config
+                _lock_config = get_distributed_lock_config()
+                async with DistributedLock(
+                    f"{_MO_RELEASE_LOCK_KEY}:{db_name}", timeout=_lock_config["timeout"]
+                ).lock(max_wait=_lock_config["wait_timeout"]) as _lock_acquired:
+                    if not _lock_acquired:
+                        raise Exception(
+                            f"无法获取分布式锁 {_MO_RELEASE_LOCK_KEY}:{db_name}（回写事务占用中）"
+                        )
+                    proc_result = await call_dbprocdure(db_names=db_name, procedure_name="UpdateConfirmQtyToOrderWC")
             except Exception as e:
                 proc_error = e
             finally:
@@ -2943,6 +2960,15 @@ _RELEASE_PRESEM_QUEUE_TIMEOUT = 300.0
 _release_presems: Dict[str, asyncio.Semaphore] = {}
 
 
+# MO下达回写共享的分布式锁键前缀：
+# 成功回写（4表事务）、失败回写（t_supply更新）、报工存储过程（UpdateConfirmQtyToOrderWC
+# 批量更新t_OrderWC）等触碰同一批表的写事务共用一把账套级锁。
+# 作用：把跨进程的死锁（双方互等行锁，一方被InnoDB回滚报1213）降级为应用层锁排队
+# （一方安静等待另一方提交后再执行）。注意仅覆盖持有此锁的参与方，
+# 未接入的写路径（用户界面编辑、其他事件处理器）仍靠行锁 + 回写重试兜底。
+_MO_RELEASE_LOCK_KEY = "mo_release_writeback"
+
+
 def _get_release_presem(key: str) -> asyncio.Semaphore:
     """按账套获取回写预排队信号量（懒加载，跨实例共享）"""
     sem = _release_presems.get(key)
@@ -3166,9 +3192,9 @@ class EventResultPoster:
         async with _get_release_presem(f"release:{self.db_name}"):
             from apps.common.utils.distributed_lock import DistributedLock, get_distributed_lock_config
             _lock_max_wait = get_distributed_lock_config()["wait_timeout"]
-            async with DistributedLock(f"mo_release_success:{self.db_name}").lock(max_wait=_lock_max_wait) as acquired:
+            async with DistributedLock(f"{_MO_RELEASE_LOCK_KEY}:{self.db_name}").lock(max_wait=_lock_max_wait) as acquired:
                 if not acquired:
-                    raise Exception(f"无法获取分布式锁 mo_release_success:{self.db_name}")
+                    raise Exception(f"无法获取分布式锁 {_MO_RELEASE_LOCK_KEY}:{self.db_name}")
                 release_result = await _apiex_mo_release_success_in_db(
                     db_name=self.db_name,
                     native_plno=native_plno,
@@ -3233,14 +3259,22 @@ class EventResultPoster:
         }
         
         async with _acquire_release_presem(f"release:{self.db_name}"):
-            response_json: MultiDbResult = await db_update_by_index(
-                db_names=self.db_name,
-                model_or_tablename="t_supply",
-                index_dict={"SupplyNo": native_plno},
-                new_values_dict=patch_data,
-                not_found_behavior="skip",
-                use_distributed_lock=True
-            )
+            # 与 mo_release_success 共用同一把账套级锁：失败回写同样按 SupplyNo
+            # 全表扫描加锁（t_supply 无 SupplyNo 单列索引），不共享锁键时
+            # 会与成功回写/其他进程的写事务互等行锁形成死锁
+            from apps.common.utils.distributed_lock import DistributedLock, get_distributed_lock_config
+            _lock_max_wait = get_distributed_lock_config()["wait_timeout"]
+            async with DistributedLock(f"{_MO_RELEASE_LOCK_KEY}:{self.db_name}").lock(max_wait=_lock_max_wait) as acquired:
+                if not acquired:
+                    raise Exception(f"无法获取分布式锁 {_MO_RELEASE_LOCK_KEY}:{self.db_name}")
+                response_json: MultiDbResult = await db_update_by_index(
+                    db_names=self.db_name,
+                    model_or_tablename="t_supply",
+                    index_dict={"SupplyNo": native_plno},
+                    new_values_dict=patch_data,
+                    not_found_behavior="skip",
+                    use_distributed_lock=True
+                )
         
         await self._collector.add_result(ExecutionResult(
             success=False,
