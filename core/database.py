@@ -742,6 +742,166 @@ async def ensure_sqlite_monitor_tables() -> bool:
         return False
 
 
+# ============================================================================
+# 业务表索引自动补齐（启动期幂等 DDL，MySQL / MariaDB 兼容）
+# ============================================================================
+
+# 回写事务 WHERE 条件用到的索引清单：
+# t_supply/t_demand/t_peg 的唯一键均以 MaterialNo 为最左前缀，
+# 按 SupplyNo/DemandNo 单条件更新走不了索引 → 全表扫描沿途加行锁+间隙锁，
+# 是 MO 回写 4 表事务死锁(1213)的根源。
+# 格式: (表名, 索引名, 列定义)
+BUSINESS_INDEX_SPECS = [
+    ("t_supply", "idx_supply_supplyno", "`SupplyNo`"),
+    ("t_demand", "idx_demand_demandno", "`DemandNo`"),
+    ("t_peg", "idx_peg_demandno_type", "`DemandNo`, `Type`"),
+    ("t_peg", "idx_peg_ssupplyno", "`S_SupplyNo`"),
+]
+
+
+def _mysql_errno(e: BaseException) -> Optional[int]:
+    """从驱动异常中提取 MySQL 错误码（raw 连接下 args[0] 即 errno；兼容二次包装场景）。"""
+    for exc in (e, e.__context__, e.__cause__):
+        args = getattr(exc, "args", None)
+        if args and isinstance(args[0], int):
+            return args[0]
+    return None
+
+
+async def _business_table_exists(cursor, db_name: str, table: str) -> bool:
+    await cursor.execute(
+        "SELECT COUNT(*) FROM information_schema.TABLES "
+        "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s",
+        [db_name, table],
+    )
+    row = await cursor.fetchone()
+    return bool(row and int(row[0]) > 0)
+
+
+async def _business_index_exists(cursor, db_name: str, table: str, index_name: str) -> bool:
+    await cursor.execute(
+        "SELECT COUNT(*) FROM information_schema.STATISTICS "
+        "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND INDEX_NAME = %s",
+        [db_name, table, index_name],
+    )
+    row = await cursor.fetchone()
+    return bool(row and int(row[0]) > 0)
+
+
+async def _create_business_index(cursor, table: str, index_name: str, columns: str) -> None:
+    """
+    创建索引，MySQL / MariaDB 兼容。
+
+    - 优先带 ALGORITHM=INPLACE LOCK=NONE（在线 DDL，不阻塞读写）；
+    - 旧版本不支持该子句时报语法错误(1064)，降级为普通 CREATE INDEX
+      （InnoDB 在两版本下默认同样采用在线算法）；
+    - 1061 (Duplicate key name) 视为已存在——并发场景下另一进程刚建好的竞态
+      兜底，且该错误发生在名字解析阶段，不扫描数据、无锁开销。
+    """
+    try:
+        await cursor.execute(
+            f"CREATE INDEX `{index_name}` ON `{table}` ({columns}) ALGORITHM=INPLACE LOCK=NONE"
+        )
+    except Exception as e:
+        errno = _mysql_errno(e)
+        if errno == 1061:
+            return
+        if errno == 1064:
+            await cursor.execute(f"CREATE INDEX `{index_name}` ON `{table}` ({columns})")
+            return
+        raise
+
+
+async def _ensure_indexes_for_db(db_name: str) -> Dict[str, Any]:
+    """
+    单账套索引补齐：SET SESSION / 存在性检查 / CREATE INDEX 全部在同一物理连接上执行。
+
+    Tortoise 的 execute_query 每次调用独立借还池连接，若分两次 execute_query，
+    SET SESSION lock_wait_timeout 与 DDL 会落在不同连接上而完全不生效，
+    且被改过的连接回池后会污染后续业务查询。因此这里直接 acquire_connection()
+    持有一个底层连接，全部语句走同一个 cursor，结束后恢复会话默认值再归还。
+    """
+    db_summary: Dict[str, Any] = {"created": [], "skipped": 0, "failed": []}
+    conn = Tortoise.get_connection(db_name)
+    async with conn.acquire_connection() as raw:
+        async with raw.cursor() as cursor:
+            await cursor.execute("SET SESSION lock_wait_timeout = 10")
+            try:
+                for table, index_name, columns in BUSINESS_INDEX_SPECS:
+                    try:
+                        if not await _business_table_exists(cursor, db_name, table):
+                            db_summary["failed"].append(f"{table}.{index_name}: 表不存在，跳过")
+                            continue
+                        if await _business_index_exists(cursor, db_name, table, index_name):
+                            db_summary["skipped"] += 1
+                            continue
+                        await _create_business_index(cursor, table, index_name, columns)
+                        db_summary["created"].append(f"{table}.{index_name}")
+                        log_config.info(f"✅ 已创建索引: {db_name}.{table} ({index_name})")
+                    except Exception as e:
+                        db_summary["failed"].append(f"{table}.{index_name}: {e}")
+                        log_config.warning(
+                            f"⚠️ 创建索引失败（下次重启重试）: {db_name}.{table}.{index_name}: {e}"
+                        )
+            finally:
+                try:
+                    await cursor.execute("SET SESSION lock_wait_timeout = DEFAULT")
+                except Exception:
+                    pass
+    return db_summary
+
+
+async def ensure_mysql_business_indexes(per_db_timeout: float = 600.0) -> Dict[str, Any]:
+    """
+    启动时幂等补齐业务表缺失索引（遍历全部账套）。
+
+    设计要点：
+    - 每次重启都会执行，但先查 information_schema，已存在的索引零 DDL 成本；
+    - 每个账套在同一物理连接上先 SET SESSION lock_wait_timeout = 10 再执行 DDL：
+      拿不到表 MDL 立即放弃，防止 DDL 排在长事务之后并阻塞该表后续所有查询；
+    - 超时按账套独立计时（默认 600 秒/账套），单账套慢 DDL 不再挤占其它账套预算。
+      注意：超时取消仅中断客户端协程并将连接归还连接池（并非断开），
+      MySQL 服务端已开始的 DDL 仍会继续执行，下次重启时幂等检查与 1061 兜底可安全收敛；
+      若取消时语句执行到一半，归还的连接可能短暂处于异常状态，
+      由增强连接池的健康检查/刷新机制自愈（globalobjects/db_pool），
+    - 失败仅告警不阻断启动，下次重启自动重试（幂等保证安全）。
+
+    Returns:
+        各账套 {created: [新建索引], skipped: 已存在数, failed: [失败原因]}
+    """
+    summary: Dict[str, Any] = {}
+    for db_name in MYAPS_DBSET_LIST:
+        try:
+            summary[db_name] = await asyncio.wait_for(
+                _ensure_indexes_for_db(db_name), timeout=per_db_timeout
+            )
+        except asyncio.TimeoutError:
+            summary[db_name] = {
+                "created": [],
+                "skipped": 0,
+                "failed": [f"timeout: 超过 {per_db_timeout} 秒"],
+            }
+            log_config.warning(
+                f"⚠️ 账套 {db_name} 索引检查超时（服务端 DDL 可能仍在执行，"
+                f"下次重启幂等收敛）"
+            )
+        except Exception as e:
+            summary[db_name] = {"created": [], "skipped": 0, "failed": [f"connection: {e}"]}
+            log_config.warning(f"⚠️ 账套 {db_name} 索引检查异常（下次重启重试）: {e}")
+
+    created_total = sum(len(s["created"]) for s in summary.values())
+    skipped_total = sum(s["skipped"] for s in summary.values())
+    failed_total = sum(len(s["failed"]) for s in summary.values())
+    if created_total or failed_total:
+        log_config.info(
+            f"业务表索引检查完成: 新建 {created_total} 个, "
+            f"已存在跳过 {skipped_total} 个, 失败 {failed_total} 个"
+        )
+    else:
+        log_config.info("业务表索引检查完成: 全部索引已就绪")
+    return summary
+
+
 async def warmup_connections():
     """
     预热数据库连接，增强容错处理

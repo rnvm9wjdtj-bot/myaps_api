@@ -37,6 +37,7 @@ _REDIS_CONSUMER_LOCK_FILE = os.path.join(_LOCK_DIR, ".myaps_redis_consumer.lock"
 _DB_HEALTH_CHECK_LOCK_FILE = os.path.join(_LOCK_DIR, ".myaps_db_health_check.lock")
 _FAILED_OP_RECOVERY_LOCK_FILE = os.path.join(_LOCK_DIR, ".myaps_failed_op_recovery.lock")
 _LOG_STREAM_LOCK_FILE = os.path.join(_LOCK_DIR, ".myaps_log_stream.lock")
+_SCHEMA_INDEX_LOCK_FILE = os.path.join(_LOCK_DIR, ".myaps_schema_index.lock")
 
 _LOCK_FILES: List[str] = []
 _SIGNAL_HANDLERS_SET: bool = False
@@ -506,6 +507,11 @@ def _try_acquire_log_stream_lock() -> bool:
     return _try_acquire_lock(_LOG_STREAM_LOCK_FILE)
 
 
+def _try_acquire_schema_index_lock() -> bool:
+    """尝试获取业务表索引检查任务的文件锁"""
+    return _try_acquire_lock(_SCHEMA_INDEX_LOCK_FILE)
+
+
 @asynccontextmanager
 async def lifespan(app):
     """应用生命周期管理器"""
@@ -688,6 +694,30 @@ async def lifespan(app):
         start_pool_monitoring()
     )
     log_config.info("连接池监控任务已启动")
+
+    # 启动后后台补齐业务表缺失索引（幂等，MySQL/MariaDB 兼容）：
+    # 回写死锁(1213)根治措施，先查 information_schema 已存在则零 DDL 成本，
+    # 失败仅告警不阻断启动，下次重启自动重试
+    log_config.info("启动业务表索引检查任务...")
+
+    async def ensure_business_indexes_job():
+        """后台执行一次索引补齐，超时按账套独立计时（默认600秒/账套，大表首次建索引可能耗时数分钟）"""
+        try:
+            from core.database import ensure_mysql_business_indexes
+            await ensure_mysql_business_indexes(per_db_timeout=600)
+        except Exception as e:
+            log_config.error(f"❌ 业务表索引检查失败: {e}")
+
+    if os.environ.get('GUNICORN_RUNNING') != 'true':
+        task_manager.create_and_register("ensure_indexes_task", ensure_business_indexes_job())
+        log_config.info("✅ 业务表索引检查任务已启动")
+    else:
+        worker_id = os.environ.get('GUNICORN_WORKER_ID', '?')
+        if _try_acquire_schema_index_lock():
+            task_manager.create_and_register("ensure_indexes_task", ensure_business_indexes_job())
+            log_config.info(f"✅ Gunicorn Worker {worker_id}：通过文件锁获取权限，业务表索引检查已启动")
+        else:
+            log_config.info(f"ℹ️ Gunicorn Worker {worker_id}：业务表索引检查已在其他 Worker 中执行，跳过")
     
     # 启动日志数据库批次刷新任务
     async def schedule_log_db_flush():
