@@ -59,7 +59,7 @@ services:
       retries: 5
 
   app:
-    image: ${DOCKER_IMAGE:-gitea.chaoge.xyz/chaoge/myaps-api:latest}
+    image: ${DOCKER_IMAGE:-gitea.chaoge.xyz/chaoge/myaps-api:master}
     container_name: myaps_api
     restart: unless-stopped
     network_mode: host
