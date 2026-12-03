@@ -64,6 +64,39 @@ def _is_health_check(query: str) -> bool:
     return bool(query) and bool(_HEALTH_CHECK_PATTERN.match(query))
 
 
+# ========== 瞬态错误识别（死锁 1213 / 锁等待超时 1205） ==========
+# 仅用于日志分级：瞬态错误降级为 WARNING（防告警噪音），统计与历史队列不受影响。
+#
+# 匹配规则（对 "{异常类型}: {错误消息}" 全文做不区分大小写搜索）：
+# - 文本关键字：pymysql/asyncpg 错误消息原文（"Deadlock found when trying to get
+#   lock"、"deadlock detected"、"Lock wait timeout exceeded"、中文"死锁"）
+# - 数字错误码：仅匹配上下文形式，避免误判普通错误消息中独立出现的数字
+#   （如 Duplicate entry '1213' for key 'PRIMARY'）：
+#   - pymysql 元组形式 "(1213, '...')" / "(1205, '...')"
+#   - "error 1213" / "errno 1205" 等前缀形式（\b 保证不匹配 12130 等更长数字）
+_TRANSIENT_ERROR_PATTERN = re.compile(
+    r"deadlock"
+    r"|死锁"
+    r"|lock\s+wait\s+timeout"
+    r"|\(\s*(?:1213|1205)\s*,"
+    r"|\berror\s+(?:1213|1205)\b"
+    r"|\berrno\s+(?:1213|1205)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_transient_error(error: Optional[Exception]) -> bool:
+    """判断是否为可自动恢复的瞬态 DB 错误（死锁/锁等待超时）。
+
+    hook patch 在 Tortoise 底层 execute_query（单次执行），位于 DbManager 的
+    @handle_db_errors 死锁重试之下：此类错误通常由其及分布式锁串行化自动恢复。
+    注意 db_operation 的瞬态重试仅覆盖连接类错误，不含死锁/锁等待超时。
+    """
+    if error is None:
+        return False
+    return bool(_TRANSIENT_ERROR_PATTERN.search(f"{type(error).__name__}: {error}"))
+
+
 # ========== SQL 目标对象（表/视图/存储过程）提取 ==========
 # 标识符字符：\w + 点号 + 反引号（支持 `db`.`t_material` 形式，反引号在 replace 阶段去除）
 _IDENT = r'[\w.`]+'
@@ -224,6 +257,7 @@ class DBQueryCollector:
                 self._slow_count += 1
             if not success:
                 self._error_count += 1
+            transient = not success and _is_transient_error(error)
             record = {
                 'timestamp': time.time(),
                 'operation': operation,
@@ -236,6 +270,7 @@ class DBQueryCollector:
                 'success': success,
                 'affected': affected,
                 'is_slow': is_slow,
+                'is_transient': transient,
                 'stack': self._capture_stack() if is_slow else None,
             }
 
@@ -258,10 +293,23 @@ class DBQueryCollector:
 
             # 慢查询不输出日志告警（避免淹没真正有价值的错误信息），
             # 仅通过 Prometheus 指标 + 内存队列 + /database/query/slow API 暴露
+            # 失败日志分级（瞬时错误仍计入 error_count 与历史队列，不掩盖问题）：
+            # - 瞬态错误（死锁/锁等待超时）→ WARNING：hook 位于重试层之下，捕获的
+            #   是单次执行尝试，此类错误通常由上层重试自动恢复，ERROR 级别会产生
+            #   告警噪音；warning 级别不再附完整调用堆栈（core._log 仅 ERROR+
+            #   捕获堆栈），对瞬态错误属预期降噪。降级仅改变级别标签，各输出目标
+            #   （file/db/ws）仍照常写入。
+            # - 其他错误 → ERROR，保持原有行为
             if not success:
-                logger.fail(
-                    operation, f"@{connection}", f"{type(error).__name__}: {error}"
-                )
+                if transient:
+                    logger.warning(
+                        f"瞬态DB错误（死锁/锁等待，可重试恢复） {operation} @{connection}: "
+                        f"{type(error).__name__}: {error}"
+                    )
+                else:
+                    logger.fail(
+                        operation, f"@{connection}", f"{type(error).__name__}: {error}"
+                    )
         except Exception as e:
             # 记录逻辑自身异常吞并，绝不影响业务
             logger.warning(f"DB 查询记录逻辑异常（已吞并）: {e}")

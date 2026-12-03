@@ -825,13 +825,14 @@ def with_transaction(func):
                 )
                 
                 if is_deadlock:
-                    logger.fail(operation, f"@{self.connection_name}", str(e))
+                    # 最终失败的错误日志统一由 @handle_db_errors 记录，此处保留原日志代码注释避免重复；便于回溯
+                    # logger.fail(operation, f"@{self.connection_name}", str(e))
                     raise DbDeadlockError(f"数据库死锁: {str(e)}", operation, table, self.connection_name)
                 elif is_connection_error or is_operational_connection_error or is_connection_closed:
-                    logger.fail(operation, f"@{self.connection_name}", str(e))
+                    # logger.fail(operation, f"@{self.connection_name}", str(e))
                     raise DbConnectionError(f"数据库连接错误: {str(e)}", operation, table, self.connection_name)
                 else:
-                    logger.fail(operation, f"@{self.connection_name}", str(e))
+                    # logger.fail(operation, f"@{self.connection_name}", str(e))
                     raise DbQueryError(f"数据库操作错误: {str(e)}", operation, table, self.connection_name)
     
     return wrapper
@@ -940,8 +941,8 @@ def handle_db_errors(max_retries: int = 3):
                         
                         logger.warning_msg(
                             func.__name__,
-                            f"@{self.connection_name} 检测到{error_type}，第{retry_count}次重试中...",
-                            f"等待{current_delay:.1f}秒后重试"
+                            f"@{self.connection_name} 检测到{error_type}，第{retry_count}次重试中"
+                            f"，等待{current_delay:.1f}秒后重试"
                         )
                         
                         # 尝试刷新连接
