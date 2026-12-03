@@ -464,8 +464,8 @@ SO/FC（销售/预测需求）
 | supplyno | ✅ | str ≤64 | 供应单号 | `MO123456` |
 | type | ✅ | 枚举 | 类型：`PL`生产计划 `MO`生产工单 `ST`库存 `PO`采购订单 | `MO` |
 | avail_qty | ✅ | float ≥0 | 可用数量 | `100.0` |
-| avail_date | ✅ | str | 可用日期/开工日期 | `2023-01-01` |
-| dt_req | ✅ | str | 需求日期/完工日期 | `2023-01-07` |
+| avail_date | ✅ | str | 可用日期/完工日期 （对MO而言，为产品可流转使用的时间）| `2023-01-01` |
+| dt_req | ✅ | str | 需求日期 （对MO而言，为规定的交期） | `2023-01-07` |
 | category | ⚪ | 枚举 MTO/MTS | 分类 | `MTS` |
 | priority | ⚪ | int | 优先级 | `0` |
 | status | ⚪ | 枚举 | 状态：NEW/CRE/SCH/REL/PNF/CMP | `CRE` |
