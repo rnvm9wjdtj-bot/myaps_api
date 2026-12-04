@@ -3157,7 +3157,6 @@ async def _apiex_mo_release_success_in_db(
            timestamp 列按 UPDATE 时 session.tz 解释传入 datetime，导致存储 UTC 偏移 8h。
            会话变量由 MySQL 服务器端在同一连接内求值并解释，消除跨连接时区偏差。
     """
-    from tortoise import Tortoise
     from tortoise.transactions import in_transaction
 
     if not native_plno:
@@ -3165,24 +3164,26 @@ async def _apiex_mo_release_success_in_db(
 
     mono = mono or native_plno
 
-    conn = Tortoise.get_connection(db_name)
-
-    # 1. 校验供应单存在且类型支持（PL / MO）
-    _, count_rows = await conn.execute_query(
-        "SELECT COUNT(1) AS c FROM t_supply WHERE `SupplyNo` = %s AND `Type` IN ('PL', 'MO')",
-        [native_plno],
-    )
-    if not count_rows or int(count_rows[0].get("c", 0)) == 0:
-        raise Exception(
-            f"供应单号 {native_plno} 不存在或类型不支持（仅支持 PL / MO）"
-        )
-
-    # 2. 主事务：4 表更新，in_transaction 退出时异常自动回滚
-    #    首次推送时间用 MySQL 会话变量 @v_firstpush := NOW() 在事务内一次求值，
-    #    4 个 UPDATE 引用 @v_firstpush，保证 4 表时间完全一致。
+    # 主事务：校验 + 4 表更新，全部走 in_transaction 返回的事务连接。
+    #    ⚠️ 不能用事务外 Tortoise.get_connection 拿到的池客户端执行：
+    #    tortoise 事务通过 contextvar 把别名指向持有专用连接的 TransactionWrapper，
+    #    而池客户端 execute_query 会从池中取任意连接（autocommit=True），
+    #    导致语句不在事务内（非原子、异常不回滚）且 @v_firstpush 跨连接为 NULL。
+    #    首次推送时间用 MySQL 会话变量 @v_firstpush := NOW() 在同一连接内一次求值，
+    #    4 个 UPDATE 引用 @v_firstpush，保证 4 表时间完全一致；
     #    会话变量由 MySQL 服务器端求值，避免 Python naive datetime 往返导致
     #    跨连接 session.time_zone 不一致时的 8h 偏差。
-    async with in_transaction(db_name):
+    async with in_transaction(db_name) as conn:
+        # 1. 校验供应单存在且类型支持（PL / MO）
+        _, count_rows = await conn.execute_query(
+            "SELECT COUNT(1) AS c FROM t_supply WHERE `SupplyNo` = %s AND `Type` IN ('PL', 'MO')",
+            [native_plno],
+        )
+        if not count_rows or int(count_rows[0].get("c", 0)) == 0:
+            raise Exception(
+                f"供应单号 {native_plno} 不存在或类型不支持（仅支持 PL / MO）"
+            )
+
         await conn.execute_query("SET @v_firstpush := NOW()")
 
         # 2.1 t_supply：PL → MO（已经是 MO 也允许重复下达）

@@ -746,15 +746,28 @@ async def batch_handle_pl_status_a2e(event_data_list: List[Dict], _erp: EventRes
                     sap_mo_data = sap_response_json['BODY'][0]
                     
                     if sap_mo_data.get('STATUS') == 'S':
-                        try:
-                            await _erp.mo_release_success(native_plno=supplyno, mono=sap_mo_data.get('AUFNR'), msg=sap_mo_data.get('MESSAGE'), msg_from='ERP')
-                        except Exception as e:
-                            # SAP已建单成功，本地回写失败绝不调用 mo_release_failed（避免两边数据分歧）；
-                            # 在 apiex_info 写入补偿标记，由补偿定时任务扫描出站日志重放回写
-                            CLIENT_LOGGER.fail("MO成功回写", supplyno, f"本地回写失败，留待补偿扫描重放: {e}")
+                        # SAP已建单成功，本地回写失败绝不调用 mo_release_failed（避免两边数据分歧）
+                        wb_error = None
+                        for wb_attempt in range(1, MO_RELEASE_WRITEBACK_RETRIES + 1):
+                            try:
+                                await _erp.mo_release_success(native_plno=supplyno, mono=sap_mo_data.get('AUFNR'), msg=sap_mo_data.get('MESSAGE'), msg_from='ERP')
+                                wb_error = None
+                                break
+                            except Exception as e:
+                                wb_error = e
+                                # 仅对瞬时锁错误重试（快速自愈，免等补偿扫描），其他异常重试无意义
+                                if not any(code in str(e) for code in MO_RELEASE_WRITEBACK_TRANSIENT_CODES):
+                                    break
+                                if wb_attempt >= MO_RELEASE_WRITEBACK_RETRIES:
+                                    break  # 末次失败不再退避等待
+                                CLIENT_LOGGER.fail("MO成功回写", supplyno, f"第{wb_attempt}/{MO_RELEASE_WRITEBACK_RETRIES}次回写遇瞬时锁错误，退避重试: {e}")
+                                await asyncio.sleep(wb_attempt)
+                        if wb_error is not None:
+                            # 重试耗尽或非瞬时错误：写补偿标记，由补偿定时任务扫描出站日志重放回写
+                            CLIENT_LOGGER.fail("MO成功回写", supplyno, f"本地回写失败，留待补偿扫描重放: {wb_error}")
                             try:
                                 await TSupply.filter(supplyno=supplyno).update(
-                                    apiex_info=f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} {MO_RELEASE_COMPENSATE_MARKER}: {str(e)[:60]}"
+                                    apiex_info=f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} {MO_RELEASE_COMPENSATE_MARKER}: {str(wb_error)[:60]}"
                                 )
                             except Exception as mark_e:
                                 CLIENT_LOGGER.fail("MO成功回写", supplyno, f"补偿标记写入失败，需人工核对: {mark_e}")
@@ -787,6 +800,8 @@ async def batch_handle_pl_status_a2e(event_data_list: List[Dict], _erp: EventRes
 #################################################################################
 
 MO_RELEASE_COMPENSATE_INTERVAL_MINUTES = 30         # MO回写补偿扫描的执行间隔（分钟）
+MO_RELEASE_WRITEBACK_RETRIES = 3                    # 回写遇瞬时锁错误的内联重试次数（快速自愈，免等补偿扫描）
+MO_RELEASE_WRITEBACK_TRANSIENT_CODES = ("(1213", "(1205")   # MySQL 瞬时锁错误码：死锁/锁等待超时
 MO_RELEASE_COMPENSATE_LOOKBACK_DAYS = 3             # 扫描回看天数（覆盖跨午夜边界与短暂停机窗口）
 MO_RELEASE_COMPENSATE_MARKER = "MO回写失败待补偿"    # 本地回写失败时写入 apiex_info 的补偿标记
 MO_RELEASE_DEADLOCK_TEXT = "Deadlock found when trying to get lock"  # 历史死锁分歧数据的 apiex_info 特征文本
