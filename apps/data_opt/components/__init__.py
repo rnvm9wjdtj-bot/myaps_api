@@ -17,7 +17,7 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel as PydanticModel
 from tortoise import Tortoise
@@ -1618,7 +1618,9 @@ class ApsPayloadSponsor:
             try:
                 log_filter = {
                     'request_body__icontains': request_body_contains.format(**dto),
-                    'timestamp__gte': apiex_info_time - timedelta(seconds=log_lookback_seconds),
+                    # 阈值换算到 UTC：OutboundAPIRequest.timestamp 以 aware UTC 写库，
+                    # SQLite 按文本比较，若用 +08:00 的业务本地时间会与 UTC 存储值错位导致时间窗失效
+                    'timestamp__gte': apiex_info_time.astimezone(timezone.utc) - timedelta(seconds=log_lookback_seconds),
                 }
                 if url_contains:
                     log_filter['url__icontains'] = url_contains
