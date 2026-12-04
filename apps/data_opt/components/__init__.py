@@ -20,7 +20,11 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel as PydanticModel
+from tortoise import Tortoise
+from tortoise.expressions import Q
+from tortoise.models import Model as TortoiseBaseModel
 import uuid
+import re
 
 
 from globalobjects import logger as log_config, ProjectDefaultValues as pdv, StaticString as ce, globalconst as gc
@@ -1543,6 +1547,112 @@ class ApsPayloadSponsor:
         
         # 理论上不会走到这里
         raise Exception("API 调用失败：达到最大重试次数")
+
+
+    @classmethod
+    async def compensate(cls, callback: Callable, condition: Union[Q, str], table: Union[Type[TortoiseBaseModel], str], db_name: str = MYAPS_MAIN_DB,
+                         url_contains: str = None, request_body_contains: str = '{supplyno}', log_lookback_seconds: int = 1800):
+        """
+        通用数据补偿工具：界定与补偿两头均由调用方提供，本方法只负责编排与取证。
+
+        流程：按条件查出需要补偿的数据 → 对每条数据的 apiex_info 正则提取开头的推送
+        时间（业务规则保证 apiex_info 以 yyyy-MM-dd HH:mm:ss 开头）→ 取证：按
+        request_body_contains 模板（format(**dto) 后匹配出站日志请求体）与 url_contains
+        索引 OutboundAPIRequest 最新一条（时间窗：推送时间前 log_lookback_seconds 秒起，
+        尽量缩小范围）→ 构造 [(datetime, dto, log), ...] 逐条交给回调处理。
+
+        🅰 callback: 单条补偿回调 async def callback(apiex_info_time, dto, log) -> Any，
+          迭代与逐条容错由本方法统一编排（单条异常不中断整批）；
+          log 为出站日志记录，其 response_body 已尽力转为 dict（转换失败保留源字符串）；
+          log 为 None 表示未找到匹配日志，语义处置由回调决定。
+          返回值或异常仅记入日志，不做进一步处理
+        🅰 condition: 界定需要补偿的数据，ORM Q 对象（配合 model）或 SQL WHERE 字符串（配合表名）
+        🅰 table: 数据表 ORM model 类或表名字符串，与 condition 形态必须配套
+        🅰 db_name: 账套名称，默认 MYAPS_MAIN_DB
+        🅰 url_contains: 出站日志 url 索引关键字，None 则不对 url 设限
+        🅰 request_body_contains: 出站日志 request_body 索引模板字符串，
+          format(**dto) 后做 icontains 匹配，默认 '{supplyno}'；
+          引用了 dto 不存在的字段时该条记为无日志（warning），不中断整批扫描
+        🅰 log_lookback_seconds: 出站日志索引时间窗（秒），从推送时间前推，默认 1800 秒
+
+        注：dto 键名统一为小写（ORM 通道为字段名，db_query 通道经 format_query_result
+        转小写），模板引用与回调均按小写键取值。
+        表名字符串通道走 db_query（默认单次最多返回 1000 条），
+        ORM model 通道走 Tortoise 查询，无条数限制。
+        注意：ORM model 通道的 .values() 会 SELECT 模型声明的全部字段，
+        外部系统 inspect 而来的模型（如 TSupply 的合成主键 vid 实际表中不存在）
+        必须走表名字符串通道
+        """
+        # ── 界定：查出需要补偿的数据 ──
+        if isinstance(table, str):
+            if not isinstance(condition, str):
+                raise TypeError("table 为表名字符串时，condition 必须为 SQL WHERE 字符串")
+            result: DbResult = await db_query(
+                db_name=db_name,
+                model_or_tablename=table,
+                filter_string=condition,
+            )
+            rows = result.data or []
+        else:
+            if isinstance(condition, str):
+                raise TypeError("table 为 ORM model 时，condition 必须为 tortoise Q 对象")
+            rows = await table.filter(condition).using_db(Tortoise.get_connection(db_name)).values()
+
+        # ── 解析 + 取证：提取推送时间，索引最新出站日志，构造 [(datetime, dto, log或None), ...] ──
+        # dto 键名统一为小写：ORM 通道为字段名，db_query 通道经 format_query_result 转小写
+        from apps.common.monitor.models import OutboundAPIRequest
+        compensation_list = []
+        for row in rows:
+            dto = dict(row)
+            m = re.match(r'\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})', str(dto.get('apiex_info') or ''))
+            if not m:
+                # 业务规则保证 apiex_info 以 datetime 开头，此处仅防御性兜底
+                logger.warning("通用补偿", "", f"apiex_info 解析不到推送时间，跳过该行: {dto}")
+                continue
+            # apiex_info 中的推送时间是业务本地时间，显式附上业务时区，
+            # 避免 tortoise use_tz 模式下 naive datetime 被按 UTC 解释导致时间窗错位
+            apiex_info_time = datetime.strptime(m.group(1), '%Y-%m-%d %H:%M:%S').replace(tzinfo=_BUSINESS_TIMEZONE)
+
+            # 取证：按模板匹配请求体 + url关键字 + 时间窗（推送时间前推 log_lookback_seconds 秒起），取最新一条
+            log_entry = None
+            try:
+                log_filter = {
+                    'request_body__icontains': request_body_contains.format(**dto),
+                    'timestamp__gte': apiex_info_time - timedelta(seconds=log_lookback_seconds),
+                }
+                if url_contains:
+                    log_filter['url__icontains'] = url_contains
+                logs = await OutboundAPIRequest.filter(**log_filter).order_by('-timestamp').limit(1)
+                if logs:
+                    log_entry = logs[0]
+                    # 返回体一般是 JSON 字符串，尽力转为 dict；转换失败保留源字符串
+                    try:
+                        log_entry.response_body = json.loads(log_entry.response_body)
+                    except (ValueError, TypeError):
+                        pass
+            except KeyError as e:
+                logger.warning("通用补偿", "", f"request_body_contains 模板引用了 dto 不存在的字段 {e}，该条按无日志处理: {dto}")
+            except Exception as e:
+                logger.warning("通用补偿", "", f"出站日志索引失败，该条按无日志处理: {e}")
+
+            compensation_list.append((apiex_info_time, dto, log_entry))
+
+        if not compensation_list:
+            logger.info("通用补偿", "", "没有需要补偿的数据")
+            return
+
+        # ── 补偿：逐条交给回调，迭代与逐条容错由本方法统一编排，回调只处理单条 ──
+        done_count, error_count = 0, 0
+        for apiex_info_time, dto, log_entry in compensation_list:
+            try:
+                result = await callback(apiex_info_time, dto, log_entry)
+                if result is not None:
+                    logger.success("通用补偿", "", f"单条回调返回: {result}")
+                done_count += 1
+            except Exception as e:
+                logger.fail("通用补偿", "", f"单条补偿异常: {e}; dto: {str(dto)[:200]}")
+                error_count += 1
+        logger.success("通用补偿", "", f"回调处理完成，共{len(compensation_list)}条，完成{done_count}，异常{error_count}")
 
 
     @classmethod

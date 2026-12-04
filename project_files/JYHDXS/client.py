@@ -4,7 +4,7 @@ from re import A
 
 import requests, uuid, asyncio, json, httpx
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Dict, Union, Optional, Tuple
 
 from contextlib import asynccontextmanager
@@ -746,7 +746,18 @@ async def batch_handle_pl_status_a2e(event_data_list: List[Dict], _erp: EventRes
                     sap_mo_data = sap_response_json['BODY'][0]
                     
                     if sap_mo_data.get('STATUS') == 'S':
-                        await _erp.mo_release_success(native_plno=supplyno, mono=sap_mo_data.get('AUFNR'), msg=sap_mo_data.get('MESSAGE'), msg_from='ERP')
+                        try:
+                            await _erp.mo_release_success(native_plno=supplyno, mono=sap_mo_data.get('AUFNR'), msg=sap_mo_data.get('MESSAGE'), msg_from='ERP')
+                        except Exception as e:
+                            # SAP已建单成功，本地回写失败绝不调用 mo_release_failed（避免两边数据分歧）；
+                            # 在 apiex_info 写入补偿标记，由补偿定时任务扫描出站日志重放回写
+                            CLIENT_LOGGER.fail("MO成功回写", supplyno, f"本地回写失败，留待补偿扫描重放: {e}")
+                            try:
+                                await TSupply.filter(supplyno=supplyno).update(
+                                    apiex_info=f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} {MO_RELEASE_COMPENSATE_MARKER}: {str(e)[:60]}"
+                                )
+                            except Exception as mark_e:
+                                CLIENT_LOGGER.fail("MO成功回写", supplyno, f"补偿标记写入失败，需人工核对: {mark_e}")
                     else:
                         await _erp.mo_release_failed(native_plno=supplyno, msg=sap_mo_data.get('MESSAGE', '未知错误'), push_data=data, msg_from='ERP')
                 else:
@@ -769,6 +780,70 @@ async def batch_handle_pl_status_a2e(event_data_list: List[Dict], _erp: EventRes
     cache = await _aps.establish_production_cache(supplynos=supply_nos)
     tasks = [handle_pl_status_a2e(event_data=item, _aps=_aps) for item in event_data_list]
     await asyncio.gather(*tasks, return_exceptions=True)
+
+
+#################################################################################
+# ⬇️MO回写补偿（基于 ApsPayloadSponsor.compensate 通用补偿工具）
+#################################################################################
+
+MO_RELEASE_COMPENSATE_INTERVAL_MINUTES = 30         # MO回写补偿扫描的执行间隔（分钟）
+MO_RELEASE_COMPENSATE_LOOKBACK_DAYS = 3             # 扫描回看天数（覆盖跨午夜边界与短暂停机窗口）
+MO_RELEASE_COMPENSATE_MARKER = "MO回写失败待补偿"    # 本地回写失败时写入 apiex_info 的补偿标记
+MO_RELEASE_DEADLOCK_TEXT = "Deadlock found when trying to get lock"  # 历史死锁分歧数据的 apiex_info 特征文本
+
+
+@cron_task(minute=f"*/{MO_RELEASE_COMPENSATE_INTERVAL_MINUTES}", description="补偿MO回写（死锁/回写失败数据专项扫描）")
+async def task_compensate_mo_release_writeback():
+    """扫描 apiex_info 含死锁特征文本或回写失败补偿标记、且推送时间在近 MO_RELEASE_COMPENSATE_LOOKBACK_DAYS 天内的PL，交给通用补偿工具重放回写。"""
+
+    async def _mo_release_compensation_callback(apiex_info_time, dto, log_entry):
+        """
+        单条MO回写补偿回调：按SAP响应重放本地回写（迭代与容错由 compensate 编排，
+        出站日志取证已完成）。只做本地回写，绝不向SAP重复建单（AUFNR在手，幂等）。
+        """
+        supplyno = dto.get('supplyno')
+        if log_entry is None:
+            CLIENT_LOGGER.fail("补偿MO回写", supplyno, "未找到SAP出站日志，需人工核对是否已建单")
+            return
+        resp_body = log_entry.response_body
+        resp_json = resp_body if isinstance(resp_body, dict) else json.loads(resp_body or "{}")
+        body = resp_json.get('BODY') or []
+        _erp = EventResultPoster(db_name=MYAPS_MAIN_DB)
+        if body and body[0].get('STATUS') == 'S':
+            await _erp.mo_release_success(
+                native_plno=supplyno,
+                mono=body[0].get('AUFNR'),
+                msg=body[0].get('MESSAGE'),
+                msg_from='ERP',
+            )
+            CLIENT_LOGGER.success("补偿MO回写", supplyno, f"SAP已建单，已重放成功回写 MO={body[0].get('AUFNR')}")
+        else:
+            msg = body[0].get('MESSAGE', 'SAP响应失败') if body else f"响应无BODY: {str(resp_body)[:100]}"
+            await _erp.mo_release_failed(native_plno=supplyno, msg=msg, msg_from='ERP')
+            CLIENT_LOGGER.fail("补偿MO回写", supplyno, f"SAP未建单，已补记失败: {msg}")
+
+    # 注意：t_supply 为外部系统库表（模型 inspect 而来，合成主键 vid 在实际表中不存在），
+    # 必须走表名+WHERE字符串通道（db_query SELECT *），不能用 ORM model 通道
+    from globalobjects.db_manager import escape_sql_value
+
+    now = datetime.now()
+    marker_terms = " OR ".join(
+        f"`ApiEx_Info` LIKE {escape_sql_value(f'%{t}%')}"
+        for t in (MO_RELEASE_DEADLOCK_TEXT, MO_RELEASE_COMPENSATE_MARKER)
+    )
+    date_terms = " OR ".join(
+        f"`ApiEx_Info` LIKE {escape_sql_value('%' + (now - timedelta(days=i)).strftime('%Y-%m-%d') + '%')}"
+        for i in range(MO_RELEASE_COMPENSATE_LOOKBACK_DAYS)
+    )
+    await ApsPayloadSponsor.compensate(
+        callback=_mo_release_compensation_callback,
+        condition=f"({marker_terms}) AND ({date_terms})",
+        table="t_supply",
+        db_name=MYAPS_MAIN_DB,
+        url_contains='zrestful_plan',
+        # 带引号边界匹配，避免 supplyno 作为其他单号子串误命中（如 PL1 命中 PL10）
+        request_body_contains='"{supplyno}"',
+    )
 
 
 #################################################################################
