@@ -812,7 +812,7 @@ MO_RELEASE_DEADLOCK_TEXT = "Deadlock found when trying to get lock"  # 历史死
 async def task_compensate_mo_release_writeback():
     """扫描 apiex_info 含死锁特征文本或回写失败补偿标记、且推送时间在近 MO_RELEASE_COMPENSATE_LOOKBACK_DAYS 天内的PL，交给通用补偿工具重放回写。"""
 
-    async def _mo_release_response_parser(apiex_info_time, dto, log_entry):
+    async def _mo_release_response_parser(dto, log_entry):
         """
         单条MO回写补偿回调：只解析SAP响应输出调度契约（回写函数调度与容错由 compensate 编排），
         只做本地回写，绝不向SAP重复建单（AUFNR在手，幂等）。

@@ -1577,7 +1577,7 @@ class ApsPayloadSponsor:
         时间前 log_lookback_seconds 秒起，尽量缩小范围）→ 回调仅解析日志输出调度契约
         CompensationDispatch，由本方法统一调度 {doc_type}_release_{outcome} 回写函数并容错汇总。
 
-        🅰 response_parser: 单条响应解析 async def response_parser(apiex_info_time, dto, log) -> CompensationDispatch | None，
+        🅰 response_parser: 单条响应解析 async def response_parser(dto, log) -> CompensationDispatch | None，
           只做响应解析，不调用回写函数；返回 CompensationDispatch（outcome + params）由本方法
           调度回写，返回 None = 跳过该条（语义：无法自动处置，需人工核对）；
           log 保证非 None（取不到出站日志的行由本方法直接跳过并告警），其 response_body
@@ -1709,7 +1709,7 @@ class ApsPayloadSponsor:
         done_count, skip_count, error_count = 0, 0, 0
         for apiex_info_time, dto, log_entry, memo_time in compensation_list:
             try:
-                dispatch = await response_parser(apiex_info_time, dto, log_entry)
+                dispatch = await response_parser(dto, log_entry)
                 if dispatch is None:
                     skip_count += 1
                     logger.info("通用补偿", "", f"回调返回 None，跳过该条（需人工核对）: {str(dto)[:200]}")
