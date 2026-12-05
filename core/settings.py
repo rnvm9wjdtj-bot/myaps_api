@@ -197,10 +197,10 @@ DB_QUERY_SAMPLE_RATE = max(0.0, min(1.0, float(os.getenv("DB_QUERY_SAMPLE_RATE",
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "").strip() or "INFO"
 
-# 日志文件保留天数，默认7
+# 日志文件保留天数，默认15
 LOG_RETENTION_DAYS = int(os.getenv("LOG_RETENTION_DAYS", 15))
 
-# 监控数据保留天数，默认5
+# 监控数据保留天数，默认15（含出站日志 OutboundAPIRequest 的清理，补偿取证依赖它）
 MONITOR_RETENTION_DAYS = int(os.getenv("MONITOR_RETENTION_DAYS", 15))
 
 # 日志引擎开关：使用 loguru (V2) 还是原生 logging (V1)

@@ -26,7 +26,7 @@ import re
 
 from globalobjects import logger as log_config, ProjectDefaultValues as pdv, StaticString as ce, globalconst as gc
 from dataclasses import dataclass, field
-from core.settings import THIS_BASE_URL, MYAPS_MAIN_DB, MYAPS_DB_SET, TIMEZONE_NAME
+from core.settings import THIS_BASE_URL, MYAPS_MAIN_DB, MYAPS_DB_SET, TIMEZONE_NAME, MONITOR_RETENTION_DAYS
 from apps.io_api.utils.db_operation import db_exec_sql, db_query, db_query_cursor, db_update_by_index, db_delete, db_bupsert, call_dbprocdure, DbResult, MultiDbResult
 from apps.io_api.models import TBatchLog
 from globalobjects.db_manager import escape_sql_value, build_safe_condition
@@ -1600,7 +1600,9 @@ class ApsPayloadSponsor:
           模板引用了 dto 不存在的字段时该条记为无日志（warning），不中断整批扫描
         🅰 info_lookback_days: apiex_info 日期窗口（天），只补偿 apiex_info 中含近 N 天日期的
           记录（业务规则保证 apiex_info 以日期开头），作为框架级重试边界——超窗记录安静留存
-          等人工处理，避免顽固错误无限重扫；默认 3，传 0/None 则不启用日期窗口
+          等人工处理，避免顽固错误无限重扫；默认 3，传 0/None 则不启用日期窗口；
+          实际生效窗口 = min(MONITOR_RETENTION_DAYS, 传入值)——取证证据源 OutboundAPIRequest
+          按 MONITOR_RETENTION_DAYS 清理，窗口不得超过保留期，否则顽固数据在人工处理前失去本地取证依据
         🅰 log_lookback_seconds: 出站日志索引时间窗（秒），从推送时间前推，默认 1800 秒
 
         注：查询固定走 db_query 表名字符串通道——外部系统库表由模型 inspect 而来，
@@ -1622,10 +1624,14 @@ class ApsPayloadSponsor:
         )
         if info_lookback_days:
             # 框架级重试边界：只补偿 apiex_info 含近 N 天（业务本地日期）的记录，
-            # 与 info_terms 组之间 AND 连接；日期串按业务时区取值与 memo 写入约定一致
+            # 与 info_terms 组之间 AND 连接；日期串按业务时区取值与 memo 写入约定一致。
+            # 实际生效窗口取 min(MONITOR_RETENTION_DAYS, info_lookback_days)：取证证据源
+            # OutboundAPIRequest 按 MONITOR_RETENTION_DAYS 清理，窗口超过保留期时
+            # 顽固数据在人工处理前证据已被清理，只能反查外部系统
+            effective_days = min(MONITOR_RETENTION_DAYS, info_lookback_days)
             date_terms = " OR ".join(
                 f"`ApiEx_Info` LIKE {escape_sql_value(f'%{(datetime.now(_BUSINESS_TIMEZONE) - timedelta(days=i)).strftime("%Y-%m-%d")}%')}"
-                for i in range(info_lookback_days)
+                for i in range(effective_days)
             )
             where_terms = f"({where_terms}) AND ({date_terms})"
         result: DbResult = await db_query(
