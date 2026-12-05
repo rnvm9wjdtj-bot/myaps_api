@@ -4,7 +4,7 @@ from re import A
 
 import requests, uuid, asyncio, json, httpx
 import pandas as pd
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, Dict, Union, Optional, Tuple
 
 from contextlib import asynccontextmanager
@@ -16,6 +16,7 @@ from globalobjects import globalconst as gc
 from .._base import (
     get_scheduler_minute, async_rate_limit, CacheItem,
     ApsPayloadSponsor, EventResultPoster, CLIENT_LOGGER, standard_response, get_session, get_async_session, event_batch_handler,
+    CompensationDispatch,
     cron_task, db_delete, db_bupsert, db_query, PROJECT_JSON_FILE, pdv,
 )
 
@@ -811,53 +812,42 @@ MO_RELEASE_DEADLOCK_TEXT = "Deadlock found when trying to get lock"  # 历史死
 async def task_compensate_mo_release_writeback():
     """扫描 apiex_info 含死锁特征文本或回写失败补偿标记、且推送时间在近 MO_RELEASE_COMPENSATE_LOOKBACK_DAYS 天内的PL，交给通用补偿工具重放回写。"""
 
-    async def _mo_release_compensation_callback(apiex_info_time, dto, log_entry):
+    async def _mo_release_response_parser(apiex_info_time, dto, log_entry):
         """
-        单条MO回写补偿回调：按SAP响应重放本地回写（迭代与容错由 compensate 编排，
-        出站日志取证已完成）。只做本地回写，绝不向SAP重复建单（AUFNR在手，幂等）。
+        单条MO回写补偿回调：只解析SAP响应输出调度契约（回写函数调度与容错由 compensate 编排），
+        只做本地回写，绝不向SAP重复建单（AUFNR在手，幂等）。
+        返回 None = 跳过该条（需人工核对）。
         """
-        supplyno = dto.get('supplyno')
-        if log_entry is None:
-            CLIENT_LOGGER.fail("补偿MO回写", supplyno, "未找到SAP出站日志，需人工核对是否已建单")
-            return
-        resp_body = log_entry.response_body
-        resp_json = resp_body if isinstance(resp_body, dict) else json.loads(resp_body or "{}")
+        resp_json = log_entry.response_body if isinstance(log_entry.response_body, dict) else json.loads(log_entry.response_body or "{}")
         body = resp_json.get('BODY') or []
-        _erp = EventResultPoster(db_name=MYAPS_MAIN_DB)
         if body and body[0].get('STATUS') == 'S':
-            await _erp.mo_release_success(
-                native_plno=supplyno,
-                mono=body[0].get('AUFNR'),
-                msg=body[0].get('MESSAGE'),
-                msg_from='ERP',
-            )
-            CLIENT_LOGGER.success("补偿MO回写", supplyno, f"SAP已建单，已重放成功回写 MO={body[0].get('AUFNR')}")
-        else:
-            msg = body[0].get('MESSAGE', 'SAP响应失败') if body else f"响应无BODY: {str(resp_body)[:100]}"
-            await _erp.mo_release_failed(native_plno=supplyno, msg=msg, msg_from='ERP')
-            CLIENT_LOGGER.fail("补偿MO回写", supplyno, f"SAP未建单，已补记失败: {msg}")
+            # 值级守卫：STATUS=S 但缺 AUFNR 时若放行，回写函数会静默兜底 mono=native_plno，
+            # 造成"SAP有单、本地无单号"的假成功分歧——此处补记失败并携带原始响应，交人工介入
+            if not body[0].get('AUFNR'):
+                return CompensationDispatch(outcome='failed', params={
+                    'native_plno': dto.get('supplyno'),
+                    'msg': f"SAP响应STATUS=S但缺AUFNR: {str(body[0])[:80]}",
+                })
+            return CompensationDispatch(params={
+                'native_plno': dto.get('supplyno'),
+                'mono': body[0].get('AUFNR'),
+                'msg': body[0].get('MESSAGE'),
+            })
+        msg = body[0].get('MESSAGE', 'SAP响应失败') if body else f"响应无BODY: {str(log_entry.response_body)[:100]}"
+        return CompensationDispatch(outcome='failed', params={'native_plno': dto.get('supplyno'), 'msg': msg})
 
     # 注意：t_supply 为外部系统库表（模型 inspect 而来，合成主键 vid 在实际表中不存在），
-    # 必须走表名+WHERE字符串通道（db_query SELECT *），不能用 ORM model 通道
-    from globalobjects.db_manager import escape_sql_value
-
-    now = datetime.now()
-    marker_terms = " OR ".join(
-        f"`ApiEx_Info` LIKE {escape_sql_value(f'%{t}%')}"
-        for t in (MO_RELEASE_DEADLOCK_TEXT, MO_RELEASE_COMPENSATE_MARKER)
-    )
-    date_terms = " OR ".join(
-        f"`ApiEx_Info` LIKE {escape_sql_value('%' + (now - timedelta(days=i)).strftime('%Y-%m-%d') + '%')}"
-        for i in range(MO_RELEASE_COMPENSATE_LOOKBACK_DAYS)
-    )
+    # compensate 固定走表名字符串通道（db_query SELECT *），天然规避该限制。
+    # 界定条件：apiex_info 含死锁文本或补偿标记即需补偿，日期窗口由 info_lookback_days 控制
     await ApsPayloadSponsor.compensate(
-        callback=_mo_release_compensation_callback,
-        condition=f"({marker_terms}) AND ({date_terms})",
-        table="t_supply",
+        response_parser=_mo_release_response_parser,
+        info_terms=(MO_RELEASE_DEADLOCK_TEXT, MO_RELEASE_COMPENSATE_MARKER),
+        doc_type='MO',
         db_name=MYAPS_MAIN_DB,
         url_contains='zrestful_plan',
         # 带引号边界匹配，避免 supplyno 作为其他单号子串误命中（如 PL1 命中 PL10）
         request_body_contains='"{supplyno}"',
+        info_lookback_days=MO_RELEASE_COMPENSATE_LOOKBACK_DAYS,
     )
 
 

@@ -20,9 +20,6 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel as PydanticModel
-from tortoise import Tortoise
-from tortoise.expressions import Q
-from tortoise.models import Model as TortoiseBaseModel
 import uuid
 import re
 
@@ -1321,6 +1318,20 @@ def async_aps_error_handler(operation_name: str):
 
 
 
+class CompensationDispatch(PydanticModel):
+    """
+    补偿回调的返回契约（ApsPayloadSponsor.compensate 调度用）：
+    outcome 决定调度 {doc_type}_release_{outcome} 回写函数（命名契约：success/failed），
+    params 为该回写函数的调用参数（**params 展开，参数名按各回写函数签名传入）。
+    框架注入 msg_from='ERP' 与 memo_time（出站日志时间戳换算的业务本地时间），回调无需传入，
+    传入也会被框架值覆盖。
+    """
+    outcome: Literal['success', 'failed'] = 'success'
+    params: Dict[str, Any] = {}
+
+    model_config = {'extra': 'forbid'}
+
+
 class ApsPayloadSponsor:
     def __init__(self, production_cache_items: List[CacheItem] = None):
         """
@@ -1549,65 +1560,88 @@ class ApsPayloadSponsor:
         raise Exception("API 调用失败：达到最大重试次数")
 
 
+    # 补偿单据类型 → 数据表映射（与各回写函数的目标表一致：MO/PR 回写 t_supply，RS 回写 t_demand）
+    _COMPENSATE_DOC_TABLES = {'MO': 't_supply', 'RS': 't_demand', 'PR': 't_supply'}
+
     @classmethod
-    async def compensate(cls, callback: Callable, condition: Union[Q, str], table: Union[Type[TortoiseBaseModel], str], db_name: str = MYAPS_MAIN_DB,
-                         url_contains: str = None, request_body_contains: str = '{supplyno}', log_lookback_seconds: int = 1800):
+    async def compensate(cls, response_parser: Callable, info_terms: Union[str, List[str]], doc_type: Literal['MO', 'RS', 'PR'] = 'MO', db_name: str = MYAPS_MAIN_DB,
+                         url_contains: str = None, request_body_contains: str = None, log_lookback_seconds: int = 1800,
+                         info_lookback_days: int = 3):
         """
         通用数据补偿工具：界定与补偿两头均由调用方提供，本方法只负责编排与取证。
 
-        流程：按条件查出需要补偿的数据 → 对每条数据的 apiex_info 正则提取开头的推送
-        时间（业务规则保证 apiex_info 以 yyyy-MM-dd HH:mm:ss 开头）→ 取证：按
-        request_body_contains 模板（format(**dto) 后匹配出站日志请求体）与 url_contains
-        索引 OutboundAPIRequest 最新一条（时间窗：推送时间前 log_lookback_seconds 秒起，
-        尽量缩小范围）→ 构造 [(datetime, dto, log), ...] 逐条交给回调处理。
+        流程：按 info_terms 对 apiex_info 做 LIKE 子串匹配（任一命中即界定为需补偿）查出
+        数据 → 对每条数据的 apiex_info 正则提取开头的推送时间（业务规则保证 apiex_info 以
+        yyyy-MM-dd HH:mm:ss 开头）→ 取证：按 request_body_contains 模板（format(**dto) 后
+        匹配出站日志请求体）与 url_contains 索引 OutboundAPIRequest 最新一条（时间窗：推送
+        时间前 log_lookback_seconds 秒起，尽量缩小范围）→ 回调仅解析日志输出调度契约
+        CompensationDispatch，由本方法统一调度 {doc_type}_release_{outcome} 回写函数并容错汇总。
 
-        🅰 callback: 单条补偿回调 async def callback(apiex_info_time, dto, log) -> Any，
-          迭代与逐条容错由本方法统一编排（单条异常不中断整批）；
-          log 为出站日志记录，其 response_body 已尽力转为 dict（转换失败保留源字符串）；
-          log 为 None 表示未找到匹配日志，语义处置由回调决定。
-          返回值或异常仅记入日志，不做进一步处理
-        🅰 condition: 界定需要补偿的数据，ORM Q 对象（配合 model）或 SQL WHERE 字符串（配合表名）
-        🅰 table: 数据表 ORM model 类或表名字符串，与 condition 形态必须配套
+        🅰 response_parser: 单条响应解析 async def response_parser(apiex_info_time, dto, log) -> CompensationDispatch | None，
+          只做响应解析，不调用回写函数；返回 CompensationDispatch（outcome + params）由本方法
+          调度回写，返回 None = 跳过该条（语义：无法自动处置，需人工核对）；
+          log 保证非 None（取不到出站日志的行由本方法直接跳过并告警），其 response_body
+          已尽力转为 dict（转换失败保留源字符串）；
+          回调异常或返回不符合契约时记入日志计入异常数，不中断整批
+        🅰 doc_type: 补偿单据类型，默认 'MO'，决定查询的数据表与调度的回写函数
+          （MO/PR → t_supply 按 SupplyNo，RS → t_demand 按 DemandNo，与各回写函数目标表一致）
+        🅰 info_terms: apiex_info 的子串匹配值，必传，单字符串或字符串列表（列表任一命中即需补偿，
+          自动包裹 % 通配符）；需要 AND 语义时可在单个匹配值内自行嵌入 % 组合
+          （apiex_info 以日期开头，如 "2026-12-05%Deadlock found" 表示当天日期且含死锁文本）
         🅰 db_name: 账套名称，默认 MYAPS_MAIN_DB
         🅰 url_contains: 出站日志 url 索引关键字，None 则不对 url 设限
-        🅰 request_body_contains: 出站日志 request_body 索引模板字符串，
-          format(**dto) 后做 icontains 匹配，默认 '{supplyno}'；
+        🅰 request_body_contains: 出站日志 request_body 索引模板字符串，format(**dto) 后做
+          icontains 匹配，None 则不对请求体设限（MO/PR 应为 '{supplyno}'，RS 为 '{demandno}'）；
           引用了 dto 不存在的字段时该条记为无日志（warning），不中断整批扫描
+        🅰 info_lookback_days: apiex_info 日期窗口（天），只补偿 apiex_info 中含近 N 天日期的
+          记录（业务规则保证 apiex_info 以日期开头），作为框架级重试边界——超窗记录安静留存
+          等人工处理，避免顽固错误无限重扫；默认 3，传 0/None 则不启用日期窗口
         🅰 log_lookback_seconds: 出站日志索引时间窗（秒），从推送时间前推，默认 1800 秒
 
-        注：dto 键名统一为小写（ORM 通道为字段名，db_query 通道经 format_query_result
-        转小写），模板引用与回调均按小写键取值。
-        表名字符串通道走 db_query（默认单次最多返回 1000 条），
-        ORM model 通道走 Tortoise 查询，无条数限制。
-        注意：ORM model 通道的 .values() 会 SELECT 模型声明的全部字段，
-        外部系统 inspect 而来的模型（如 TSupply 的合成主键 vid 实际表中不存在）
-        必须走表名字符串通道
+        注：查询固定走 db_query 表名字符串通道——外部系统库表由模型 inspect 而来，
+        合成主键 vid 在实际表中不存在，ORM .values() 通道不可用；
+        dto 键名统一为小写（经 format_query_result 转换），模板引用与回调均按小写键取值；
+        db_query 默认单次最多返回 1000 条
         """
-        # ── 界定：查出需要补偿的数据 ──
-        if isinstance(table, str):
-            if not isinstance(condition, str):
-                raise TypeError("table 为表名字符串时，condition 必须为 SQL WHERE 字符串")
-            result: DbResult = await db_query(
-                db_name=db_name,
-                model_or_tablename=table,
-                filter_string=condition,
-            )
-            rows = result.data or []
-        else:
-            if isinstance(condition, str):
-                raise TypeError("table 为 ORM model 时，condition 必须为 tortoise Q 对象")
-            rows = await table.filter(condition).using_db(Tortoise.get_connection(db_name)).values()
+        table = cls._COMPENSATE_DOC_TABLES.get(doc_type)
+        if not table:
+            raise ValueError(f"未知的补偿单据类型: {doc_type}，可选 {list(cls._COMPENSATE_DOC_TABLES)}")
 
-        # ── 解析 + 取证：提取推送时间，索引最新出站日志，构造 [(datetime, dto, log或None), ...] ──
-        # dto 键名统一为小写：ORM 通道为字段名，db_query 通道经 format_query_result 转小写
+        # ── 界定：apiex_info 含任一匹配值即需补偿，OR 连接；值自动包裹 % 通配符并转义防注入 ──
+        from globalobjects.db_manager import escape_sql_value
+        terms = [info_terms] if isinstance(info_terms, str) else info_terms
+        if not terms or not all(t for t in terms):
+            raise ValueError("info_terms 不能为空或含空值（空串成员会生成 LIKE '%%' 全表匹配）")
+        where_terms = " OR ".join(
+            f"`ApiEx_Info` LIKE {escape_sql_value(f'%{t}%')}" for t in terms
+        )
+        if info_lookback_days:
+            # 框架级重试边界：只补偿 apiex_info 含近 N 天（业务本地日期）的记录，
+            # 与 info_terms 组之间 AND 连接；日期串按业务时区取值与 memo 写入约定一致
+            date_terms = " OR ".join(
+                f"`ApiEx_Info` LIKE {escape_sql_value(f'%{(datetime.now(_BUSINESS_TIMEZONE) - timedelta(days=i)).strftime("%Y-%m-%d")}%')}"
+                for i in range(info_lookback_days)
+            )
+            where_terms = f"({where_terms}) AND ({date_terms})"
+        result: DbResult = await db_query(
+            db_name=db_name,
+            model_or_tablename=table,
+            filter_string=where_terms,
+        )
+        rows = result.data or []
+
+        # ── 解析 + 取证：提取推送时间，索引最新出站日志，构造 [(datetime, dto, log, memo_time), ...] ──
+        # dto 键名统一为小写（db_query 通道经 format_query_result 转小写）
         from apps.common.monitor.models import OutboundAPIRequest
         compensation_list = []
+        forensic_skip_count = 0  # 取证阶段跳过行数（apiex_info 解析失败 / 未找到出站日志）
         for row in rows:
             dto = dict(row)
             m = re.match(r'\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})', str(dto.get('apiex_info') or ''))
             if not m:
                 # 业务规则保证 apiex_info 以 datetime 开头，此处仅防御性兜底
                 logger.warning("通用补偿", "", f"apiex_info 解析不到推送时间，跳过该行: {dto}")
+                forensic_skip_count += 1
                 continue
             # apiex_info 中的推送时间是业务本地时间，显式附上业务时区，
             # 避免 tortoise use_tz 模式下 naive datetime 被按 UTC 解释导致时间窗错位
@@ -1617,11 +1651,12 @@ class ApsPayloadSponsor:
             log_entry = None
             try:
                 log_filter = {
-                    'request_body__icontains': request_body_contains.format(**dto),
                     # 阈值换算到 UTC：OutboundAPIRequest.timestamp 以 aware UTC 写库，
                     # SQLite 按文本比较，若用 +08:00 的业务本地时间会与 UTC 存储值错位导致时间窗失效
                     'timestamp__gte': apiex_info_time.astimezone(timezone.utc) - timedelta(seconds=log_lookback_seconds),
                 }
+                if request_body_contains:
+                    log_filter['request_body__icontains'] = request_body_contains.format(**dto)
                 if url_contains:
                     log_filter['url__icontains'] = url_contains
                 logs = await OutboundAPIRequest.filter(**log_filter).order_by('-timestamp').limit(1)
@@ -1637,24 +1672,48 @@ class ApsPayloadSponsor:
             except Exception as e:
                 logger.warning("通用补偿", "", f"出站日志索引失败，该条按无日志处理: {e}")
 
-            compensation_list.append((apiex_info_time, dto, log_entry))
+            if log_entry is None:
+                # 取不到出站日志即无解析依据，框架统一跳过并告警人工核对，回调不接收 None
+                logger.warning("通用补偿", "", f"未找到匹配的出站日志，跳过该条（需人工核对）: {str(dto)[:200]}")
+                forensic_skip_count += 1
+                continue
+            # memo_time：原推送时刻（出站日志时间戳换算业务本地时间），调度回写时注入，
+            # 使 apiex_info 的 memo 时间保留首推语义而非补偿时刻
+            _ts = log_entry.timestamp
+            memo_time = _ts.astimezone(_BUSINESS_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S') if _ts else None
+            compensation_list.append((apiex_info_time, dto, log_entry, memo_time))
 
         if not compensation_list:
-            logger.info("通用补偿", "", "没有需要补偿的数据")
+            logger.info("通用补偿", "", f"没有可自动补偿的数据（扫描{len(rows)}条，取证跳过{forensic_skip_count}）")
             return
 
-        # ── 补偿：逐条交给回调，迭代与逐条容错由本方法统一编排，回调只处理单条 ──
-        done_count, error_count = 0, 0
-        for apiex_info_time, dto, log_entry in compensation_list:
+        # ── 补偿：回调只解析输出契约，回写函数调度与逐条容错由本方法统一编排 ──
+        _erp = EventResultPoster(db_name=db_name)
+        done_count, skip_count, error_count = 0, 0, 0
+        for apiex_info_time, dto, log_entry, memo_time in compensation_list:
             try:
-                result = await callback(apiex_info_time, dto, log_entry)
-                if result is not None:
-                    logger.success("通用补偿", "", f"单条回调返回: {result}")
+                dispatch = await response_parser(apiex_info_time, dto, log_entry)
+                if dispatch is None:
+                    skip_count += 1
+                    logger.info("通用补偿", "", f"回调返回 None，跳过该条（需人工核对）: {str(dto)[:200]}")
+                    continue
+                if not isinstance(dispatch, CompensationDispatch):
+                    raise TypeError(f"回调返回不符合契约 CompensationDispatch: {type(dispatch).__name__}")
+                method = getattr(_erp, f"{doc_type.lower()}_release_{dispatch.outcome}", None)
+                if method is None:
+                    raise AttributeError(
+                        f"EventResultPoster 不存在回写函数 {doc_type.lower()}_release_{dispatch.outcome}"
+                        f"（命名契约：{{doc_type}}_release_success/failed）"
+                    )
+                # 框架注入 msg_from 与 memo_time，回调 params 中的同名键被覆盖
+                payload = {**(dispatch.params or {}), 'msg_from': 'ERP', 'memo_time': memo_time}
+                result = await method(**payload)
                 done_count += 1
+                logger.success("通用补偿", "", f"已调度 {doc_type}_release_{dispatch.outcome}: params={payload}, result={str(result)[:200]}")
             except Exception as e:
                 logger.fail("通用补偿", "", f"单条补偿异常: {e}; dto: {str(dto)[:200]}")
                 error_count += 1
-        logger.success("通用补偿", "", f"回调处理完成，共{len(compensation_list)}条，完成{done_count}，异常{error_count}")
+        logger.success("通用补偿", "", f"补偿完成，扫描{len(rows)}条，取证跳过{forensic_skip_count}，可调度{len(compensation_list)}，回写成功{done_count}，需人工核对{skip_count}，异常{error_count}")
 
 
     @classmethod
@@ -3282,7 +3341,8 @@ class EventResultPoster:
         msg: str = None,
         msg_from: str = 'SYSTEM',
         _id: str = None,
-        _entryid: str = None
+        _entryid: str = None,
+        memo_time: str = None
     ):
         """
         修改PL的Status、SupplyNo、ApiEx_Info等字段
@@ -3293,12 +3353,16 @@ class EventResultPoster:
         🅰 msg_from: 外部系统名称
         🅰 _id: 外部系统返回的 MO ID
         🅰 _entryid: 外部系统返回的 MO 详情 ID（对于某些有表头的ERP，具体的 MO 是存在于子表中的，有单独的行记录id
+        🅰 memo_time: memo时间覆盖值（补偿重放时传入原推送时刻=出站日志时间戳），传入时 apiex_info 结尾备注"补偿回写"及补偿时间点
         """
         mono = mono or native_plno
         # 业务本地时间（TIMEZONE 配置），TIMESTAMP 列由 MySQL 按会话时区统一处理，
         # 与 Sys_Stamp 的 CURRENT_TIMESTAMP 一致；memo 也用此时间便于阅读
         now_local = datetime.now(_BUSINESS_TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
-        memo = f"{now_local} {ce.RELEASE_SUCCESS.value} {msg_from}: '{msg}' @ {native_plno}"
+        # 补偿重放时 memo 时间采用原推送时刻，避免首推时间被补偿时刻顶替；结尾备注补偿痕迹
+        memo = f"{memo_time or now_local} {ce.RELEASE_SUCCESS.value} {msg_from}: '{msg}' @ {native_plno}"
+        if memo_time:
+            memo = f"{memo}（补偿回写 {now_local}）"
         
         logger.update("PL状态", f"目标状态{to_status}，MO单号{native_plno} -> {mono}", 1)
         
@@ -3354,8 +3418,10 @@ class EventResultPoster:
         to_status: Literal['NEW', 'CRE'] = 'CRE',
         msg: str = None,
         push_data: dict = None,
-        msg_from: str = 'SYSTEM'
+        msg_from: str = 'SYSTEM',
+        memo_time: str = None
     ):
+        # memo_time：补偿重放时传入的原推送时刻（出站日志时间戳），传入时结尾备注补偿痕迹
         logger.warning_msg("推送 MO", msg, to_file=True)
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if msg:
@@ -3364,7 +3430,9 @@ class EventResultPoster:
             except Exception as e:
                 pass
 
-        memo = f"{now} {ce.RELEASE_FAILED.value} {msg_from}: '{msg}'"
+        memo = f"{memo_time or now} {ce.RELEASE_FAILED.value} {msg_from}: '{msg}'"
+        if memo_time:
+            memo = f"{memo}（补偿回写 {now}）"
         
         patch_data = {
             'Status': to_status,
@@ -3408,10 +3476,14 @@ class EventResultPoster:
         msg_from: str = 'SYSTEM',
         _code: str = None,
         _id: str = None,
-        _entryid: str = None
+        _entryid: str = None,
+        memo_time: str = None
     ):
+        # memo_time：补偿重放时传入的原推送时刻（出站日志时间戳），传入时结尾备注补偿痕迹
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        memo = f"{now} {ce.RELEASE_SUCCESS.value} {msg_from}: '{msg}' @ {rsno}"
+        memo = f"{memo_time or now} {ce.RELEASE_SUCCESS.value} {msg_from}: '{msg}' @ {rsno}"
+        if memo_time:
+            memo = f"{memo}（补偿回写 {now}）"
         
         logger.update("RS状态", rsno, f"目标状态{to_status}")
         
@@ -3451,7 +3523,9 @@ class EventResultPoster:
         msg: str = None,
         msg_from: str = 'SYSTEM',
         push_data: dict | list = None,
+        memo_time: str = None
     ):
+        # memo_time：补偿重放时传入的原推送时刻（出站日志时间戳），传入时结尾备注补偿痕迹
         logger.warning_msg("推送 RS", msg, to_file=True)
         if msg:
             try:
@@ -3459,7 +3533,9 @@ class EventResultPoster:
             except Exception as e:
                 pass
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        memo = f"{now} {ce.RELEASE_FAILED.value} {msg_from}: '{msg}'"
+        memo = f"{memo_time or now} {ce.RELEASE_FAILED.value} {msg_from}: '{msg}'"
+        if memo_time:
+            memo = f"{memo}（补偿回写 {now}）"
 
         patch_data = {
             'Status': to_status,
@@ -3493,7 +3569,8 @@ class EventResultPoster:
         msg_from: str = 'SYSTEM',
         _code: str = None,
         _id: str = None,
-        _entryid: str = None
+        _entryid: str = None,
+        memo_time: str = None
     ):
         # 处理 prno 参数，支持列表和逗号分隔的字符串
         prno_list = []
@@ -3511,7 +3588,10 @@ class EventResultPoster:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         results = {}
         
-        memo = f"{now} {ce.RELEASE_SUCCESS.value} {msg_from}: '{msg}'"
+        # memo_time：补偿重放时传入的原推送时刻（出站日志时间戳），传入时结尾备注补偿痕迹
+        memo = f"{memo_time or now} {ce.RELEASE_SUCCESS.value} {msg_from}: '{msg}'"
+        if memo_time:
+            memo = f"{memo}（补偿回写 {now}）"
         
         # 使用原生SQL批量更新，提高性能（每批200条）
         if prno_list:
@@ -3616,8 +3696,10 @@ class EventResultPoster:
         to_status: Literal['E2A', 'REL'] = 'NEW',
         msg: str = None,
         msg_from: str = 'SYSTEM',
-        push_data: dict | list = None
+        push_data: dict | list = None,
+        memo_time: str = None
     ):
+        # memo_time：补偿重放时传入的原推送时刻（出站日志时间戳），传入时结尾备注补偿痕迹
         if msg:
             try:
                 msg = str(msg)[:64]
@@ -3638,7 +3720,9 @@ class EventResultPoster:
             return MultiDbResult(success=True, data={}, message="未提供有效的PR编号")
         
         results = {}
-        memo = f"{now} {ce.RELEASE_FAILED.value} {msg_from}: '{msg}'"
+        memo = f"{memo_time or now} {ce.RELEASE_FAILED.value} {msg_from}: '{msg}'"
+        if memo_time:
+            memo = f"{memo}（补偿回写 {now}）"
         
         # 使用原生SQL批量更新，提高性能（每批200条）
         batch_size = 200
