@@ -1565,14 +1565,14 @@ class ApsPayloadSponsor:
 
     @classmethod
     async def compensate(cls, response_parser: Callable, info_terms: Union[str, List[str]], doc_type: Literal['MO', 'RS', 'PR'] = 'MO', db_name: str = MYAPS_MAIN_DB,
-                         url_contains: str = None, request_body_contains: str = None, log_lookback_seconds: int = 1800,
+                         url_contains: str = None, request_body_contains_all: Union[str, List[str]] = None, log_lookback_seconds: int = 1800,
                          info_lookback_days: int = 3):
         """
         通用数据补偿工具：界定与补偿两头均由调用方提供，本方法只负责编排与取证。
 
         流程：按 info_terms 对 apiex_info 做 LIKE 子串匹配（任一命中即界定为需补偿）查出
         数据 → 对每条数据的 apiex_info 正则提取开头的推送时间（业务规则保证 apiex_info 以
-        yyyy-MM-dd HH:mm:ss 开头）→ 取证：按 request_body_contains 模板（format(**dto) 后
+        yyyy-MM-dd HH:mm:ss 开头）→ 取证：按 request_body_contains_all 模板（format(**dto) 后
         匹配出站日志请求体）与 url_contains 索引 OutboundAPIRequest 最新一条（时间窗：推送
         时间前 log_lookback_seconds 秒起，尽量缩小范围）→ 回调仅解析日志输出调度契约
         CompensationDispatch，由本方法统一调度 {doc_type}_release_{outcome} 回写函数并容错汇总。
@@ -1590,9 +1590,14 @@ class ApsPayloadSponsor:
           （apiex_info 以日期开头，如 "2026-12-05%Deadlock found" 表示当天日期且含死锁文本）
         🅰 db_name: 账套名称，默认 MYAPS_MAIN_DB
         🅰 url_contains: 出站日志 url 索引关键字，None 则不对 url 设限
-        🅰 request_body_contains: 出站日志 request_body 索引模板字符串，format(**dto) 后做
-          icontains 匹配，None 则不对请求体设限（MO/PR 应为 '{supplyno}'，RS 为 '{demandno}'）；
-          引用了 dto 不存在的字段时该条记为无日志（warning），不中断整批扫描
+        🅰 request_body_contains_all: 出站日志 request_body 索引条件，str 或 list[str]，
+          日志须同时包含全部匹配串（AND）才会被选中；元素可为模板字符串（含 {} 占位符，
+          format(**dto) 渲染）或普通字符串（不含 {}，原样匹配）。
+          None/空串按 doc_type 归一为默认模板（MO/PR: '{supplyno}'，RS: '{demandno}'），
+          框架不提供"不对请求体设限"的取证模式；
+          推荐字段锚定+值边界组合（如 ['"BACKUP2"', '"{supplyno}"']），
+          各元素独立匹配可兼容紧凑/带空格两种 JSON 序列化格式；
+          模板引用了 dto 不存在的字段时该条记为无日志（warning），不中断整批扫描
         🅰 info_lookback_days: apiex_info 日期窗口（天），只补偿 apiex_info 中含近 N 天日期的
           记录（业务规则保证 apiex_info 以日期开头），作为框架级重试边界——超窗记录安静留存
           等人工处理，避免顽固错误无限重扫；默认 3，传 0/None 则不启用日期窗口
@@ -1633,6 +1638,15 @@ class ApsPayloadSponsor:
         # ── 解析 + 取证：提取推送时间，索引最新出站日志，构造 [(datetime, dto, log, memo_time), ...] ──
         # dto 键名统一为小写（db_query 通道经 format_query_result 转小写）
         from apps.common.monitor.models import OutboundAPIRequest
+        # None/空归一为默认取证模板，杜绝不设请求体限制导致的
+        # 多行命中同一条最新日志；统一转为 list[str]（AND 语义）
+        if not request_body_contains_all:
+            request_body_contains_all = ['{demandno}' if doc_type == 'RS' else '{supplyno}']
+        elif isinstance(request_body_contains_all, str):
+            request_body_contains_all = [request_body_contains_all]
+        request_body_contains_all = [t for t in request_body_contains_all if t]
+        if not request_body_contains_all:  # 全空串兜底默认模板，保证"框架永不无请求体取证"
+            request_body_contains_all = ['{demandno}' if doc_type == 'RS' else '{supplyno}']
         compensation_list = []
         forensic_skip_count = 0  # 取证阶段跳过行数（apiex_info 解析失败 / 未找到出站日志）
         for row in rows:
@@ -1647,7 +1661,7 @@ class ApsPayloadSponsor:
             # 避免 tortoise use_tz 模式下 naive datetime 被按 UTC 解释导致时间窗错位
             apiex_info_time = datetime.strptime(m.group(1), '%Y-%m-%d %H:%M:%S').replace(tzinfo=_BUSINESS_TIMEZONE)
 
-            # 取证：按模板匹配请求体 + url关键字 + 时间窗（推送时间前推 log_lookback_seconds 秒起），取最新一条
+            # 取证：请求体全部匹配串 AND + url关键字 + 时间窗（推送时间前推 log_lookback_seconds 秒起），取最新一条
             log_entry = None
             try:
                 log_filter = {
@@ -1655,11 +1669,14 @@ class ApsPayloadSponsor:
                     # SQLite 按文本比较，若用 +08:00 的业务本地时间会与 UTC 存储值错位导致时间窗失效
                     'timestamp__gte': apiex_info_time.astimezone(timezone.utc) - timedelta(seconds=log_lookback_seconds),
                 }
-                if request_body_contains:
-                    log_filter['request_body__icontains'] = request_body_contains.format(**dto)
                 if url_contains:
                     log_filter['url__icontains'] = url_contains
-                logs = await OutboundAPIRequest.filter(**log_filter).order_by('-timestamp').limit(1)
+                qs = OutboundAPIRequest.filter(**log_filter)
+                for body_term in request_body_contains_all:
+                    # 含 {} 占位符按模板渲染，普通字符串原样匹配
+                    body_value = body_term.format(**dto) if '{' in body_term else body_term
+                    qs = qs.filter(request_body__icontains=body_value)
+                logs = await qs.order_by('-timestamp').limit(1)
                 if logs:
                     log_entry = logs[0]
                     # 返回体一般是 JSON 字符串，尽力转为 dict；转换失败保留源字符串
@@ -1668,7 +1685,7 @@ class ApsPayloadSponsor:
                     except (ValueError, TypeError):
                         pass
             except KeyError as e:
-                logger.warning("通用补偿", "", f"request_body_contains 模板引用了 dto 不存在的字段 {e}，该条按无日志处理: {dto}")
+                logger.warning("通用补偿", "", f"request_body_contains_all 模板引用了 dto 不存在的字段 {e}，该条按无日志处理: {dto}")
             except Exception as e:
                 logger.warning("通用补偿", "", f"出站日志索引失败，该条按无日志处理: {e}")
 

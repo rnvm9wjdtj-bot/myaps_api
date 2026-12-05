@@ -845,8 +845,9 @@ async def task_compensate_mo_release_writeback():
         doc_type='MO',
         db_name=MYAPS_MAIN_DB,
         url_contains='zrestful_plan',
-        # 带引号边界匹配，避免 supplyno 作为其他单号子串误命中（如 PL1 命中 PL10）
-        request_body_contains='"{supplyno}"',
+        # 字段锚定+值边界 AND 匹配：BACKUP2 键存在且其值带引号精确命中 supplyno，
+        # 各元素独立匹配兼容紧凑/带空格两种 JSON 序列化，且防子串误命中（如 PL1 命中 PL10）
+        request_body_contains_all=['"BACKUP2"', '"{supplyno}"'],
         info_lookback_days=MO_RELEASE_COMPENSATE_LOOKBACK_DAYS,
     )
 
