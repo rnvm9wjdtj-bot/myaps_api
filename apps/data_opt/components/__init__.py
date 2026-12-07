@@ -1563,17 +1563,22 @@ class ApsPayloadSponsor:
     # 补偿单据类型 → 数据表映射（与各回写函数的目标表一致：MO/PR 回写 t_supply，RS 回写 t_demand）
     _COMPENSATE_DOC_TABLES = {'MO': 't_supply', 'RS': 't_demand', 'PR': 't_supply'}
 
+    # 配对取证模式的候选上限：按时间倒序取 N 条逐条做键值邻接校验，
+    # 防止粗筛条件过宽时拉出大量日志行
+    _COMPENSATE_PAIR_CANDIDATE_LIMIT = 10
+
     @classmethod
     async def compensate(cls, response_parser: Callable, info_terms: Union[str, List[str]], doc_type: Literal['MO', 'RS', 'PR'] = 'MO', db_name: str = MYAPS_MAIN_DB,
-                         url_contains: str = None, request_body_contains_all: Union[str, List[str]] = None, log_lookback_seconds: int = 1800,
+                         url_contains: str = None, request_body_contains_all: Union[str, List[str], Dict[str, str]] = None, log_lookback_seconds: int = 1800,
                          info_lookback_days: int = 3):
         """
         通用数据补偿工具：界定与补偿两头均由调用方提供，本方法只负责编排与取证。
 
         流程：按 info_terms 对 apiex_info 做 LIKE 子串匹配（任一命中即界定为需补偿）查出
         数据 → 对每条数据的 apiex_info 正则提取开头的推送时间（业务规则保证 apiex_info 以
-        yyyy-MM-dd HH:mm:ss 开头）→ 取证：按 request_body_contains_all 模板（format(**dto) 后
-        匹配出站日志请求体）与 url_contains 索引 OutboundAPIRequest 最新一条（时间窗：推送
+        yyyy-MM-dd HH:mm:ss 开头）→ 取证：按 request_body_contains_all（format(**dto) 后
+        匹配出站日志请求体，dict 形式追加键值配对精确校验）与 url_contains 索引
+        OutboundAPIRequest 最新一条（时间窗：推送
         时间前 log_lookback_seconds 秒起，尽量缩小范围；仅"拿到响应体"的日志可入选，
         见下方注）→ 回调仅解析日志输出调度契约
         CompensationDispatch，由本方法统一调度 {doc_type}_release_{outcome} 回写函数并容错汇总。
@@ -1591,13 +1596,20 @@ class ApsPayloadSponsor:
           （apiex_info 以日期开头，如 "2026-12-05%Deadlock found" 表示当天日期且含死锁文本）
         🅰 db_name: 账套名称，默认 MYAPS_MAIN_DB
         🅰 url_contains: 出站日志 url 索引关键字，None 则不对 url 设限
-        🅰 request_body_contains_all: 出站日志 request_body 索引条件，str 或 list[str]，
-          日志须同时包含全部匹配串（AND）才会被选中；元素可为模板字符串（含 {} 占位符，
-          format(**dto) 渲染）或普通字符串（不含 {}，原样匹配）。
+        🅰 request_body_contains_all: 出站日志 request_body 索引条件，str / list[str] / dict，
           None/空串按 doc_type 归一为默认模板（MO/PR: '{supplyno}'，RS: '{demandno}'），
           框架不提供"不对请求体设限"的取证模式；
-          推荐字段锚定+值边界组合（如 ['"BACKUP2"', '"{supplyno}"']），
-          各元素独立匹配可兼容紧凑/带空格两种 JSON 序列化格式；
+          ─ str/list[str]（子串模式）：日志须同时包含全部匹配串（AND）才会被选中；
+            元素可为模板字符串（含 {} 占位符，format(**dto) 渲染）或普通字符串（不含 {}，
+            原样匹配）；各元素独立匹配可兼容紧凑/带空格两种 JSON 序列化格式，但不约束
+            键值邻接——防子串误命中推荐字段锚定+值边界组合（如 ['"BACKUP2"', '"{supplyno}"']），
+            仍防不住值挂在其他键下的跨键碰撞；
+          ─ dict（配对模式）：{键名: 期望值}，要求请求体中存在全部键值对（AND）且键值紧邻
+            （模式 "键"\\s*:\\s*"值"，兼容紧凑/带空格两种序列化），杜绝跨键误命中；
+            键与值写裸字符串（JSON 引号由框架自动添加），值仅支持 JSON 字符串类型；
+            键/值同样支持 {} 模板渲染；取证两段式：先按拆出的带引号子串做 SQL 粗筛（AND），
+            再按时间倒序取至多 _COMPENSATE_PAIR_CANDIDATE_LIMIT 条候选逐条校验，
+            取通过配对校验的最新一条（碰撞候选让位给下一条，全部不通过按无日志跳过）；
           模板引用了 dto 不存在的字段时该条记为无日志（warning），不中断整批扫描
         🅰 info_lookback_days: apiex_info 日期窗口（天），只补偿 apiex_info 中含近 N 天日期的
           记录（业务规则保证 apiex_info 以日期开头），作为框架级重试边界——超窗记录安静留存
@@ -1649,6 +1661,14 @@ class ApsPayloadSponsor:
         # ── 解析 + 取证：提取推送时间，索引最新出站日志，构造 [(datetime, dto, log, memo_time), ...] ──
         # dto 键名统一为小写（db_query 通道经 format_query_result 转小写）
         from apps.common.monitor.models import OutboundAPIRequest
+        # dict 配对模式：保留原始键值对模板供逐行精确校验，同时拆为带引号子串
+        # 交给下方统一的 SQL 粗筛通道（模板渲染复用现有循环）；空 dict 视为 None 走默认模板
+        pair_terms = None
+        if isinstance(request_body_contains_all, dict) and request_body_contains_all:
+            pair_terms = [(k, v) for k, v in request_body_contains_all.items() if k and v]
+            if not pair_terms:
+                raise ValueError("request_body_contains_all dict 的键与值不能全为空")
+            request_body_contains_all = [f'"{t}"' for pair in pair_terms for t in pair]
         # None/空归一为默认取证模板，杜绝不设请求体限制导致的
         # 多行命中同一条最新日志；统一转为 list[str]（AND 语义）
         if not request_body_contains_all:
@@ -1672,7 +1692,8 @@ class ApsPayloadSponsor:
             # 避免 tortoise use_tz 模式下 naive datetime 被按 UTC 解释导致时间窗错位
             apiex_info_time = datetime.strptime(m.group(1), '%Y-%m-%d %H:%M:%S').replace(tzinfo=_BUSINESS_TIMEZONE)
 
-            # 取证：请求体全部匹配串 AND + url关键字 + 时间窗（推送时间前推 log_lookback_seconds 秒起），取最新一条
+            # 取证：请求体全部匹配串 AND + url关键字 + 时间窗（推送时间前推 log_lookback_seconds 秒起），
+            # 子串模式取最新一条；配对模式取通过键值邻接校验的最新一条
             log_entry = None
             try:
                 log_filter = {
@@ -1691,9 +1712,28 @@ class ApsPayloadSponsor:
                     # 含 {} 占位符按模板渲染，普通字符串原样匹配
                     body_value = body_term.format(**dto) if '{' in body_term else body_term
                     qs = qs.filter(request_body__icontains=body_value)
-                logs = await qs.order_by('-timestamp').limit(1)
-                if logs:
-                    log_entry = logs[0]
+                if pair_terms is None:
+                    logs = await qs.order_by('-timestamp').limit(1)
+                    if logs:
+                        log_entry = logs[0]
+                else:
+                    # 配对精确校验：先渲染模板（KeyError 由外层既有容错接住）再编译
+                    # 键值邻接模式（引号包裹+冒号锚定，\s* 兼容紧凑/带空格两种序列化）；
+                    # 候选按时间倒序逐条校验，取第一条通过的——跨键碰撞的候选
+                    # （值挂在其他键下）让位给下一条，全部不通过则按无日志跳过
+                    patterns = [
+                        re.compile('"{}"\\s*:\\s*"{}"'.format(
+                            re.escape(k.format(**dto) if '{' in k else k),
+                            re.escape(v.format(**dto) if '{' in v else v)))
+                        for k, v in pair_terms
+                    ]
+                    logs = await qs.order_by('-timestamp').limit(cls._COMPENSATE_PAIR_CANDIDATE_LIMIT)
+                    for cand in logs:
+                        body_text = cand.request_body or ''
+                        if all(p.search(body_text) for p in patterns):
+                            log_entry = cand
+                            break
+                if log_entry is not None:
                     # 返回体一般是 JSON 字符串，尽力转为 dict；转换失败保留源字符串
                     try:
                         log_entry.response_body = json.loads(log_entry.response_body)
