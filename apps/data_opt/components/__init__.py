@@ -1574,58 +1574,43 @@ class ApsPayloadSponsor:
         """
         通用数据补偿工具：界定与补偿两头均由调用方提供，本方法只负责编排与取证。
 
-        流程：按 info_terms 对 apiex_info 做 LIKE 子串匹配（任一命中即界定为需补偿）查出
-        数据 → 对每条数据的 apiex_info 正则提取开头的推送时间（业务规则保证 apiex_info 以
-        yyyy-MM-dd HH:mm:ss 开头）→ 取证：按 request_body_contains_all（format(**dto) 后
-        匹配出站日志请求体，dict 形式追加键值配对精确校验）与 url_contains 索引
-        OutboundAPIRequest 最新一条（时间窗：推送
-        时间前 log_lookback_seconds 秒起，尽量缩小范围；仅"拿到响应体"的日志可入选，
-        见下方注）→ 回调仅解析日志输出调度契约
-        CompensationDispatch，由本方法统一调度 {doc_type}_release_{outcome} 回写函数并容错汇总。
+        流程：按 info_terms 对 apiex_info 做 LIKE 子串匹配查出数据 → 提取 apiex_info 开头的
+        推送时间（业务规则保证以 yyyy-MM-dd HH:mm:ss 开头）→ 取证：按 request_body_contains_all
+        与 url_contains 索引时间窗（推送时间前 log_lookback_seconds 秒起）内最新一条
+        OutboundAPIRequest（仅"拿到响应体"的日志可入选，见下方注）→ 回调解析响应输出调度
+        契约 CompensationDispatch，由本方法统一调度 {doc_type}_release_{outcome} 回写函数。
 
-        🅰 response_parser: 单条响应解析 async def response_parser(dto, log) -> CompensationDispatch | None，
-          只做响应解析，不调用回写函数；返回 CompensationDispatch（outcome + params）由本方法
-          调度回写，返回 None = 跳过该条（语义：无法自动处置，需人工核对）；
-          log 保证非 None（取不到出站日志的行由本方法直接跳过并告警），其 response_body
-          已尽力转为 dict（转换失败保留源字符串）；
-          回调异常或返回不符合契约时记入日志计入异常数，不中断整批
-        🅰 doc_type: 补偿单据类型，默认 'MO'，决定查询的数据表与调度的回写函数
-          （MO/PR → t_supply 按 SupplyNo，RS → t_demand 按 DemandNo，与各回写函数目标表一致）
-        🅰 info_terms: apiex_info 的子串匹配值，必传，单字符串或字符串列表（列表任一命中即需补偿，
-          自动包裹 % 通配符）；需要 AND 语义时可在单个匹配值内自行嵌入 % 组合
-          （apiex_info 以日期开头，如 "2026-12-05%Deadlock found" 表示当天日期且含死锁文本）
+        通用约定：模板串一律 format(**dto) 渲染；单条取证失败记 warning 跳过、回调异常或
+        返回不符合契约计入异常数，均不中断整批。
+
+        🅰 response_parser: async def response_parser(dto, log) -> CompensationDispatch | None，
+          只做响应解析，不调用回写函数；返回 None = 跳过该条（需人工核对）；
+          log 保证非 None，其 response_body 已尽力转为 dict（失败保留源字符串）
+        🅰 doc_type: 单据类型，决定查询表与回写函数（MO/PR → t_supply，RS → t_demand）
+        🅰 info_terms: apiex_info 子串匹配值，必传，str 或 list（条目间 OR，自动包裹 %）；
+          需 AND 语义时在单个值内自行嵌入 %（如 "2026-12-05%Deadlock found"）
         🅰 db_name: 账套名称，默认 MYAPS_MAIN_DB
-        🅰 url_contains: 出站日志 url 索引关键字，None 则不对 url 设限
-        🅰 request_body_contains_all: 出站日志 request_body 索引条件，str / list[str] / dict，
-          None/空串按 doc_type 归一为默认模板（MO/PR: '{supplyno}'，RS: '{demandno}'），
-          框架不提供"不对请求体设限"的取证模式；
-          ─ str/list[str]（子串模式）：日志须同时包含全部匹配串（AND）才会被选中；
-            元素可为模板字符串（含 {} 占位符，format(**dto) 渲染）或普通字符串（不含 {}，
-            原样匹配）；各元素独立匹配可兼容紧凑/带空格两种 JSON 序列化格式，但不约束
-            键值邻接——防子串误命中推荐字段锚定+值边界组合（如 ['"BACKUP2"', '"{supplyno}"']），
-            仍防不住值挂在其他键下的跨键碰撞；
-          ─ dict（配对模式）：{键名: 期望值}，要求请求体中存在全部键值对（AND）且键值紧邻
-            （模式 "键"\\s*:\\s*"值"，兼容紧凑/带空格两种序列化），杜绝跨键误命中；
-            键与值写裸字符串（JSON 引号由框架自动添加），值仅支持 JSON 字符串类型；
-            键/值同样支持 {} 模板渲染；取证两段式：先按拆出的带引号子串做 SQL 粗筛（AND），
-            再按时间倒序取至多 _COMPENSATE_PAIR_CANDIDATE_LIMIT 条候选逐条校验，
-            取通过配对校验的最新一条（碰撞候选让位给下一条，全部不通过按无日志跳过）；
-          模板引用了 dto 不存在的字段时该条记为无日志（warning），不中断整批扫描
-        🅰 info_lookback_days: apiex_info 日期窗口（天），只补偿 apiex_info 中含近 N 天日期的
-          记录（业务规则保证 apiex_info 以日期开头），作为框架级重试边界——超窗记录安静留存
-          等人工处理，避免顽固错误无限重扫；默认 3，传 0/None 则不启用日期窗口；
-          实际生效窗口 = min(MONITOR_RETENTION_DAYS, 传入值)——取证证据源 OutboundAPIRequest
-          按 MONITOR_RETENTION_DAYS 清理，窗口不得超过保留期，否则顽固数据在人工处理前失去本地取证依据
-        🅰 log_lookback_seconds: 出站日志索引时间窗（秒），从推送时间前推，默认 1800 秒
+        🅰 url_contains: 出站日志 url 索引关键字，None 不设限
+        🅰 request_body_contains_all: 出站日志 request_body 索引条件，None/空按 doc_type
+          归一为默认模板（MO/PR: '{supplyno}'，RS: '{demandno}'），不提供"不设请求体限制"模式；
+          ─ str/list[str]（子串模式）：须同时包含全部匹配串（AND）才入选；元素含 {} 按模板
+            渲染、否则原样匹配；独立匹配兼容紧凑/带空格两种 JSON 序列化，但不约束键值邻接，
+            防不住跨键碰撞（值挂在其他键下）；推荐字段锚定+值边界（如 ['"BACKUP2"', '"{supplyno}"']）
+          ─ dict（配对模式）：{键名: 期望值}，要求全部键值对紧邻（"键"\\s*:\\s*"值"，
+            同样兼容两种序列化），杜绝跨键碰撞；键/值写裸字符串（引号由框架添加）、
+            值仅支持 JSON 字符串；候选按时间倒序逐条校验，取最新通过的一条
+            （碰撞候选让位给下一条，全不通过按无日志跳过）
+        🅰 info_lookback_days: 只补偿 apiex_info 含近 N 天日期的记录（框架级重试边界，
+          超窗记录留存待人工，避免顽固错误无限重扫）；默认 3，0/None 不启用；
+          生效窗口 = min(MONITOR_RETENTION_DAYS, 传入值)——取证日志按保留期清理，
+          超窗取证等于让顽固数据在人工处理前失去本地证据
+        🅰 log_lookback_seconds: 出站日志时间窗（秒），自推送时间前推，默认 1800
 
-        注：取证仅选"拿到响应体"的日志（response_body 非 NULL）——网络错误/超时日志
-          response_body 为 NULL，排除以免把空响应喂给回调；HTTP 4xx/5xx 但带响应体的日志
-          仍入选（失败响应是补偿判定的有效证据，可被 response_parser 判为失败补记），
+        注：取证仅选"拿到响应体"的日志（response_body 非 NULL，防网络错误/超时日志把空响应
+          喂给回调）；HTTP 4xx/5xx 但带响应体的仍入选——失败响应同样是有效证据，
           业务层成败由 response_parser 判定，不在此过滤
-        注：查询固定走 db_query 表名字符串通道——外部系统库表由模型 inspect 而来，
-        合成主键 vid 在实际表中不存在，ORM .values() 通道不可用；
-        dto 键名统一为小写（经 format_query_result 转换），模板引用与回调均按小写键取值；
-        db_query 默认单次最多返回 1000 条
+        注：查询走 db_query 表名字符串通道（外部库表由模型 inspect 而来，合成主键 vid 实际
+          不存在，ORM 通道不可用）；dto 键名统一小写；db_query 默认最多返回 1000 条
         """
         table = cls._COMPENSATE_DOC_TABLES.get(doc_type)
         if not table:
@@ -1640,11 +1625,7 @@ class ApsPayloadSponsor:
             f"`ApiEx_Info` LIKE {escape_sql_value(f'%{t}%')}" for t in terms
         )
         if info_lookback_days:
-            # 框架级重试边界：只补偿 apiex_info 含近 N 天（业务本地日期）的记录，
-            # 与 info_terms 组之间 AND 连接；日期串按业务时区取值与 memo 写入约定一致。
-            # 实际生效窗口取 min(MONITOR_RETENTION_DAYS, info_lookback_days)：取证证据源
-            # OutboundAPIRequest 按 MONITOR_RETENTION_DAYS 清理，窗口超过保留期时
-            # 顽固数据在人工处理前证据已被清理，只能反查外部系统
+            # 生效窗口钳制到日志保留期内（理由见 docstring），日期串按业务时区取值
             effective_days = min(MONITOR_RETENTION_DAYS, info_lookback_days)
             date_terms = " OR ".join(
                 f"`ApiEx_Info` LIKE {escape_sql_value(f'%{(datetime.now(_BUSINESS_TIMEZONE) - timedelta(days=i)).strftime("%Y-%m-%d")}%')}"
@@ -1659,18 +1640,15 @@ class ApsPayloadSponsor:
         rows = result.data or []
 
         # ── 解析 + 取证：提取推送时间，索引最新出站日志，构造 [(datetime, dto, log, memo_time), ...] ──
-        # dto 键名统一为小写（db_query 通道经 format_query_result 转小写）
         from apps.common.monitor.models import OutboundAPIRequest
-        # dict 配对模式：保留原始键值对模板供逐行精确校验，同时拆为带引号子串
-        # 交给下方统一的 SQL 粗筛通道（模板渲染复用现有循环）；空 dict 视为 None 走默认模板
+        # dict 配对模式：保留键值对模板供逐行精判，拆出的带引号子串走下方 SQL 粗筛通道
         pair_terms = None
         if isinstance(request_body_contains_all, dict) and request_body_contains_all:
             pair_terms = [(k, v) for k, v in request_body_contains_all.items() if k and v]
             if not pair_terms:
                 raise ValueError("request_body_contains_all dict 的键与值不能全为空")
             request_body_contains_all = [f'"{t}"' for pair in pair_terms for t in pair]
-        # None/空归一为默认取证模板，杜绝不设请求体限制导致的
-        # 多行命中同一条最新日志；统一转为 list[str]（AND 语义）
+        # None/空归一为默认取证模板，统一转为 list[str]（AND 语义）
         if not request_body_contains_all:
             request_body_contains_all = ['{demandno}' if doc_type == 'RS' else '{supplyno}']
         elif isinstance(request_body_contains_all, str):
@@ -1688,28 +1666,22 @@ class ApsPayloadSponsor:
                 logger.warning("通用补偿", "", f"apiex_info 解析不到推送时间，跳过该行: {dto}")
                 forensic_skip_count += 1
                 continue
-            # apiex_info 中的推送时间是业务本地时间，显式附上业务时区，
-            # 避免 tortoise use_tz 模式下 naive datetime 被按 UTC 解释导致时间窗错位
+            # 显式附业务时区，防 tortoise use_tz 模式下 naive 值被按 UTC 解释
             apiex_info_time = datetime.strptime(m.group(1), '%Y-%m-%d %H:%M:%S').replace(tzinfo=_BUSINESS_TIMEZONE)
 
-            # 取证：请求体全部匹配串 AND + url关键字 + 时间窗（推送时间前推 log_lookback_seconds 秒起），
-            # 子串模式取最新一条；配对模式取通过键值邻接校验的最新一条
+            # 取证：粗筛（请求体子串 AND + url + 时间窗）后，子串模式取最新，配对模式取最新通过精判的一条
             log_entry = None
             try:
                 log_filter = {
-                    # 阈值换算到 UTC：OutboundAPIRequest.timestamp 以 aware UTC 写库，
-                    # SQLite 按文本比较，若用 +08:00 的业务本地时间会与 UTC 存储值错位导致时间窗失效
+                    # 日志 timestamp 以 aware UTC 写库（SQLite 按文本比较），阈值须换算到 UTC
                     'timestamp__gte': apiex_info_time.astimezone(timezone.utc) - timedelta(seconds=log_lookback_seconds),
-                    # 有效性过滤：只入选"拿到响应体"的日志——网络错误/超时日志 response_body
-                    # 为 NULL，排除以免把空响应喂给回调；HTTP 4xx/5xx 但带响应体的仍入选
-                    # （失败响应是补偿判定的有效证据），业务层成败归 response_parser 负责
+                    # 有效性过滤，理由见 docstring 注
                     'response_body__not_isnull': True,
                 }
                 if url_contains:
                     log_filter['url__icontains'] = url_contains
                 qs = OutboundAPIRequest.filter(**log_filter)
                 for body_term in request_body_contains_all:
-                    # 含 {} 占位符按模板渲染，普通字符串原样匹配
                     body_value = body_term.format(**dto) if '{' in body_term else body_term
                     qs = qs.filter(request_body__icontains=body_value)
                 if pair_terms is None:
@@ -1717,10 +1689,8 @@ class ApsPayloadSponsor:
                     if logs:
                         log_entry = logs[0]
                 else:
-                    # 配对精确校验：先渲染模板（KeyError 由外层既有容错接住）再编译
-                    # 键值邻接模式（引号包裹+冒号锚定，\s* 兼容紧凑/带空格两种序列化）；
-                    # 候选按时间倒序逐条校验，取第一条通过的——跨键碰撞的候选
-                    # （值挂在其他键下）让位给下一条，全部不通过则按无日志跳过
+                    # 键值邻接精判（先渲染后 escape，KeyError 由外层容错接住）：
+                    # 倒序候选逐条校验，碰撞候选让位，全不过按无日志跳过
                     patterns = [
                         re.compile('"{}"\\s*:\\s*"{}"'.format(
                             re.escape(k.format(**dto) if '{' in k else k),
@@ -1745,12 +1715,11 @@ class ApsPayloadSponsor:
                 logger.warning("通用补偿", "", f"出站日志索引失败，该条按无日志处理: {e}")
 
             if log_entry is None:
-                # 取不到出站日志即无解析依据，框架统一跳过并告警人工核对，回调不接收 None
+                # 无解析依据即跳过（回调不接收 None），告警交人工核对
                 logger.warning("通用补偿", "", f"未找到匹配的出站日志，跳过该条（需人工核对）: {str(dto)[:200]}")
                 forensic_skip_count += 1
                 continue
-            # memo_time：原推送时刻（出站日志时间戳换算业务本地时间），调度回写时注入，
-            # 使 apiex_info 的 memo 时间保留首推语义而非补偿时刻
+            # memo_time = 原推送时刻（日志时间戳换算业务本地时区），使回写 memo 保留首推语义
             _ts = log_entry.timestamp
             memo_time = _ts.astimezone(_BUSINESS_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S') if _ts else None
             compensation_list.append((apiex_info_time, dto, log_entry, memo_time))

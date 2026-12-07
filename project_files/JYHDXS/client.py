@@ -836,9 +836,6 @@ async def task_compensate_mo_release_writeback():
         msg = body[0].get('MESSAGE', 'SAP响应失败') if body else f"响应无BODY: {str(log_entry.response_body)[:100]}"
         return CompensationDispatch(outcome='failed', params={'native_plno': dto.get('supplyno'), 'msg': msg})
 
-    # 注意：t_supply 为外部系统库表（模型 inspect 而来，合成主键 vid 在实际表中不存在），
-    # compensate 固定走表名字符串通道（db_query SELECT *），天然规避该限制。
-    # 界定条件：apiex_info 含死锁文本或补偿标记即需补偿，日期窗口由 info_lookback_days 控制
     await ApsPayloadSponsor.compensate(
         response_parser=_mo_release_response_parser,
         info_terms=(MO_RELEASE_DEADLOCK_TEXT, MO_RELEASE_COMPENSATE_MARKER),
