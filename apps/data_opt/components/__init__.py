@@ -1574,7 +1574,8 @@ class ApsPayloadSponsor:
         数据 → 对每条数据的 apiex_info 正则提取开头的推送时间（业务规则保证 apiex_info 以
         yyyy-MM-dd HH:mm:ss 开头）→ 取证：按 request_body_contains_all 模板（format(**dto) 后
         匹配出站日志请求体）与 url_contains 索引 OutboundAPIRequest 最新一条（时间窗：推送
-        时间前 log_lookback_seconds 秒起，尽量缩小范围）→ 回调仅解析日志输出调度契约
+        时间前 log_lookback_seconds 秒起，尽量缩小范围；仅"拿到响应体"的日志可入选，
+        见下方注）→ 回调仅解析日志输出调度契约
         CompensationDispatch，由本方法统一调度 {doc_type}_release_{outcome} 回写函数并容错汇总。
 
         🅰 response_parser: 单条响应解析 async def response_parser(dto, log) -> CompensationDispatch | None，
@@ -1605,6 +1606,10 @@ class ApsPayloadSponsor:
           按 MONITOR_RETENTION_DAYS 清理，窗口不得超过保留期，否则顽固数据在人工处理前失去本地取证依据
         🅰 log_lookback_seconds: 出站日志索引时间窗（秒），从推送时间前推，默认 1800 秒
 
+        注：取证仅选"拿到响应体"的日志（response_body 非 NULL）——网络错误/超时日志
+          response_body 为 NULL，排除以免把空响应喂给回调；HTTP 4xx/5xx 但带响应体的日志
+          仍入选（失败响应是补偿判定的有效证据，可被 response_parser 判为失败补记），
+          业务层成败由 response_parser 判定，不在此过滤
         注：查询固定走 db_query 表名字符串通道——外部系统库表由模型 inspect 而来，
         合成主键 vid 在实际表中不存在，ORM .values() 通道不可用；
         dto 键名统一为小写（经 format_query_result 转换），模板引用与回调均按小写键取值；
@@ -1674,6 +1679,10 @@ class ApsPayloadSponsor:
                     # 阈值换算到 UTC：OutboundAPIRequest.timestamp 以 aware UTC 写库，
                     # SQLite 按文本比较，若用 +08:00 的业务本地时间会与 UTC 存储值错位导致时间窗失效
                     'timestamp__gte': apiex_info_time.astimezone(timezone.utc) - timedelta(seconds=log_lookback_seconds),
+                    # 有效性过滤：只入选"拿到响应体"的日志——网络错误/超时日志 response_body
+                    # 为 NULL，排除以免把空响应喂给回调；HTTP 4xx/5xx 但带响应体的仍入选
+                    # （失败响应是补偿判定的有效证据），业务层成败归 response_parser 负责
+                    'response_body__not_isnull': True,
                 }
                 if url_contains:
                     log_filter['url__icontains'] = url_contains
