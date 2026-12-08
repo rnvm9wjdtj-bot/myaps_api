@@ -40,6 +40,9 @@ logger = log_config.get_logger(__name__)
 # ==============================================
 
 STAGING_TABLE_CONFIG = {
+    # ─── 单主键 / 天然唯一键表 ───
+    # 不需要 drop_fields：导入时靠 dedup_strategy=OVERWRITE 在应用层按业务主键查重覆盖（等效 upsert），
+    # 不需要先标记 removing 再导入。mark_as_removing(drop="matched") 会因 drop_fields=None 跳过。
     "t_material": {
         "schema": AcceptMaterial,
         "model": TMaterialStaging,
@@ -88,6 +91,22 @@ STAGING_TABLE_CONFIG = {
         ],
     },
 
+    "t_mold": {
+        "schema": AcceptMold,
+        "model": TMoldStaging,
+        "proto_model": TMold,
+        "foreign_keys": [],
+        "display_name": "模具",
+        "validator": lambda cleaner, data, staging_id: cleaner.validate_mold(data, staging_id),
+        "config_rules": [
+            create_range_rule("moldnum", 1, 9999, "模具穴数必须≥1"),
+            create_range_rule("qty", 1, 9999, "模具台数必须≥1"),
+        ],
+    },
+
+    # ─── 复合主键表 ───
+    # 需要 drop_fields：多字段组合唯一键，靠数据库冲突 upsert 不可靠，
+    # 导入前先把 drop_fields 匹配的旧记录标记为 removing。
     "t_mat_wc": {
         "schema": AcceptMatWc,
         "model": TMatWcStaging,
@@ -105,6 +124,7 @@ STAGING_TABLE_CONFIG = {
                 "value_field": "workcenter",
                 "label_field": "workcentername"
             },
+            # 物料+版本 复合外键 → 已用 conditions 多维查询替代，之前注释里的 business_rule 函数从未实现
             {
                 "field": "matver",
                 "model": TMatVerStaging,
@@ -117,13 +137,7 @@ STAGING_TABLE_CONFIG = {
         ],
         "display_name": "工序",
         "validator": lambda cleaner, data, staging_id: cleaner.validate_mat_wc(data, staging_id),
-        "business_rules": [
-            # {
-            #     "name": "复合外键校验（物料+版本）",
-            #     "description": "关联的产线版本必须存在",
-            #     "validator": validate_mat_wc_rules,
-            # }
-        ],
+        "business_rules": [],
         "pre_batch_hook": [mat_wc_route_check_hook],
         "drop_fields": ["materialno", "matver"],
     },
@@ -178,19 +192,6 @@ STAGING_TABLE_CONFIG = {
         "drop_fields": ["productno", "matver"],
     },
 
-    "t_mold": {
-        "schema": AcceptMold,
-        "model": TMoldStaging,
-        "proto_model": TMold,
-        "foreign_keys": [],
-        "display_name": "模具",
-        "validator": lambda cleaner, data, staging_id: cleaner.validate_mold(data, staging_id),
-        "config_rules": [
-            create_range_rule("moldnum", 1, 9999, "模具穴数必须≥1"),
-            create_range_rule("qty", 1, 9999, "模具台数必须≥1"),
-        ],
-    },
-
     "t_mat_wc_mold": {
         "schema": AcceptMatWcMold,
         "model": TMatWcMoldStaging,
@@ -214,26 +215,10 @@ STAGING_TABLE_CONFIG = {
                 "value_field": "moldno",
                 "label_field": "moldname"
             },
-            # {
-            #     "field": "itemno",
-            #     "model": TMatWcStaging,
-            #     "display_name": "工艺路线",
-            #     "conditions": [
-            #         {"local": "materialno", "foreign": "materialno"},
-            #         {"local": "workcenter", "foreign": "workcenter"},
-            #         {"local": "itemno", "foreign": "itemno"}
-            #     ]
-            # },
         ],
         "display_name": "机台模具关联",
         "validator": lambda cleaner, data, staging_id: cleaner.validate_mat_wc_mold(data, staging_id),
-        "business_rules": [
-            # {
-            #     "name": "复合外键校验（物料+工作中心+工序）",
-            #     "description": "关联的工艺路线必须存在",
-            #     "validator": validate_mat_wc_mold_rules,
-            # }
-        ],
+        "business_rules": [],
         "drop_fields": ["materialno", "itemno"],
     },
 }

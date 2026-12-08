@@ -209,6 +209,44 @@ def extract_enum_fields(schema_class) -> Dict[str, Tuple[str, set]]:
     return enum_fields
 
 
+def _read_field_constraints(field_info) -> Tuple[Any, Any, Any, Any, Optional[int]]:
+    """
+    从 Pydantic FieldInfo 提取范围约束和 max_length，兼容 Pydantic v1/v2。
+
+    v1: FieldInfo 直接暴露 ge/gt/le/lt/max_length 作为属性
+    v2: 所有约束收敛到 field_info.metadata 列表（类型名 Ge/Gt/Le/Lt/MaxLen）
+
+    Returns:
+        (ge, gt, le, lt, max_length) — 任一约束未找到则为 None
+    """
+    # 先试 Pydantic v1 直接属性
+    ge = getattr(field_info, 'ge', None)
+    gt = getattr(field_info, 'gt', None)
+    le = getattr(field_info, 'le', None)
+    lt = getattr(field_info, 'lt', None)
+    max_length = getattr(field_info, 'max_length', None)
+
+    # Pydantic v2 fallback：遍历 metadata 列表
+    if any(v is None for v in (ge, gt, le, lt, max_length)):
+        for m in getattr(field_info, 'metadata', []) or []:
+            cls_name = type(m).__name__
+            if cls_name == 'Ge' and ge is None:
+                ge = m.ge
+            elif cls_name == 'Gt' and gt is None:
+                gt = m.gt
+            elif cls_name == 'Le' and le is None:
+                le = m.le
+            elif cls_name == 'Lt' and lt is None:
+                lt = m.lt
+            elif cls_name == 'MaxLen' and max_length is None:
+                max_length = m.max_length
+            # 同时也可以覆盖 MinLen
+            # elif cls_name == 'MinLen' and min_length is None:
+            #     min_length = m.min_length
+
+    return ge, gt, le, lt, max_length
+
+
 def extract_range_fields(schema_class) -> Dict[str, Tuple[str, Any, Any, Any, Any]]:
     """
     从Schema自动提取所有带范围约束的字段及其范围（兼容 Pydantic v1/v2）
@@ -225,26 +263,7 @@ def extract_range_fields(schema_class) -> Dict[str, Tuple[str, Any, Any, Any, An
         if field_name.startswith('_'):
             continue
 
-        ge = gt = le = lt = None
-
-        # Pydantic v1: FieldInfo 直接暴露 ge/gt/le/lt
-        ge = getattr(field_info, 'ge', None)
-        gt = getattr(field_info, 'gt', None)
-        le = getattr(field_info, 'le', None)
-        lt = getattr(field_info, 'lt', None)
-
-        # Pydantic v2: 约束收敛到 metadata 列表（类名匹配兼容不同版本路径）
-        if ge is None and gt is None and le is None and lt is None:
-            for m in getattr(field_info, 'metadata', []) or []:
-                cls_name = type(m).__name__
-                if cls_name == 'Ge':
-                    ge = m.ge
-                elif cls_name == 'Gt':
-                    gt = m.gt
-                elif cls_name == 'Le':
-                    le = m.le
-                elif cls_name == 'Lt':
-                    lt = m.lt
+        ge, gt, le, lt, _ = _read_field_constraints(field_info)
 
         if ge is not None or gt is not None or le is not None or lt is not None:
             description = field_info.description or field_name
@@ -269,15 +288,7 @@ def extract_max_length_fields(schema_class) -> Dict[str, Tuple[str, int]]:
         if field_name.startswith('_'):
             continue
 
-        # Pydantic v1: FieldInfo 直接暴露 max_length
-        max_length = getattr(field_info, 'max_length', None)
-
-        # Pydantic v2: MaxLen 约束在 metadata 列表里（类名匹配）
-        if max_length is None:
-            for m in getattr(field_info, 'metadata', []) or []:
-                if type(m).__name__ == 'MaxLen':
-                    max_length = m.max_length
-                    break
+        _, _, _, _, max_length = _read_field_constraints(field_info)
 
         if max_length is not None:
             description = field_info.description or field_name
@@ -512,14 +523,8 @@ def extract_all_fields(schema_class, model_class, config: Dict = None) -> List[D
         # 判断是否必填
         is_required = field_info.is_required()
         
-        # 获取范围约束
-        ge = getattr(field_info, 'ge', None)
-        gt = getattr(field_info, 'gt', None)
-        le = getattr(field_info, 'le', None)
-        lt = getattr(field_info, 'lt', None)
-        
-        # 获取最大长度
-        max_length = getattr(field_info, 'max_length', None)
+        # 获取范围约束和最大长度
+        ge, gt, le, lt, max_length = _read_field_constraints(field_info)
         
         # 获取描述
         description = field_info.description or field_name

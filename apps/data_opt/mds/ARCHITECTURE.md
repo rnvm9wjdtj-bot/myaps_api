@@ -1,7 +1,7 @@
 # MDS 缓冲系统架构与设计文档
 
-> **版本**：v1.0
-> **更新日期**：2026-11-03
+> **版本**：v1.1
+> **更新日期**：2026-12-08
 > **适用范围**：MDS 模块源码维护者 / 二次开发者
 > **配套文档**：[README.md](./README.md)（新增表配置指南）
 
@@ -179,13 +179,30 @@ synced / sync_error
 
 Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围（ge/gt/le/lt）、max_length、description 全部从 `schema.model_fields` 自动提取，不重复声明。
 
-### 4.4 解耦原则
+**Pydantic v2 兼容**：`_base.py` 的 `_read_field_constraints(field_info)` 辅助函数同时支持 v1（`field_info.ge` 直接属性）与 v2（`field_info.metadata` 列表中的 `Ge/Gt/Le/Lt/MaxLen` 约束实例），三处 extract 函数（`extract_range_fields` / `extract_max_length_fields` / `extract_all_fields`）统一调用。v1 属性先取，取不到再走 v2 metadata 遍历，向后兼容。
+
+### 4.4 租户级自定义规则
+
+框架允许**当前激活的租户**通过 `project_files/{PROJECT_DIR}/client.py` 动态追加校验规则与钩子，无需改框架代码：
+
+| 导出变量 | 合并槽位 | 签名 |
+|----------|----------|------|
+| `MDS_BUSINESS_RULES_BY_TABLE` | 表的 `business_rules` 末尾追加 | `{table_key: [{"name": str, "description": str, "validator": async_fn}]}` |
+| `MDS_CUSTOM_HOOKS_BY_TABLE` | 表的 `pre_batch_hook` / `post_batch_hook` 末尾追加 | `{table_key: {"pre_batch_hook": [fn], "post_batch_hook": [fn]}}` |
+
+加载时机：`ensure_config_initialized()` 先完成 `initialize_table_config()`（确保所有模块 import 链路就绪），再 `importlib.import_module(f'project_files.{PROJECT_DIR}.client')` 读取上述变量，`ImportError` 时记录 INFO 日志后跳过（该租户未定义则完全不影响）。
+
+规则语义：租户规则是**叠加**而非替换——AND 语义，必须同时通过框架规则 + 租户规则才算有效。
+
+前端 `/rules/{table_key}` API 会将租户规则拆分到 `tenant_business_rules` 独立字段，前端校验规则弹窗以**琥珀色**卡片展示、标注来源租户名，与框架内置的紫色卡片区分。
+
+### 4.5 解耦原则
 
 - **迁移与列配置解耦**：迁移链路读 `StagingModel._meta.fields_map`，前端列配置读 `ProtoModel._meta.fields_map`，两者独立
 - **校验与业务规则分离**：标准校验（Schema 提取）零代码，业务规则走 `config_rules`/`business_rules`/钩子
 - **正式表 ORM 不参与迁移**：`proto_model` 仅用于业务主键提取和列配置，迁移只 diff Staging 表
 
-### 4.5 内容比对优化
+### 4.6 内容比对优化
 
 `overwrite` 策略下不盲目覆盖：导入相同数据时通过 `compare_content` 逐字段比对，内容一致则跳过，避免无意义的 DELETE + INSERT 抖动正式表。
 
@@ -226,7 +243,9 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 | `business_keys` | ❌ | 业务主键字段（默认从 proto_model 自动提取） |
 | `pre_batch_hook` / `post_batch_hook` | ❌ | 表级钩子 |
 | `pre_validate_hook` / `post_validate_hook` | ❌ | 行级钩子 |
-| `drop_fields` | ❌ | 外键校验时跳过的字段 |
+| `drop_fields` | ❌ | `mark_as_removing(drop="matched")` 匹配旧记录的业务键（见 9.5），**仅复合主键表需要** |
+
+**drop_fields 设计约定**：单主键 / 天然唯一键表（`t_material` / `t_workcenter` / `t_mat_ver` / `t_mold`）不配——导入时靠 `dedup_strategy=OVERWRITE` 在应用层按业务主键查重覆盖即可。复合主键表（`t_mat_wc` / `t_mat_wc_bom` / `t_mat_wc_mold`）必须配——多字段组合唯一键靠数据库冲突 upsert 不可靠，导入前先把 `drop_fields` 匹配的旧记录标记为 `removing`。`mark_as_removing(drop="matched")` 遇到 `drop_fields=None` 会自动跳过，不报错。
 
 ### 5.3 DataCleaner（`staging_cleaner.py:323`）
 
@@ -269,7 +288,7 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 | 4 | 字符串长度（max_length） | Schema 自动提取 |
 | 5 | 外键存在性 | `foreign_keys` 配置 |
 | 6 | 缓冲表内重复 | `business_keys` |
-| 7 | `business_rules`（复杂规则） | 配置 + 自定义函数 |
+| 7 | `business_rules`（复杂规则） | 配置 + 自定义函数 + 租户 client.py 动态追加 |
 | 8 | `config_rules`（简单规则） | 配置化工厂函数 |
 | 9 | `post_validate_hook`（行级后置） | 配置 |
 
@@ -848,6 +867,33 @@ DB 查询/校验异常**禁止静默吞掉返回"无重复/无已存在/校验�
    - 行级后置：`async (cleaner, data, staging_id, errors) -> list[dict]`
 2. 在 `STAGING_TABLE_CONFIG` 对应表配置 `pre_batch_hook` / `post_batch_hook` / `pre_validate_hook` / `post_validate_hook`，单函数直接挂、多函数用列表
 3. 表级钩子产出错误通过 `context['batch_errors']` 传递给 `process_staging` 合并；严重结构错误（`SEVERE_HOOK_ERROR_TYPES`）视为合规错误阻断同步，结构警告（`HOOK_WARNING_ERROR_TYPES`）仅警告
+
+#### F. 新增租户级 business_rules / 钩子（无需改框架）
+
+**适用**：校验逻辑仅某租户需要（如字段长度=4、特定枚举白名单、跨租户特有的业务约束）。
+
+1. 在 `project_files/{PROJECT_DIR}/client.py` 末尾 `# ⬇️MDS额外校验规则` 占位处编写校验函数：
+   ```python
+   async def _validate_mat_wc_itemno_length(cleaner, data, staging_id):
+       from apps.data_opt.mds._base import ErrorType  # 延迟 import，避免 client.py 加载时触发 MDS 模块链
+       itemno = data.get('itemno')
+       if itemno and len(str(itemno)) != 4:
+           return [cleaner._create_error(staging_id, ErrorType.BUSINESS_RULE,
+                                         'itemno', itemno, '工序号长度必须为 4 位')]
+       return []
+   
+   MDS_BUSINESS_RULES_BY_TABLE = {
+       "t_mat_wc": [{"name": "工序号长度校验", "description": "itemno 长度必须等于 4 位",
+                     "validator": _validate_mat_wc_itemno_length}],
+   }
+   
+   MDS_CUSTOM_HOOKS_BY_TABLE = {}  # 可选：批次级钩子追加
+   ```
+2. `_load_tenant_custom_rules()` 在 `ensure_config_initialized()` 里自动加载，ImportError 记录 INFO 日志后跳过
+3. 前端 `/rules/{table_key}` API 的 `tenant_business_rules` 字段会暴露租户规则，前端琥珀色卡片标注来源
+4. **规则语义**：AND 叠加，与框架规则同时生效。冲突（如框架 max_length=3 vs 租户=4）会导致数据全挂，由租户自行负责避免
+
+**约束**：校验函数必须使用 `ErrorType` 枚举值（推荐 `BUSINESS_RULE`），框架不新增错误类型；不要 import `staging_cleaner` 或 validators 模块中的其他函数，避免循环依赖。
 
 ### 15.3 排障路径
 
