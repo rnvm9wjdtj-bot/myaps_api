@@ -322,7 +322,8 @@ class ImeRoutePushModel(PydanticModel):
         for row in route_detail:
             oiv.append({
                 "operationCode": row['itemno'],
-                "operationName": row.get('itemname') or row.get('workcenter', ''),
+                # "operationName": row.get('itemname') or row.get('workcenter', ''),
+                "operationName": row.get('itemname') or row.get('itemno', ''),
                 "operationTypeCode": "PRODUCTION",
                 "workUnitTypeCode": row['workcenter'],
                 "standardTime": row['basesec'] / 100,
