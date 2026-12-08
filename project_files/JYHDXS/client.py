@@ -761,7 +761,8 @@ async def batch_handle_pl_status_a2e(event_data_list: List[Dict], _erp: EventRes
                                     break
                                 if wb_attempt >= MO_RELEASE_WRITEBACK_RETRIES:
                                     break  # 末次失败不再退避等待
-                                CLIENT_LOGGER.fail("MO成功回写", supplyno, f"第{wb_attempt}/{MO_RELEASE_WRITEBACK_RETRIES}次回写遇瞬时锁错误，退避重试: {e}")
+                                # 自愈过程的中间态，重试可能成功，不记 ERROR（最终失败由下方 fail 兜底）
+                                CLIENT_LOGGER.warning("MO成功回写", supplyno, f"第{wb_attempt}/{MO_RELEASE_WRITEBACK_RETRIES}次回写遇瞬时锁错误，退避重试: {e}")
                                 await asyncio.sleep(wb_attempt)
                         if wb_error is not None:
                             # 重试耗尽或非瞬时错误：写补偿标记，由补偿定时任务扫描出站日志重放回写
