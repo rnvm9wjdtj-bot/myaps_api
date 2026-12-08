@@ -211,7 +211,7 @@ def extract_enum_fields(schema_class) -> Dict[str, Tuple[str, set]]:
 
 def extract_range_fields(schema_class) -> Dict[str, Tuple[str, Any, Any, Any, Any]]:
     """
-    从Schema自动提取所有带范围约束的字段及其范围
+    从Schema自动提取所有带范围约束的字段及其范围（兼容 Pydantic v1/v2）
 
     Args:
         schema_class: Pydantic Schema类
@@ -225,10 +225,26 @@ def extract_range_fields(schema_class) -> Dict[str, Tuple[str, Any, Any, Any, An
         if field_name.startswith('_'):
             continue
 
+        ge = gt = le = lt = None
+
+        # Pydantic v1: FieldInfo 直接暴露 ge/gt/le/lt
         ge = getattr(field_info, 'ge', None)
         gt = getattr(field_info, 'gt', None)
         le = getattr(field_info, 'le', None)
         lt = getattr(field_info, 'lt', None)
+
+        # Pydantic v2: 约束收敛到 metadata 列表（类名匹配兼容不同版本路径）
+        if ge is None and gt is None and le is None and lt is None:
+            for m in getattr(field_info, 'metadata', []) or []:
+                cls_name = type(m).__name__
+                if cls_name == 'Ge':
+                    ge = m.ge
+                elif cls_name == 'Gt':
+                    gt = m.gt
+                elif cls_name == 'Le':
+                    le = m.le
+                elif cls_name == 'Lt':
+                    lt = m.lt
 
         if ge is not None or gt is not None or le is not None or lt is not None:
             description = field_info.description or field_name
@@ -239,7 +255,7 @@ def extract_range_fields(schema_class) -> Dict[str, Tuple[str, Any, Any, Any, An
 
 def extract_max_length_fields(schema_class) -> Dict[str, Tuple[str, int]]:
     """
-    从Schema自动提取所有带max_length约束的字段
+    从Schema自动提取所有带max_length约束的字段（兼容 Pydantic v1/v2）
 
     Args:
         schema_class: Pydantic Schema类
@@ -253,7 +269,16 @@ def extract_max_length_fields(schema_class) -> Dict[str, Tuple[str, int]]:
         if field_name.startswith('_'):
             continue
 
+        # Pydantic v1: FieldInfo 直接暴露 max_length
         max_length = getattr(field_info, 'max_length', None)
+
+        # Pydantic v2: MaxLen 约束在 metadata 列表里（类名匹配）
+        if max_length is None:
+            for m in getattr(field_info, 'metadata', []) or []:
+                if type(m).__name__ == 'MaxLen':
+                    max_length = m.max_length
+                    break
+
         if max_length is not None:
             description = field_info.description or field_name
             max_length_fields[field_name] = (description, max_length)
@@ -642,12 +667,20 @@ def generate_validation_rules_doc(table_key: str, config: Dict) -> Dict[str, Any
         for fk in foreign_keys
     ]
     
-    # 业务规则
+    # 业务规则：区分框架内置与租户自定义
     business_rules = config.get('business_rules', [])
-    doc["business_rules"] = [
-        {"name": rule.get("name", ""), "description": rule.get("description", "")}
-        for rule in business_rules
-    ]
+    doc["business_rules"] = []
+    doc["tenant_business_rules"] = []
+    for rule in business_rules:
+        entry = {
+            "name": rule.get("name", ""),
+            "description": rule.get("description", ""),
+        }
+        if rule.get("_tenant_origin"):
+            entry["tenant_origin"] = rule["_tenant_origin"]
+            doc["tenant_business_rules"].append(entry)
+        else:
+            doc["business_rules"].append(entry)
     
     # 业务主键
     if proto_model:

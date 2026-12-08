@@ -293,6 +293,45 @@ if _qingflow_app_keys.get("t_mold"):
 
 
 #################################################################################
+# ⬇️MDS额外校验规则
+#################################################################################
+
+async def _validate_mat_wc_itemno_length(cleaner, data, staging_id):
+    """[SMSSGTC] 工艺路线工序号 itemno 长度必须等于 4 位"""
+    # 延迟 import，避免 client.py 加载时触发 MDS 模块链
+    from apps.data_opt.mds._base import ErrorType
+
+    itemno = data.get('itemno')
+    # itemno 在 schema 中声明为 Optional，允许为空时跳过长度校验
+    if not itemno:
+        return []
+    length = len(str(itemno))
+    if length != 4:
+        return [cleaner._create_error(
+            staging_id,
+            ErrorType.BUSINESS_RULE,
+            'itemno', itemno,
+            f"工序号长度必须为 4 位，当前 {length} 位: {itemno}"
+        )]
+    return []
+
+
+# 框架侧 ensure_config_initialized() 会自动读取这两个变量并合并到 STAGING_TABLE_CONFIG
+MDS_BUSINESS_RULES_BY_TABLE = {
+    "t_mat_wc": [
+        {
+            "name": "工序号长度校验",
+            "description": "itemno 长度必须等于 4 位",
+            "validator": _validate_mat_wc_itemno_length,
+        },
+    ],
+}
+
+# 暂未使用，预留批次级扩展点
+MDS_CUSTOM_HOOKS_BY_TABLE = {}
+
+
+#################################################################################
 # ⬇️wms
 #################################################################################
 wms_config = PROJECT_JSON_FILE.get("wms", {})

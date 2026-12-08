@@ -403,7 +403,7 @@ function renderValidationRulesHtml(rules) {
         html += `</div></div></div>`;
     }
 
-    // 业务规则卡片
+    // 业务规则卡片（框架内置）
     if (rules.business_rules && rules.business_rules.length > 0) {
         html += `
             <div class="col-md-4">
@@ -421,6 +421,34 @@ function renderValidationRulesHtml(rules) {
             html += `
                 <div class="py-2 border-bottom border-light">
                     <div class="fw-bold text-purple">${rule.name ? escapeHtml(rule.name) : `规则 ${idx+1}`}</div>
+                    ${rule.description ? `<div class="text-muted small">${escapeHtml(rule.description)}</div>` : ''}
+                </div>
+            `;
+        });
+        html += `</div></div></div>`;
+    }
+
+    // 租户自定义业务规则卡片（与框架规则分区展示）
+    if (rules.tenant_business_rules && rules.tenant_business_rules.length > 0) {
+        html += `
+            <div class="col-md-4">
+                <div class="card rule-card h-100 border-0 shadow-sm" style="border-color:#ff9300 !important;">
+                    <div class="card-header bg-white border-bottom py-2" style="border-bottom-color:#ff9300 !important;">
+                        <h6 class="mb-0 d-flex align-items-center" style="color:#ff9300;">
+                            <i class="bi bi-person-badge me-2"></i>
+                            <span class="fw-bold">租户自定义规则</span>
+                            <span class="ms-auto badge rounded-pill" style="background-color:#ff93001a;color:#ff9300;">${rules.tenant_business_rules.length}</span>
+                        </h6>
+                    </div>
+                    <div class="card-body py-2" style="max-height: 500px; overflow-y: auto;">
+        `;
+        rules.tenant_business_rules.forEach((rule, idx) => {
+            const originTag = rule.tenant_origin
+                ? `<span class="badge rounded-pill ms-1" style="background-color:#ff93001a;color:#ff9300;font-size:0.65rem;">${escapeHtml(rule.tenant_origin)}</span>`
+                : '';
+            html += `
+                <div class="py-2 border-bottom border-light">
+                    <div class="fw-bold" style="color:#ff9300;">${rule.name ? escapeHtml(rule.name) : `规则 ${idx+1}`}${originTag}</div>
                     ${rule.description ? `<div class="text-muted small">${escapeHtml(rule.description)}</div>` : ''}
                 </div>
             `;

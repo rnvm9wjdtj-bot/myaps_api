@@ -2,6 +2,7 @@
 数据清洗模块
 包含字段校验、关联校验、数据转换等功能
 """
+import importlib
 import json
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, Tuple, Type
@@ -259,11 +260,70 @@ STAGING_MODEL_MAPPING = {
 _config_initialized = False
 
 
+def _load_tenant_custom_rules():
+    """从当前租户目录动态加载自定义校验规则，合并到 STAGING_TABLE_CONFIG。
+
+    约定：租户侧 project_files/{PROJECT_DIR}/client.py 可导出以下可选变量：
+        MDS_BUSINESS_RULES_BY_TABLE : Dict[str, list]
+            { "t_mat_wc": [{name, description, validator}, ...], "t_material": [...] }
+        MDS_CUSTOM_HOOKS_BY_TABLE   : Dict[str, Dict[str, list]]
+            { "t_mat_wc": {"pre_batch_hook": [fn, ...], "post_batch_hook": [...]}, ... }
+
+    未找到模块或变量时跳过（记录日志便于排障），不影响其他租户。
+    """
+    from core.settings import PROJECT_DIR
+
+    tenant_module_path = f'project_files.{PROJECT_DIR}.client'
+    try:
+        tenant_client = importlib.import_module(tenant_module_path)
+    except ImportError as e:
+        logger.info(f"[租户校验] 未能导入租户模块 {tenant_module_path}（{e}），跳过自定义规则合并")
+        return
+
+    # 1. 业务规则合并（逐条记录级：business_rules）
+    rules_by_table = getattr(tenant_client, 'MDS_BUSINESS_RULES_BY_TABLE', None)
+    if rules_by_table:
+        for table_key, extra_rules in rules_by_table.items():
+            if table_key not in STAGING_TABLE_CONFIG or not extra_rules:
+                continue
+            # 给每条租户规则打 _tenant_origin 标记，便于前端区分展示
+            tagged = []
+            for rule in extra_rules:
+                copied = dict(rule)
+                copied['_tenant_origin'] = PROJECT_DIR
+                tagged.append(copied)
+            existing = STAGING_TABLE_CONFIG[table_key].get('business_rules') or []
+            STAGING_TABLE_CONFIG[table_key]['business_rules'] = existing + tagged
+            logger.warning(
+                f"[租户校验] {PROJECT_DIR} → {table_key} 追加 {len(extra_rules)} 条自定义业务规则: "
+                f"{[r.get('name', '<unnamed>') for r in extra_rules]}"
+            )
+
+    # 2. 批次钩子合并（批次级：pre/post_batch_hook）
+    hooks_by_table = getattr(tenant_client, 'MDS_CUSTOM_HOOKS_BY_TABLE', None)
+    if hooks_by_table:
+        for table_key, hooks_dict in hooks_by_table.items():
+            if table_key not in STAGING_TABLE_CONFIG or not hooks_dict:
+                continue
+            for hook_slot, extra_hooks in hooks_dict.items():
+                if hook_slot not in ('pre_batch_hook', 'post_batch_hook') or not extra_hooks:
+                    continue
+                # 框架支持钩子"单函数直接挂"或列表两种形态，合并前统一归一化为列表
+                existing = STAGING_TABLE_CONFIG[table_key].get(hook_slot) or []
+                existing = existing if isinstance(existing, list) else [existing]
+                extra_hooks = extra_hooks if isinstance(extra_hooks, list) else [extra_hooks]
+                STAGING_TABLE_CONFIG[table_key][hook_slot] = existing + extra_hooks
+                logger.warning(
+                    f"[租户校验] {PROJECT_DIR} → {table_key}.{hook_slot} 追加 {len(extra_hooks)} 个自定义钩子"
+                )
+
+
 def ensure_config_initialized():
     """确保配置已初始化"""
     global _config_initialized
     if not _config_initialized:
         initialize_table_config()
+        _load_tenant_custom_rules()
         _config_initialized = True
 
 
