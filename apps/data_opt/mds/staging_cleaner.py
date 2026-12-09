@@ -215,6 +215,17 @@ STAGING_TABLE_CONFIG = {
                 "value_field": "moldno",
                 "label_field": "moldname"
             },
+            # 机台模具必须挂在已有工艺路线的工序上：materialno+itemno 须存在于 t_mat_wc_staging
+            {
+                "field": "itemno",
+                "model": TMatWcStaging,
+                "display_name": "工序号",
+                "conditions": [
+                    {"local": "materialno", "foreign": "materialno"},
+                    {"local": "itemno", "foreign": "itemno"}
+                ],
+                "error_message": "该物料的工艺路线中无此工序号"
+            },
         ],
         "display_name": "机台模具关联",
         "validator": lambda cleaner, data, staging_id: cleaner.validate_mat_wc_mold(data, staging_id),
@@ -566,9 +577,10 @@ class DataCleaner:
                         # 构建错误信息，显示所有条件值
                         error_value_parts = [f"{data.get(cond['local'])}" for cond in conditions]
                         error_value = "/".join(error_value_parts)
+                        error_message = fk_config.get("error_message") or f"关联的{display_name}不存在"
                         errors.append(self._create_error(
                             staging_id, ErrorType.FK_NOT_FOUND,
-                            field_name, error_value, f"关联的{display_name}不存在"
+                            field_name, error_value, error_message
                         ))
                         all_valid = False
             else:
@@ -579,9 +591,10 @@ class DataCleaner:
                     # 排除removing状态的数据
                     exists = await model_class.filter(**{value_field: value}).exclude(_status=StagingStatus.REMOVING).exists()
                     if not exists:
+                        error_message = fk_config.get("error_message") or f"关联的{display_name}不存在"
                         errors.append(self._create_error(
                             staging_id, ErrorType.FK_NOT_FOUND,
-                            field_name, value, f"关联的{display_name}不存在"
+                            field_name, value, error_message
                         ))
                         all_valid = False
 

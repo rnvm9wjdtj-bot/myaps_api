@@ -310,7 +310,7 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
      {"local": "matver",    "foreign": "matver"}
  ]}
 ```
-多维约束通过 `conditions` 指定本地字段与外键字段的映射，全部条件字段都有值才校验。`value_field`/`label_field` 缺省时由 `/fk-options` 推导。
+多维约束通过 `conditions` 指定本地字段与外键字段的映射，全部条件字段都有值才校验。`value_field`/`label_field` 缺省时由 `/fk-options` 推导。`error_message` 可自定义失败文案（如 `t_mat_wc_mold` 的工序号外键报"该物料的工艺路线中无此工序号"），缺省为 `关联的{display_name}不存在`。
 
 **removing 排除**：外键校验自动 `.exclude(_status=StagingStatus.REMOVING)`，待删除记录不作为有效外键。
 
