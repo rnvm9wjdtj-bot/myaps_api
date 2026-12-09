@@ -17,6 +17,31 @@ logger = log_config.get_logger(__name__)
 INTERNAL_FIELDS = {'_staging_id', '_status', '_error_msg', '_createtime', '_updatetime', 
                    '_synced_time', '_retry_count', '_source_system'}
 
+# 覆盖合并时排除的审计/系统字段（由 INSERT 侧固定列与默认值决定，保留旧行值无意义）
+_MERGE_EXCLUDED_FIELDS = INTERNAL_FIELDS | {'sys_user', 'sys_date', 'sys_stamp', 'vid', 'treeno'}
+
+
+def _merge_existing_fields(existing_record, new_data: Dict) -> Dict:
+    """partial 落地语义：把旧行中"新数据键缺失"的业务字段合并进新数据，保留旧值
+
+    语义约定（2026-12-09）：
+    - 源端没传字段（键缺失）→ 保留旧行既有值；
+    - 源端传了字段但为 None/空串 → 按 pydantic 归一规则参与比对（显式清空语义），
+      覆盖后该列被清空，不做合并。
+    merge 只补键缺失字段；旧行值为 None 时不合并（INSERT 侧不写 None 列，语义一致）。
+    仅在 update_mode == "partial" 时由 overwrite 覆盖分支调用；full 保持全量镜像语义。
+    """
+    merged = dict(new_data)
+    for field_name in existing_record._meta.fields_map.keys():
+        if field_name in merged or field_name in _MERGE_EXCLUDED_FIELDS:
+            continue
+        if field_name.startswith('_'):
+            continue
+        value = getattr(existing_record, field_name, None)
+        if value is not None:
+            merged[field_name] = value
+    return merged
+
 
 def compare_content(existing_record, new_data: Dict, field_map: Dict = None, update_mode: str = "partial", compare_fields: Optional[set] = None) -> Tuple[bool, str]:
     """
@@ -562,7 +587,9 @@ async def apply_dedup_strategy(
                     })
                     skip_unchanged_count += 1
                 else:
-                    # 内容不同，覆盖
+                    # 内容不同，覆盖（partial 下先合并旧行键缺失字段，保留旧值）
+                    if update_mode == "partial" and existing_records:
+                        new_data = _merge_existing_fields(existing_records[0], new_data)
                     processed_data.append(new_data)
                     handled_data.append({
                         "data": new_data,
@@ -637,7 +664,9 @@ async def apply_dedup_strategy(
                 })
                 skip_unchanged_count += 1
             else:
-                # 内容不同，执行覆盖
+                # 内容不同，执行覆盖（partial 下先合并旧行键缺失字段，保留旧值）
+                if update_mode == "partial" and existing_records:
+                    new_data = _merge_existing_fields(existing_records[0], new_data)
                 processed_data.append(new_data)
                 handled_data.append({
                     "data": new_data,

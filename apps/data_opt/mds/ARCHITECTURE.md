@@ -417,7 +417,7 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 
 | 策略 | 行为 |
 |------|------|
-| `overwrite`（默认） | 内容不同 → 删旧插新；内容相同 → 跳过 |
+| `overwrite`（默认） | 内容不同 → 删旧插新（partial 下键缺失字段先合并旧行值，见 7.6）；内容相同 → 跳过 |
 | `skip` | 已存在 → 跳过，不更新 |
 | `reject` | 发现任何重复 → 拒绝整批 |
 
@@ -445,12 +445,41 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 
 | 触发分支 | 位置 | 日志关键词 |
 |---------|------|-----------|
-| 内部重复 + 内容相同 | `duplicate_checker.py:538` | `清理重复记录(内部重复+内容相同)` |
-| 缓冲表已存在 + 内容相同 | `duplicate_checker.py:613` | `清理重复记录(内容相同)` |
+| 内部重复 + 内容相同 | `duplicate_checker.py:581` | `清理重复记录(内部重复+内容相同)` |
+| 缓冲表已存在 + 内容相同 | `duplicate_checker.py:658` | `清理重复记录(内容相同)` |
 
 **与覆盖分支的收敛**：内容不同走覆盖时由 `delete_existing_records` 在路由层全删再插；内容相同走跳过时由本逻辑清理重复。两分支都收敛到"DB 中无重复记录"。
 
-**安全前提**：`existing_records` 已在 `:524`/`:598` 过滤掉 `removing` 状态记录，删除不会误伤待恢复记录。删除逐条 `await record.delete()` 无事务包裹，staging 为缓冲表影响有限；若历史脏数据量大建议改批量 `Model.filter(...).delete()`。
+**安全前提**：`existing_records` 已在 `:562`/`:638` 过滤掉 `removing` 状态记录，删除不会误伤待恢复记录。删除逐条 `await record.delete()` 无事务包裹，staging 为缓冲表影响有限；若历史脏数据量大建议改批量 `Model.filter(...).delete()`。
+
+### 7.6 覆盖的落地方式与状态影响
+
+覆盖不是 UPDATE 原行，而是**删旧插新**：
+
+1. 路由层先按 `business_keys` 物理删除匹配的**所有**旧行（`delete_existing_records`，`staging_routers.py:106`）——无状态过滤、同键多条全删、无事务包裹；`removing` 已在比对阶段恢复为 `pending`，随覆盖一并删除。
+2. 再由 `insert_to_staging_table` 简单 INSERT 新行（缓冲表无唯一约束，`staging_routers.py:143`）。
+3. 新行属性：`_status=pending`、`_retry_count=0`、`_source_system=本次 source_system`，获得**新的 `_staging_id`**。
+4. **状态影响**：旧行的校验状态（含 `synced`）随之消失，新行重新走 pending → 校验 → 推送；`t_validation_error` 旧明细按旧 `_staging_id` 残留为孤儿数据（自增 id 不复用，不会误挂到新行），仅影响审计干净度。
+5. **内容相同跳过时旧行完全不动**：状态保持原值（如 `synced` 不会重置回 `pending`），仅清理同键多余重复行。
+
+查重键归一化（`_get_pk_value`）：字符串小写、`/` 连接；业务键任一为空的记录**无法查重，直接视为新数据插入**（打 WARNING 日志）。`update_mode` 只影响 `compare_content` 的比对范围（partial 忽略新数据未传字段），不影响落地方式。
+
+**为什么是删旧插新而不是 UPDATE/upsert（设计理由）**：
+1. **upsert 不可用**：缓冲表无唯一约束（`insert_to_staging_table` 注释），`INSERT ... ON CONFLICT` 无法使用；UPDATE 只能按业务键条件匹配，与 DELETE 的匹配成本相同（都走 `idx_mwc_stg_mat_ver_item` 复合索引）。
+2. **性能无优势**：PostgreSQL 的 UPDATE 内部即 MVCC 的"标记旧元组死亡 + 写新元组版本"，WAL/索引维护/死元组与删+插几乎一样，仅省一次语句往返；主数据量级（千~万行、定时触发）下不可观测。
+3. **同键多行天然收敛**：历史瞬断遗留的同键多条，DELETE 全删再插收敛到一条；UPDATE 按键命中会产生更多重复，需先收敛到一条。
+4. **避免错误明细污染**：UPDATE 保留 `_staging_id`，旧行的 `t_validation_error` 明细会直接贴在新数据上（污染）；删旧插新只产生孤儿数据（自增 id 不复用），且无需同步重置 `_status`/`_retry_count` 与清 `_error_msg`。
+5. **业务键变更仍需删+插**：键本身变化（如 `itemno` 改）时 UPDATE 按旧键匹配不到，仍是删旧键+插新键，UPDATE 分支无法覆盖该场景。
+6. **改动成本**：merge 落地在数据字典层补齐即可复用 INSERT 路径；UPDATE 需动态构造 SET 列并区分 partial/full 的 None 语义，两套代码路径。
+
+**何时改 UPDATE**：需要 `_staging_id` 稳定（错误明细关联、外部系统引用缓冲表行）或出现高频小批量部分更新且在乎往返次数；届时按 3/4/5 清单改造，并让 `update_mode` 显式决定落地语义（partial=COALESCE 合并、full=全列写入含 NULL）。
+
+**字段丢失语义（2026-12-09 已按 merge 语义实施）**：partial 的"跳过未传字段"此前只作用于比对，落地是无条件删旧插新，键缺失字段会丢旧值。现已对齐——overwrite 覆盖分支在落地前调用 `_merge_existing_fields`（`duplicate_checker.py:24`）：
+- 新数据**键缺失**的字段：从旧行首条记录补齐既有值后再删旧插新，**旧值保留**（内部字段与 `sys_user`/`sys_date`/`sys_stamp`/`vid`/`treeno` 审计字段排除）；旧行该值为 None 时不合并（INSERT 侧不写 None 列，语义一致）。
+- 新数据**键存在但值为 None/空串**：不合并，按显式清空语义参与比对，覆盖后该列被清空。
+- 仅 `update_mode == "partial"` 生效；`full` 保持全量镜像语义（键缺失视为 None 清空，不补旧值）。
+- 内容相同跳过时旧行不动，天然保留全部旧值。
+- 轻流等经 `pydantic model_dump()` 的来源输出**全字段**（None 也在），正常情况下无键缺失字段，merge 是空操作；该机制主要保护"只传部分字段"的接入方。
 
 ---
 
@@ -847,7 +876,7 @@ DB 查询/校验异常**禁止静默吞掉返回"无重复/无已存在/校验�
 3. 在 `staging_routers.py` 的 `staging_endpoint` 与 `upload_excel` 的 `dedup_strategy` Query 描述里补充新值
 4. 测试：构造已存在 + 新数据 + 内部重复三种场景验证
 
-**注意**：`apply_dedup_strategy` 内 `OVERWRITE` 分支会自动恢复 `removing` 状态记录为 `pending`（`duplicate_checker.py:516`），新策略若涉及覆盖语义需保留此行为。
+**注意**：`apply_dedup_strategy` 内 `OVERWRITE` 分支会自动恢复 `removing` 状态记录为 `pending`（`duplicate_checker.py:559`），新策略若涉及覆盖语义需保留此行为。
 
 #### D. 新增一种同步模式
 
@@ -956,7 +985,7 @@ DB 查询/校验异常**禁止静默吞掉返回"无重复/无已存在/校验�
 | 陷阱 | 位置 | 说明 |
 |------|------|------|
 | 配置延迟初始化 | `staging_cleaner.py:257` `_config_initialized` | 模块加载时 `STAGING_TABLE_CONFIG` 不完整，`table_name`/`defaults`/`business_keys` 待 Tortoise 连接建立后填充。读取配置前必须调 `ensure_config_initialized()` |
-| removing 状态自动恢复 | `duplicate_checker.py:516,586` | `overwrite` 策略下，已存在记录若处于 `removing`，自动 `update_from_dict({_status: PENDING}).save()` 恢复后再覆盖。改去重逻辑时勿破坏此行为，否则"先删后导同一条"会丢数据 |
+| removing 状态自动恢复 | `duplicate_checker.py:559,635` | `overwrite` 策略下，已存在记录若处于 `removing`，自动 `update_from_dict({_status: PENDING}).save()` 恢复后再覆盖。改去重逻辑时勿破坏此行为，否则"先删后导同一条"会丢数据 |
 | 状态优先级判断 | `staging_cleaner.py:999` | 同条记录多种错误时：`compliance_error` > `relation_error` > `relation_pass`（仅警告）。`has_compliance_error` 排除 `fk_not_found` 和 `bom_structure_warning` |
 | `drop_fields` 作用 | `STAGING_TABLE_CONFIG` 各表 | 外键校验时跳过的字段（如 `t_mat_wc` 的 `["materialno", "matver"]`），避免复合外键的局部字段被单独校验。当前代码中未实际消费此配置（外键校验由 `foreign_keys` 控制），保留作扩展 |
 | `_error_msg` 清空时机 | `staging_cleaner.py:914` | 每批待校验记录（`VALIDATION_STATUSES`）处理前先清空旧 `_error_msg` 并删除 `t_validation_error` 中对应明细，防止旧错误影响新校验结果，也避免重校验导致错误表重复累积。改批处理逻辑时勿移除 |
@@ -964,11 +993,11 @@ DB 查询/校验异常**禁止静默吞掉返回"无重复/无已存在/校验�
 | 多账套两步提交 | `staging_routers.py:341` | 多账套同步先全部 `update_status=False` 同步，再统一回写状态。改为单步提交会导致某账套失败时其他账套已成功记录无法回滚 |
 | `MDS_MANUAL_REMOVE` 字符串比较 | `core/settings.py:231` + `staging_routers.py:785` 等 | 该变量是 `str` 类型，与 `ManualRemoveMode.NEVER`（`str` Enum）直接 `==` 比较，未做 Enum 构造。新增枚举值时字符串必须完全一致（已 `.lower()`） |
 | `extract_business_keys_from_model` 自增主键 | `_base.py:275` | 模型有 `vid`/`id` 自增主键且无 `unique_together`/`unique=True` 时，提取返回 `['vid']` 导致去重失效。新表必须配 `unique_together` 或显式 `business_keys` |
-| `compare_content` 大小写不敏感 | `duplicate_checker.py:84` | 字符串字段比对 `.lower()`，数值型字符串自动转 float。改比对逻辑时注意此规范化 |
+| `compare_content` 大小写不敏感 | `duplicate_checker.py:110` | 字符串字段比对 `.lower()`，数值型字符串自动转 float。改比对逻辑时注意此规范化 |
 | `staging_tables.sql` 优先 | `model_diff.py:382` | 表不存在时优先从 `scripts/migrate/staging/staging_tables.sql` 加载完整建表脚本（含索引/注释/触发器），脚本不存在才降级动态生成。新增表时建议同步更新此 SQL 文件 |
 | `_TABLES_COLUMNS_CONFIG` extra field `after` | `config_generator.py:366` | 不在 `proto_model._meta.fields_map` 的字段（如 StagingModel 自身新增）需在 `override` 用 `after` 定位插入，未指定 `after` 追加到列尾。漏配会丢失列 |
-| 假阴性异常吞掉 | `duplicate_checker.py:220,313` + `validators.py:65` | DB 查询异常曾静默返回"无重复/无已存在/校验通过"导致脏数据流入下游。现三处均 `raise`，由 `process_staging` 单条兜底置 `compliance_error` 或路由层返回 `success=0`。改异常分支时勿退化为静默返回 |
-| `overwrite` 跳过分支清理重复 | `duplicate_checker.py:538,613` | `overwrite` 内容相同跳过时若 `existing_records>1` 主动删多余记录只留首条，修复历史瞬断遗留重复。`existing_records` 已过滤 `removing` 记录，删除安全 |
+| 假阴性异常吞掉 | `duplicate_checker.py:247,348` + `validators.py:65` | DB 查询异常曾静默返回"无重复/无已存在/校验通过"导致脏数据流入下游。现三处均 `raise`，由 `process_staging` 单条兜底置 `compliance_error` 或路由层返回 `success=0`。改异常分支时勿退化为静默返回 |
+| `overwrite` 跳过分支清理重复 | `duplicate_checker.py:581,658` | `overwrite` 内容相同跳过时若 `existing_records>1` 主动删多余记录只留首条，修复历史瞬断遗留重复。`existing_records` 已过滤 `removing` 记录，删除安全 |
 
 ### 15.6 测试入口
 
