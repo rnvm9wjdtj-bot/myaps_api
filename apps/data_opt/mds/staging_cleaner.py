@@ -140,6 +140,12 @@ STAGING_TABLE_CONFIG = {
         "business_rules": [],
         "pre_batch_hook": [mat_wc_route_check_hook],
         "drop_fields": ["materialno", "matver"],
+        # 依赖失效传播（结构边）：工艺路线的 materialno 全部消失时，E 型物料须重新校验
+        # "自制件必须有工艺路线"；产线版本维度由 auto_matver_from_refs_hook 自动补齐，无需传播
+        "removal_dependents": [
+            {"table": "t_material", "field": "materialno", "downstream_field": "materialno",
+             "filter": {"type": gc.EfEnum.E.value}},
+        ],
     },
 
     "t_mat_wc_bom": {
@@ -190,6 +196,12 @@ STAGING_TABLE_CONFIG = {
         ],
         "pre_batch_hook": [bom_structure_check_hook],
         "drop_fields": ["productno", "matver"],
+        # 依赖失效传播（结构边）：BOM 的 productno 全部消失时，E 型物料须重新校验"自制件必须有BOM"
+        # 注意下游匹配字段是物料的 materialno（BOM 的父项料号即物料料号），与上游字段不同名
+        "removal_dependents": [
+            {"table": "t_material", "field": "productno", "downstream_field": "materialno",
+             "filter": {"type": gc.EfEnum.E.value}},
+        ],
     },
 
     "t_mat_wc_mold": {

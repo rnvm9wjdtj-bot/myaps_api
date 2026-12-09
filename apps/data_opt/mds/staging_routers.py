@@ -9,6 +9,7 @@ from fastapi import APIRouter, Query, Body, HTTPException, status, Request, Uplo
 from tortoise.models import Q
 
 from ._base import StagingStatus, ManualRemoveMode, INTERNAL_FIELDS, EXCLUDE_FIELDS, TABLE_PROCESS_ORDER, convert_record_to_lowercase, generate_validation_rules_doc, get_field_map
+from .dependency_propagation import propagate_dependency_removal
 from .staging_models import (
     TMaterialStaging, TWorkcenterStaging, TMatVerStaging,
     TMatWcStaging, TMatWcBomStaging, TMoldStaging, TMatWcMoldStaging,
@@ -247,6 +248,8 @@ async def validate_staging(
 ):
     """校验指定缓冲表中的待处理数据"""
     try:
+        # 依赖失效传播：本表作为上游或下游的边，引用键已消失的 relation_pass/synced/sync_error 降级 pending
+        await propagate_dependency_removal({table_name})
         if batch_size is None:
             batch_size = SYSTEM_RUNTIME_CONFIG["validateBatchSize"]
         processor = StagingProcessor(db_name)
@@ -277,6 +280,8 @@ async def validate_all_staging(
 ):
     """按依赖顺序校验所有缓冲表数据，支持指定单个模块；每表自动推进游标直至校验完或达到单请求总预算"""
     try:
+        # 依赖失效传播：校验全部前先降级引用键已消失的记录
+        await propagate_dependency_removal()
         if batch_size is None:
             batch_size = SYSTEM_RUNTIME_CONFIG["validateBatchSize"]
         max_batches_val = 100 if max_batches is None else max_batches
@@ -437,6 +442,8 @@ async def sync_to_production(
         skip_truncate: 刷新模式分批调用时，后续批次跳过 TRUNCATE
     """
     try:
+        # 依赖失效传播：推送前先降级引用键已消失的 sync_error/relation_pass/synced 记录
+        await propagate_dependency_removal()
         if batch_size is None:
             batch_size = SYSTEM_RUNTIME_CONFIG["syncBatchSize"]
         from core.settings import MYAPS_DBSET_LIST, MYAPS_MAIN_DB
@@ -519,6 +526,8 @@ async def sync_all_to_production(
 ):
     """按依赖顺序同步所有缓冲表数据到正式表（默认全部账套，多账套两步提交），支持指定单个模块；每表自动分批推送直至推完或达到单请求总预算"""
     try:
+        # 依赖失效传播：推送前先降级引用键已消失的记录
+        await propagate_dependency_removal()
         if batch_size is None:
             batch_size = SYSTEM_RUNTIME_CONFIG["syncBatchSize"]
         from core.settings import MYAPS_DBSET_LIST

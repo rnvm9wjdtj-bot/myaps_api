@@ -407,6 +407,39 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 
 重启服务使配置生效。`auto_matver`（直接模式）保持独立配置，不受影响。
 
+### 6.7 依赖失效传播（`dependency_propagation.py`）
+
+下游缓冲表中 `relation_pass`/`synced`/`sync_error` 记录引用的上游键"消失"（物理删除或被标 `removing`）时，降级为 `pending` 并清空 `_error_msg`，由校验流程给出权威判定（外键断裂 → `relation_error`；E 类依赖消失 → "自制件必须有工艺路线/BOM"）。把隐性断裂显性化为可诊断的待办。
+
+**判定采用反连接（anti-join），不依赖"删除动作"的痕迹**——天然覆盖先删后插的覆盖导入（键不变不触发、键消失/键变更触发）、手工/批量删除、`clear`、mark_missing（removing）、编辑改业务键、sync 物理删等全部写路径，且幂等（重复触发 UPDATE 0 行）。
+
+```sql
+SELECT d."_staging_id" FROM "下游表" d
+WHERE d."_status" = ANY($1::text[])            -- relation_pass/synced/sync_error
+  AND [down_filter，如 E 类边 d."Type"='E']
+  AND d."引用列" IS NOT NULL                    -- NULL 不构成引用，防 NOT EXISTS 误降级
+  AND NOT EXISTS (SELECT 1 FROM "上游表" u
+      WHERE u."键列" = d."引用列" AND u."_status" <> 'removing')  -- removing 视为不存在
+```
+
+降级：`UPDATE ... SET "_status"='pending', "_error_msg"=NULL WHERE "_staging_id" = ANY($2::int[]) AND "_status" = ANY($3)`，按 1000/批分批（复用 `_PROPAGATE_UPDATE_BATCH_SIZE`）。引用值以数组参数传递，天然规避 asyncpg 32767 上限。
+
+**两类依赖边**（`_build_dependency_edges`）：
+
+| 边类型 | 声明位置 | 示例 |
+|--------|----------|------|
+| fk 边（自动） | 各表 `foreign_keys` 反向构建，单约束与复合 conditions 统一处理 | `t_mat_wc` 引用的 `t_workcenter`/`t_mat_ver`/`t_material` 键消失 → 工艺路线降级 |
+| 结构边（声明式） | 上游表配置 `removal_dependents`：`field`=上游判定字段，`downstream_field`=下游匹配字段（可不同名），`filter`=下游额外条件 | `t_mat_wc`: `[{table: t_material, field: materialno, downstream_field: materialno, filter: {type: 'E'}}]`；`t_mat_wc_bom`: 同构（`productno` ↔ `materialno`） |
+
+**降级语义**（2026-12-09 确认）：仅 `relation_pass`/`synced`/`sync_error` 参与；`compliance_error`/`relation_error`/`pending` 不动。`synced` → `pending` 后重校失败会卡在 `relation_error`，正式表残留旧数据直至源端修复后重推（镜像语义下的预期窗口期）。`sync_error` 必须传播，否则 `retry_failed` 会把断裂数据绕过校验直推正式表。
+
+**实现红线**：
+1. 反连接 WHERE 必须排除 `removing`（mark_missing/next 删除的行还在表里，不排除则该路径永不触发传播）；
+2. 下游引用字段必须 `IS NOT NULL`（NULL 行会被 NOT EXISTS 误判为"上游缺失"）；
+3. E 类传播依赖"键消失"判定，部分删除（物料仍有其他工序）不触发，符合 E 类"存在性"语义。
+
+**调用点**：`/validate`（相关边）、`/validate_all` 与 `/sync`/`/sync_all`（全部边）路由入口；校验入口触发即闭环——单表校验 workcenter 通过后，引用已消失键的工艺路线立即降级 `pending`，状态卡即时可见。DB 异常向上抛出不静默（遵循 15.5 假阴性原则）。
+
 ---
 
 ## 7. 去重与覆盖机制
@@ -984,6 +1017,7 @@ DB 查询/校验异常**禁止静默吞掉返回"无重复/无已存在/校验�
 
 | 陷阱 | 位置 | 说明 |
 |------|------|------|
+| 依赖失效传播反连接 | `dependency_propagation.py` | 判定必须排除 `removing`（mark_missing/next 删除的行还在表里）且下游引用字段 `IS NOT NULL`（NULL 行会被 NOT EXISTS 误降级），见 6.7。引擎幂等，重复触发无害；新增依赖边只需在配置声明 `foreign_keys`/`removal_dependents`，任何写路径（覆盖导入/删除/clear/编辑改键/sync）无需单独接入 |
 | 配置延迟初始化 | `staging_cleaner.py:257` `_config_initialized` | 模块加载时 `STAGING_TABLE_CONFIG` 不完整，`table_name`/`defaults`/`business_keys` 待 Tortoise 连接建立后填充。读取配置前必须调 `ensure_config_initialized()` |
 | removing 状态自动恢复 | `duplicate_checker.py:559,635` | `overwrite` 策略下，已存在记录若处于 `removing`，自动 `update_from_dict({_status: PENDING}).save()` 恢复后再覆盖。改去重逻辑时勿破坏此行为，否则"先删后导同一条"会丢数据 |
 | 状态优先级判断 | `staging_cleaner.py:999` | 同条记录多种错误时：`compliance_error` > `relation_error` > `relation_pass`（仅警告）。`has_compliance_error` 排除 `fk_not_found` 和 `bom_structure_warning` |
