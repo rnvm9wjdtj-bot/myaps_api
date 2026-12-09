@@ -11,7 +11,6 @@ import threading
 from typing import Dict, Any, List
 from collections import deque, defaultdict
 from datetime import datetime, timezone
-from ..storage import outbound_request_storage
 from ..models import is_internal_url
 
 
@@ -60,22 +59,7 @@ class OutboundHTTPCollector:
             }
             self._lock = None  # 延迟初始化锁，确保绑定到正确的事件循环
             self._thread_lock = threading.Lock()
-            
-            # 批量保存相关配置
-            self._batch_size = 50  # 批量保存的请求数量阈值
-            self._batch_timeout = 5.0  # 批量保存的超时时间（秒）
-            self._pending_requests: deque = deque(maxlen=5000)  # 待批量保存的请求队列
-            
-            # 信号量限制并发数据库操作
-            self._db_semaphore = asyncio.Semaphore(10)  # 最多10个并发数据库操作
-            
-            # 降级模式标志
-            self._degraded_mode = False  # 数据库繁忙时启用降级模式
-            self._degraded_counter = 0  # 连续失败计数
-            
             self._initialized = True
-            self._batch_task = None  # 批量保存定时任务
-            self._last_batch_time = time.time()  # 上次批量保存时间
             
     def _get_lock(self):
         """
@@ -195,88 +179,44 @@ class OutboundHTTPCollector:
                 self._cleanup_counter = 0
                 self._cleanup_stats()
 
-        # 异步保存到数据库（使用信号量和批量机制）
-        if not self._degraded_mode:
-            # 正常模式：将请求加入待批量保存队列
-            self._pending_requests.append({
-                "timestamp": timestamp,
-                "request_timestamp": request_timestamp,
-                "method": method,
-                "url": url,
-                "status_code": status_code,
-                "duration": duration,
-                "request_headers": request_headers,
-                "request_body": request_body,
-                "response_headers": response_headers,
-                "response_body": response_body,
-                "error_message": error_message,
-                "module": module,
-                "is_error": is_error,
-                "is_slow": is_slow,
-                "is_internal": is_internal,
-            })
-            
-            # 检查是否需要触发批量保存
-            if len(self._pending_requests) >= self._batch_size:
-                asyncio.create_task(self._flush_batch())
-            elif time.time() - self._last_batch_time >= self._batch_timeout:
-                asyncio.create_task(self._flush_batch())
-        else:
-            # 降级模式：只打印日志，不保存到数据库
-            print(f"降级模式：跳过保存请求 {method} {url}")
+        # ---- DB 写入：锁外同步入队（put_nowait O(1)） ----
+        # 实际写入由全局 outbound_request_writer 单消费者协程串行批量 flush
+        self._enqueue_for_db({
+            "timestamp": datetime.fromtimestamp(timestamp, timezone.utc),
+            "request_timestamp": datetime.fromtimestamp(request_timestamp, timezone.utc) if request_timestamp else None,
+            "method": method,
+            "url": url,
+            "status_code": status_code,
+            "duration": duration,
+            "request_headers": json.dumps(request_headers) if request_headers else None,
+            "request_body": request_body,
+            "response_headers": json.dumps(response_headers) if response_headers else None,
+            "response_body": response_body,
+            "error_message": error_message,
+            "module": module,
+            "is_error": is_error,
+            "is_slow": is_slow,
+            "is_internal": is_internal,
+        })
 
-    async def _flush_batch(self):
-        """批量保存待处理的请求到数据库"""
-        if not self._pending_requests:
-            return
-            
-        async with self._db_semaphore:
-            # 先复制数据，保存成功后再清空队列
-            batch_to_save = list(self._pending_requests)
-            self._last_batch_time = time.time()
-            
+    def _enqueue_for_db(self, save_dict: Dict[str, Any]) -> None:
+        """
+        同步入队：事件循环线程直接调 enqueue()，其他线程通过 scheduler_manager.main_loop
+        用 call_soon_threadsafe 投递。asyncio.Queue 严格只在事件循环线程操作。
+        """
+        from ..sqlite_batch_writer import outbound_request_writer
+        try:
+            loop = asyncio.get_running_loop()
+            outbound_request_writer.enqueue(save_dict)
+        except RuntimeError:
+            # 非事件循环线程，走 scheduler 的主循环
             try:
-                requests_data = []
-                for req in batch_to_save:
-                    requests_data.append({
-                        "timestamp": datetime.fromtimestamp(req["timestamp"], timezone.utc),
-                        "request_timestamp": datetime.fromtimestamp(req["request_timestamp"], timezone.utc) if req.get("request_timestamp") else None,
-                        "method": req["method"],
-                        "url": req["url"],
-                        "status_code": req["status_code"],
-                        "duration": req["duration"],
-                        "request_headers": json.dumps(req["request_headers"]) if req["request_headers"] else None,
-                        "request_body": req["request_body"],
-                        "response_headers": json.dumps(req["response_headers"]) if req["response_headers"] else None,
-                        "response_body": req["response_body"],
-                        "error_message": req["error_message"],
-                        "module": req["module"],
-                        "is_error": req["is_error"],
-                        "is_slow": req["is_slow"],
-                        "is_internal": req["is_internal"],
-                    })
-                
-                await outbound_request_storage.save_requests(requests_data)
-                
-                # 保存成功后才清空队列
-                self._pending_requests.clear()
-                
-                # 批量保存成功后，重置降级相关状态
-                if self._degraded_mode:
-                    self._degraded_counter = 0
-                    self._degraded_mode = False
-                    print("数据库恢复正常，退出降级模式")
-                
-            except Exception as e:
-                print(f"批量保存请求到数据库失败: {e}")
-                self._degraded_counter += 1
-                
-                # 连续失败5次后进入降级模式
-                if self._degraded_counter >= 5:
-                    self._degraded_mode = True
-                    print("数据库连续失败，进入降级模式：只保存内存数据，不再写入数据库")
-                
-                # 队列未清空，不需要重新放回
+                from apps.data_opt.utils.scheduler import scheduler_manager
+                main_loop = getattr(scheduler_manager, 'main_loop', None)
+                if main_loop is not None and main_loop.is_running():
+                    main_loop.call_soon_threadsafe(outbound_request_writer.enqueue, save_dict)
+            except Exception:
+                pass
 
     def _cleanup_stats(self):
         """清理统计信息，避免无限增长（必须在锁内调用）"""
@@ -450,62 +390,28 @@ class OutboundHTTPCollector:
                 # 记录异常，确保即使发生异常也不会影响主流程
                 print(f"更新统计信息时发生异常: {e}")
 
-            # 异步保存到数据库，避免阻塞同步线程
-            try:
-                import asyncio
-                from datetime import datetime, timezone
+        # ---- DB 写入：同步记录从线程调用，走 _enqueue_for_db 的跨线程安全路径 ----
+        try:
+            self._enqueue_for_db({
+                "timestamp": datetime.fromtimestamp(request_info["timestamp"], timezone.utc),
+                "request_timestamp": datetime.fromtimestamp(request_timestamp, timezone.utc) if request_timestamp else None,
+                "method": method,
+                "url": url,
+                "status_code": status_code,
+                "duration": duration,
+                "request_headers": json.dumps(request_headers) if request_headers else None,
+                "request_body": request_body,
+                "response_headers": json.dumps(response_headers) if response_headers else None,
+                "response_body": response_body,
+                "error_message": error_message,
+                "module": module,
+                "is_error": request_info["is_error"],
+                "is_slow": request_info["is_slow"],
+                "is_internal": request_info["is_internal"],
+            })
+        except Exception:
+            pass  # 入队失败不影响主流程
 
-                # 准备保存到数据库的数据
-                request_data = {
-                    "timestamp": datetime.fromtimestamp(request_info["timestamp"], timezone.utc),
-                    "request_timestamp": datetime.fromtimestamp(request_timestamp, timezone.utc) if request_timestamp else None,
-                    "method": method,
-                    "url": url,
-                    "status_code": status_code,
-                    "duration": duration,
-                    "request_headers": json.dumps(request_headers) if request_headers else None,
-                    "request_body": request_body,
-                    "response_headers": json.dumps(response_headers) if response_headers else None,
-                    "response_body": response_body,
-                    "error_message": error_message,
-                    "module": module,
-                    "is_error": request_info["is_error"],
-                    "is_slow": request_info["is_slow"],
-                    "is_internal": request_info["is_internal"],
-                }
-
-                # 使用主应用事件循环执行数据库保存操作
-                # 避免创建新的事件循环导致锁绑定错误
-                try:
-                    from apps.data_opt.utils.scheduler import scheduler_manager
-
-                    # 获取主应用事件循环
-                    main_loop = scheduler_manager.main_loop
-                    if main_loop is not None and main_loop.is_running():
-                        # 使用 run_coroutine_threadsafe 将任务提交到主循环
-                        async def save_to_db():
-                            await outbound_request_storage.save_request(request_data)
-                        
-                        future = asyncio.run_coroutine_threadsafe(save_to_db(), main_loop)
-                        # 等待任务完成（最多等待5秒）
-                        try:
-                            future.result(timeout=5)
-                        except asyncio.TimeoutError:
-                            print(f"保存对外请求到数据库超时")
-                        except Exception as e:
-                            print(f"保存对外请求到数据库失败: {e}")
-                    else:
-                        # 如果主循环不可用，将请求加入批量队列等待后续处理
-                        if len(self._pending_requests) < 5000:
-                            self._pending_requests.append(request_data)
-                except Exception as e:
-                    # 记录异常，确保即使发生异常也不会影响主流程
-                    print(f"同步保存对外请求到数据库失败: {e}")
-                    pass
-            except Exception as e:
-                # 记录异常，确保即使发生异常也不会影响主流程
-                print(f"创建数据库保存任务失败: {e}")
-                pass
 
     def get_metrics(self) -> Dict[str, Any]:
         """

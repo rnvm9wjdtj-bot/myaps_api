@@ -620,6 +620,16 @@ async def lifespan(app):
     except Exception as e:
         log_config.error(f"❌ SQLite 监控表检查异常: {e}")
 
+    # 启动 SQLite 批量写入器消费者（单协程串行 flush，消除 database is locked）
+    log_config.info("启动 SQLite 监控批量写入器...")
+    try:
+        from apps.common.monitor.sqlite_batch_writer import start_all_writers
+        await asyncio.wait_for(start_all_writers(), timeout=15)
+        log_config.info("✅ SQLite 监控批量写入器已启动")
+    except Exception as e:
+        log_config.error(f"❌ SQLite 监控批量写入器启动失败: {e}")
+
+
     log_config.info("开始启动资源监控...")
     resource_monitor.start_monitoring(interval=30)
     log_config.info("系统资源监控已启动")
@@ -1085,8 +1095,17 @@ async def lifespan(app):
     log_config.info("停止失败操作恢复管理器...")
     await stop_failed_operation_recovery()
     log_config.info("✅ 失败操作恢复管理器已停止")
-    
-    # 2.4 停止 MySQL Binlog 监控
+
+    # 2.4 drain SQLite 监控批量写入器（优雅关闭，落盘剩余队列）
+    log_config.info("停止 SQLite 监控批量写入器...")
+    try:
+        from apps.common.monitor.sqlite_batch_writer import stop_all_writers
+        await asyncio.wait_for(stop_all_writers(), timeout=30)
+        log_config.info("✅ SQLite 监控批量写入器已排空并停止")
+    except Exception as e:
+        log_config.error(f"❌ SQLite 监控批量写入器停止异常: {e}")
+
+    # 2.5 停止 MySQL Binlog 监控
     if TURNON_BINLOG_LISTENER:
         # 非 Gunicorn 环境下停止监听；Gunicorn 环境由文件锁控制
         if os.environ.get('GUNICORN_RUNNING') != 'true':

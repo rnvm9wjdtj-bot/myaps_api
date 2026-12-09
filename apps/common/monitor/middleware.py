@@ -148,13 +148,14 @@ class HTTPMetricsCollector:
             }
 
             self._requests.append(request_info)
-            
-            # 保存到数据库时使用完整版本
-            asyncio.create_task(self._save_request_to_db(
+
+            # DB 写入：锁内同步入队 —— queue.put_nowait O(1)，不阻塞；
+            # 真实写入由 BatchedSQLiteWriter 单协程串行批量 flush，消除 database is locked
+            self._enqueue_for_db(
                 request_info,
-                request_body_full=request_body_full or request_body,
-                response_body_full=response_body_full or response_body
-            ))
+                request_body_full or request_body,
+                response_body_full or response_body,
+            )
 
             # 更新统计
             self._stats["total_requests"] += 1
@@ -234,53 +235,40 @@ class HTTPMetricsCollector:
             "recent_requests": recent_requests,
         }
 
-    async def _save_request_to_db(
-        self, 
+    def _enqueue_for_db(
+        self,
         request_info: Dict[str, Any],
-        request_body_full: str = None,
-        response_body_full: str = None
-    ):
-        """将请求保存到数据库
-        
-        Args:
-            request_info: 请求信息（内存队列版本，包含截断的请求体/响应体）
-            request_body_full: 完整的请求体，用于数据库存储
-            response_body_full: 完整的响应体，用于数据库存储
+        request_body_full: Optional[str],
+        response_body_full: Optional[str],
+    ) -> None:
         """
-        try:
-            from .storage import request_storage
-            from datetime import datetime, timezone
-            
-            request_data = {
-                "request_id": request_info.get("request_id"),
-                "timestamp": datetime.fromtimestamp(request_info.get("timestamp"), timezone.utc),
-                "method": request_info.get("method"),
-                "path": request_info.get("path"),
-                "query_params": request_info.get("query_params"),
-                "status_code": request_info.get("status_code"),
-                "response_time": request_info.get("duration") * 1000,  # 转换为毫秒
-                "client_ip": request_info.get("client_ip"),
-                "user_agent": request_info.get("user_agent"),
-                "payload_size": len(request_body_full) if request_body_full else None,
-                "response_size": len(response_body_full) if response_body_full else None,
-                "request_body": request_body_full,  # 使用完整版本
-                "response_body": response_body_full,  # 使用完整版本
-                "is_slow": request_info.get("is_slow", False),
-                "slow_threshold": 1000.0 if request_info.get("is_slow") else None,
-                "is_error": request_info.get("is_error", False),
-                "error_message": request_info.get("error_message"),
-                "is_internal": request_info.get("is_internal", False)
-            }
-            
-            # 检查数据库中是否已存在相同 request_id 的记录
-            existing = await request_storage.get_request_by_request_id(request_info.get("request_id"))
-            if not existing:
-                await request_storage.save_request(request_data)
-                logger.debug(f"请求已保存到数据库: {request_info.get('request_id')}")
-            else:
-                logger.debug(f"请求已存在，跳过保存: {request_info.get('request_id')}")
-        except Exception as e:
-            logger.error(f"保存请求到数据库失败: {e}")
+        同步构建 APIRequest dict 并入队。put_nowait O(1) 不阻塞、不创建新任务。
+        实际写入由全局 api_request_writer 的单消费者协程串行批量 flush。
+        """
+        from .sqlite_batch_writer import api_request_writer
+        from datetime import datetime, timezone
+
+        request_data: Dict[str, Any] = {
+            "request_id": request_info.get("request_id"),
+            "timestamp": datetime.fromtimestamp(request_info.get("timestamp"), timezone.utc),
+            "method": request_info.get("method"),
+            "path": request_info.get("path"),
+            "query_params": request_info.get("query_params"),
+            "status_code": request_info.get("status_code"),
+            "response_time": request_info.get("duration") * 1000,
+            "client_ip": request_info.get("client_ip"),
+            "user_agent": request_info.get("user_agent"),
+            "payload_size": len(request_body_full) if request_body_full else None,
+            "response_size": len(response_body_full) if response_body_full else None,
+            "request_body": request_body_full,
+            "response_body": response_body_full,
+            "is_slow": request_info.get("is_slow", False),
+            "slow_threshold": 1000.0 if request_info.get("is_slow") else None,
+            "is_error": request_info.get("is_error", False),
+            "error_message": request_info.get("error_message"),
+            "is_internal": request_info.get("is_internal", False),
+        }
+        api_request_writer.enqueue(request_data)
 
     def _calculate_rpm(self) -> int:
         """计算每分钟请求数"""
