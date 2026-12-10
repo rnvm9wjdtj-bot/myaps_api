@@ -345,7 +345,12 @@ class StockManager:
                 CLIENT_LOGGER.info("生产投料同步", f"白名单过滤: 剔除{filtered}条(AUFNR不在MO白名单)")
             if df.empty:
                 return pd.DataFrame()
-            df['avail_qty'] = df['menge'].where(df['bwart'] == '261', -df['menge'])
+            # avail_qty 符号规则：为防止接口返回的 menge 符号不可靠（261/262 均可能带负号），
+            # 故统一取 abs 后按移动类型赋业务符号（上游已过滤仅剩 261/262）：
+            #   261 → +abs(menge)  投料，加回作为虚拟库存
+            #   262 → -abs(menge)  冲销，不作虚拟库存
+            abs_qty = df['menge'].abs()
+            df['avail_qty'] = abs_qty.where(df['bwart'] == '261', -abs_qty)
             df['supplyno'] = 'MI-' + df['matnr'] + '-' + df['werks']
             df['materialno'] = df['matnr']
             df['type'] = gc.SupplyTypeEnum.ST
