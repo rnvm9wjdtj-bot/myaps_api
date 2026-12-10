@@ -413,6 +413,42 @@ Pydantic Schema 是字段元数据的**唯一来源**：必填、枚举、范围
 
 **判定采用反连接（anti-join），不依赖"删除动作"的痕迹**——天然覆盖先删后插的覆盖导入（键不变不触发、键消失/键变更触发）、手工/批量删除、`clear`、mark_missing（removing）、编辑改业务键、sync 物理删等全部写路径，且幂等（重复触发 UPDATE 0 行）。
 
+#### 6.7.1 传播主流程
+
+```mermaid
+flowchart TD
+    A["入口：/validate（相关边）<br/>/validate_all · /sync · /sync_all（全部边）"] --> B["构建依赖边 _build_dependency_edges"]
+    B --> B1["fk 边：遍历各表 foreign_keys 反向构建<br/>单约束 + 复合 conditions 统一处理"]
+    B --> B2["结构边：removal_dependents 声明<br/>t_mat_wc.materialno / t_mat_wc_bom.productno → t_material（E 类）"]
+    B1 --> C{"table_keys 过滤<br/>（/validate 仅取本表相关边）"}
+    B2 --> C
+    C --> D["逐边反连接查询候选：<br/>下游 relation_pass/synced/sync_error<br/>AND 引用列 IS NOT NULL<br/>AND NOT EXISTS（上游键匹配 AND _status ≠ removing）"]
+    D --> E{"候选为空？"}
+    E -->|是| F["跳过该边（幂等，零写操作）"]
+    E -->|否| G["分批降级 UPDATE（1000/批）：<br/>SET _status='pending', _error_msg=NULL<br/>WHERE _staging_id = ANY(...)"]
+    G --> H["日志 [依赖失效传播] + 聚合 degraded 计数"]
+    F --> I["返回 degraded → 校验/推送流程继续"]
+    H --> I
+    I --> J["降级记录为 pending → 进入本轮/下次校验"]
+    J --> K{"重校结果"}
+    K -->|外键断裂 / E 类依赖消失| L["relation_error 显性暴露<br/>+ t_validation_error 修复建议"]
+    K -->|依赖已恢复| M["relation_pass → 正常推送（镜像恢复）"]
+    L --> N["用户修复源端数据 → 编辑/重导回 pending → 重校"]
+```
+
+**触发场景与键存在性**（反连接自动判定，无需各写路径单独接入）：
+
+| 写路径 | 键存在性变化 | 触发？ |
+|--------|--------------|--------|
+| 覆盖导入，键不变 | 键仍在（先删后插同键） | ✗ |
+| 覆盖导入，键消失/变更 | 旧键消失 | ✓ |
+| 手工/批量删除（`now`）、`clear` | 物理删除 | ✓ |
+| `next` / mark_missing / `drop` | 标 `removing`（视为不存在） | ✓ |
+| 编辑改业务键 | 旧键消失（UPDATE 原地改） | ✓ |
+| `/sync` 步骤 1 物理删 `removing` 行 | 标记时已触发 | 幂等再触发（0 行） |
+| 内容相同 skip / removing 恢复 pending | 无失效 | ✗ |
+
+
 ```sql
 SELECT d."_staging_id" FROM "下游表" d
 WHERE d."_status" = ANY($1::text[])            -- relation_pass/synced/sync_error
