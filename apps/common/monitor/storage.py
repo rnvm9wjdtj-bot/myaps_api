@@ -797,6 +797,7 @@ async def vacuum_sqlite_database():
 
     def _vacuum():
         # 加长锁等待，VACUUM 需独占锁，避免与其它写入并发时过早报 database is locked
+        # （实际已被 _SQLITE_WRITE_LOCK 互斥保护，timeout 仅作为兜底）
         conn = sqlite3.connect(str(SQLITE_DB_PATH), timeout=30)
         try:
             # WAL 模式下先把 WAL 合并回主库，确保 VACUUM 后主文件空间可回收（非WAL库为no-op）
@@ -810,4 +811,11 @@ async def vacuum_sqlite_database():
         finally:
             conn.close()
 
-    await asyncio.to_thread(_vacuum)
+    # VACUUM 走原生 sqlite3 连接（绕过 ORM），不持 _SQLITE_WRITE_LOCK 就会与
+    # BatchedSQLiteWriter 的批量写入竞争文件级排他锁，导致 "database is locked"。
+    # wal_checkpoint(TRUNCATE) + VACUUM 期间可能持独占锁数秒到数分钟，
+    # 必须与所有 ORM 写入进程内互斥：包进全局写锁，批量写入在锁上排队等待。
+    from apps.common.monitor.sqlite_batch_writer import _SQLITE_WRITE_LOCK
+
+    async with _SQLITE_WRITE_LOCK:
+        await asyncio.to_thread(_vacuum)

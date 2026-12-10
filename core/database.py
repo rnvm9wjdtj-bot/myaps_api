@@ -257,7 +257,10 @@ connections[SQLITE_FILE] = {
         "synchronous": "NORMAL",  # 性能与安全的平衡
         "cache_size": -100000,  # 100MB 内存缓存
         "foreign_keys": True,  # 启用外键约束
-        "timeout": 30,  # 连接超时时间
+        # 注意：SqliteClient 把 credentials 里所有键当 PRAGMA 执行（PRAGMA xxx=value），
+        # 必须用合法 pragma 名。aiosqlite.connect 未传 timeout 参数，原先的 "timeout": 30
+        # 会变成无效的 PRAGMA timeout=30 被静默忽略，实际锁等待只有 sqlite 默认 5 秒。
+        "busy_timeout": 30000,  # 锁等待 30 秒（PRAGMA busy_timeout）
         "check_same_thread": False,
     },
     "maxsize": 5,  # 最大连接数
