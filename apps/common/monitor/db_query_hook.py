@@ -294,15 +294,16 @@ class DBQueryCollector:
             # 慢查询不输出日志告警（避免淹没真正有价值的错误信息），
             # 仅通过 Prometheus 指标 + 内存队列 + /database/query/slow API 暴露
             # 失败日志分级（瞬时错误仍计入 error_count 与历史队列，不掩盖问题）：
-            # - 瞬态错误（死锁/锁等待超时）→ WARNING：hook 位于重试层之下，捕获的
-            #   是单次执行尝试，此类错误通常由上层重试自动恢复，ERROR 级别会产生
-            #   告警噪音；warning 级别不再附完整调用堆栈（core._log 仅 ERROR+
-            #   捕获堆栈），对瞬态错误属预期降噪。降级仅改变级别标签，各输出目标
-            #   （file/db/ws）仍照常写入。
+            # - 瞬态错误（死锁/锁等待超时）→ DEBUG：hook 位于重试层之下，捕获的
+            #   是单次执行尝试，此类错误由上层重试自动恢复，db_manager 重试层已
+            #   输出重试过程与恢复汇总日志，这里再打 WARNING 会与之成对出现，
+            #   同一事件产生两条告警（2026-12-11 降噪：WARNING→DEBUG）。
+            #   统计口径不变：error_count、is_transient、history 队列与 Prometheus
+            #   指标均照常记录，监控 API 仍可查询。
             # - 其他错误 → ERROR，保持原有行为
             if not success:
                 if transient:
-                    logger.warning(
+                    logger.debug(
                         f"瞬态DB错误（死锁/锁等待，可重试恢复） {operation} @{connection}: "
                         f"{type(error).__name__}: {error}"
                     )

@@ -877,6 +877,14 @@ def handle_db_errors(max_retries: int = 3):
                     if circuit_breaker:
                         circuit_breaker.record_success()
                     
+                    # 经历过重试才成功：补一条恢复汇总，与重试过程日志首尾呼应，
+                    # 让"瞬态故障已自动恢复"成为明确的成功信号而非只有一串重试记录
+                    if retry_count > 0:
+                        logger.info(
+                            f"@{self.connection_name} {func.__name__} "
+                            f"经{retry_count}次重试后成功"
+                        )
+                    
                     return result
                 except Exception as e:
                     error_str = str(e).upper()
@@ -939,10 +947,12 @@ def handle_db_errors(max_retries: int = 3):
                         elif is_network_error:
                             error_type = "网络错误"
                         
-                        logger.warning_msg(
-                            func.__name__,
-                            f"@{self.connection_name} 检测到{error_type}，第{retry_count}次重试中"
-                            f"，等待{current_delay:.1f}秒后重试"
+                        # 重试过程降为 INFO：死锁/连接类瞬态错误由本层自动重试恢复，
+                        # WARNING 级别会在监控页高亮形成告警噪音（2026-12-11 降噪）；
+                        # 仅重试耗尽时走下方 logger.fail 升级为失败告警
+                        logger.info(
+                            f"@{self.connection_name} {func.__name__} 检测到{error_type}，"
+                            f"第{retry_count}次重试中，等待{current_delay:.1f}秒后重试"
                         )
                         
                         # 尝试刷新连接
