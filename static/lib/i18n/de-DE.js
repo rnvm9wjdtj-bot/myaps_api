@@ -566,7 +566,7 @@ window.__i18n_de_DE__ = {
     // ================================================================================
     
     // ============ App-Titel ============
-    'mds.app.title': 'Daten-Bereitstellungssystem',
+    'mds.app.title': 'MasterDataStaging',
     'mds.app.guide': 'Benutzerhandbuch',
     'mds.app.apiDoc': 'API-Doku',
     
