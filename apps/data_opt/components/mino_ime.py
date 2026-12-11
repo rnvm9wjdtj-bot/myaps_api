@@ -261,7 +261,8 @@ class ImeOperationPushModel(PydanticModel):
         cleaned_values = {}
         cleaned_values['siteCode'] = CACHE_IME.get("$siteCode", "")
         cleaned_values['operationCode'] = values['itemno']
-        cleaned_values['operationName'] = values.get('itemname') or values.get('workcenter', '')
+        # cleaned_values['operationName'] = values.get('itemname') or values.get('workcenter', '')
+        cleaned_values['operationName'] = values.get('itemname') or values.get('itemno', '')
         cleaned_values['operationTypeCode'] = "PRODUCTION"
         cleaned_values['workUnitTypeCode'] = values.get('workcenter', '')
         cleaned_values['standardTime'] = values['avg_basesec']
