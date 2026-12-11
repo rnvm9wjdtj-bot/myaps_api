@@ -578,6 +578,14 @@
         .history-table tr:hover {
             background: #fafafa;
         }
+        /* 详情模态框打开期间对应行保持高亮 */
+        .history-table tr.detail-highlight-row,
+        .history-table tr.detail-highlight-row:hover {
+            background: #e6f4ff;
+        }
+        .history-table tr.detail-highlight-row td {
+            background: #e6f4ff;
+        }
         /* 系统日志表格列宽 - 6列：序号、时间、级别、模块、消息、操作 */
         #logs-results-table th:nth-child(1),
         #logs-results-table td:nth-child(1) {
@@ -2356,7 +2364,7 @@
                         <td class="font-mono">${duration}</td>
                         <td class="font-mono">${req.client_ip || '-'}</td>
                         <td>
-                            <button class="action-btn" onclick="showHistoryHttpDetail(${index})">详情</button>
+                            <button class="action-btn" onclick="showHistoryHttpDetail(${index}, this)">详情</button>
                             <button class="action-btn precise-btn" onclick="preciseLocate(${index}, 'http')">± 60s</button>
                         </td>
                     </tr>
@@ -2395,7 +2403,7 @@
                         <td class="font-mono">${duration}</td>
                         <td class="font-mono">${req.module || '-'}</td>
                         <td>
-                            <button class="action-btn" onclick="showHistoryOutboundDetail(${index})">详情</button>
+                            <button class="action-btn" onclick="showHistoryOutboundDetail(${index}, this)">详情</button>
                             <button class="action-btn precise-btn" onclick="preciseLocate(${index}, 'outbound')">± 60s</button>
                         </td>
                     </tr>
@@ -2438,7 +2446,7 @@
                         <td class="font-mono">${log.module || '-'}</td>
                         <td class="log-message-cell" style="white-space: normal; word-break: break-all;" title="${escapeHtml(log.message || '')}">${escapeHtml(log.message || '-')}</td>
                         <td>
-                            <button class="action-btn" onclick="showHistoryLogDetail(${index})">详情</button>
+                            <button class="action-btn" onclick="showHistoryLogDetail(${index}, this)">详情</button>
                             <button class="action-btn precise-btn" onclick="preciseLocate(${index}, 'logs')">± 60s</button>
                         </td>
                     </tr>
@@ -2471,7 +2479,7 @@
             return pairs.length > 0 ? '?' + pairs.join('&') : '-';
         }
 
-        async function showHistoryHttpDetail(index) {
+        async function showHistoryHttpDetail(index, btn) {
             const req = sortedHttpData[index];
             if (!req) return;
             
@@ -2491,28 +2499,28 @@
             const detail = `
 <div style="max-height: 60vh; overflow-y: auto;">
     <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; width: 120px; color: #8c8c8c;">请求ID</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.id || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">时间戳</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.timestamp || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求方法</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;"><span class="api-method ${(detailData.method || '').toLowerCase()}">${detailData.method || '-'}</span></td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求路径</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.path || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">查询参数</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${formatQueryParams(detailData.query_params)}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; width: 120px; color: #8c8c8c;">请求ID</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.id || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">时间戳</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${formatDateTime(detailData.timestamp)}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求方法</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;"><span class="api-method ${(detailData.method || '').toLowerCase()}">${escapeCodeText(detailData.method || '-')}</span></td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求路径</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.path || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">查询参数</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(formatQueryParams(detailData.query_params))}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">状态码</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono api-status ${(detailData.status_code || 0) >= 400 ? 'error' : ((detailData.status_code || 0) >= 300 ? 'warning' : 'success')}">${detailData.status_code || '-'}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">响应时间</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.duration ? detailData.duration.toFixed(2) + 'ms' : '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">客户端IP</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.client_ip || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">User Agent</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.user_agent || '-'}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">客户端IP</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.client_ip || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">User Agent</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.user_agent || '-')}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">${typeof i18n !== 'undefined' ? i18n.t('monitor.col.is_slow') : '是否慢请求'}</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;">${detailData.is_slow ? (typeof i18n !== 'undefined' ? i18n.t('monitor.other.yes') : '是') : (typeof i18n !== 'undefined' ? i18n.t('monitor.other.no') : '否')}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">${typeof i18n !== 'undefined' ? i18n.t('monitor.col.is_error') : '是否错误'}</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;">${detailData.is_error ? (typeof i18n !== 'undefined' ? i18n.t('monitor.other.yes') : '是') : (typeof i18n !== 'undefined' ? i18n.t('monitor.other.no') : '否')}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">${typeof i18n !== 'undefined' ? i18n.t('monitor.col.error_message') : '错误信息'}</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #f5222d;" class="font-mono">${detailData.error_message || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求体</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${detailData.request_body || '-'}</pre></td></tr>
-        <tr><td style="padding: 8px; color: #8c8c8c;">响应体</td><td style="padding: 8px;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${detailData.response_body || '-'}</pre></td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">${typeof i18n !== 'undefined' ? i18n.t('monitor.col.error_message') : '错误信息'}</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #f5222d;" class="font-mono">${escapeCodeText(detailData.error_message || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求体</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${escapeCodeText(detailData.request_body || '-')}</pre></td></tr>
+        <tr><td style="padding: 8px; color: #8c8c8c;">响应体</td><td style="padding: 8px;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${escapeCodeText(detailData.response_body || '-')}</pre></td></tr>
     </table>
 </div>
             `;
             
-            showDetailModal('接收请求详情', detail);
+            showDetailModal('接收请求详情', detail, btn, () => exportHttpHistoryDetail(detailData));
         }
 
-        async function showHistoryOutboundDetail(index) {
+        async function showHistoryOutboundDetail(index, btn) {
             const req = sortedOutboundData[index];
             if (!req) return;
             
@@ -2532,27 +2540,27 @@
             const detail = `
 <div style="max-height: 60vh; overflow-y: auto;">
     <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; width: 120px; color: #8c8c8c;">请求ID</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.id || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">时间戳</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.timestamp || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">发送时间</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.request_timestamp || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求方法</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;"><span class="api-method ${(detailData.method || '').toLowerCase()}">${detailData.method || '-'}</span></td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求URL</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.url || '-'}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; width: 120px; color: #8c8c8c;">请求ID</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.id || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">时间戳</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${formatDateTime(detailData.timestamp)}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">发送时间</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${formatDateTime(detailData.request_timestamp)}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求方法</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;"><span class="api-method ${(detailData.method || '').toLowerCase()}">${escapeCodeText(detailData.method || '-')}</span></td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求URL</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.url || '-')}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">状态码</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono api-status ${(detailData.status_code || 0) >= 400 ? 'error' : ((detailData.status_code || 0) >= 300 ? 'warning' : 'success')}">${detailData.status_code || '-'}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">响应时间</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.duration ? detailData.duration.toFixed(2) + 'ms' : '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">模块</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.module || '-'}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">模块</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.module || '-')}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">${typeof i18n !== 'undefined' ? i18n.t('monitor.col.is_slow') : '是否慢请求'}</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;">${detailData.is_slow ? (typeof i18n !== 'undefined' ? i18n.t('monitor.other.yes') : '是') : (typeof i18n !== 'undefined' ? i18n.t('monitor.other.no') : '否')}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">${typeof i18n !== 'undefined' ? i18n.t('monitor.col.is_error') : '是否错误'}</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;">${detailData.is_error ? (typeof i18n !== 'undefined' ? i18n.t('monitor.other.yes') : '是') : (typeof i18n !== 'undefined' ? i18n.t('monitor.other.no') : '否')}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">${typeof i18n !== 'undefined' ? i18n.t('monitor.col.error_message') : '错误信息'}</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #f5222d;" class="font-mono">${detailData.error_message || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求体</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${detailData.request_body || '-'}</pre></td></tr>
-        <tr><td style="padding: 8px; color: #8c8c8c;">响应体</td><td style="padding: 8px;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${detailData.response_body || '-'}</pre></td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">${typeof i18n !== 'undefined' ? i18n.t('monitor.col.error_message') : '错误信息'}</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #f5222d;" class="font-mono">${escapeCodeText(detailData.error_message || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求体</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${escapeCodeText(detailData.request_body || '-')}</pre></td></tr>
+        <tr><td style="padding: 8px; color: #8c8c8c;">响应体</td><td style="padding: 8px;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${escapeCodeText(detailData.response_body || '-')}</pre></td></tr>
     </table>
 </div>
             `;
             
-            showDetailModal('发送请求详情', detail);
+            showDetailModal('发送请求详情', detail, btn, () => exportOutboundHistoryDetail(detailData));
         }
 
-        async function showHistoryLogDetail(index) {
+        async function showHistoryLogDetail(index, btn) {
             const log = sortedLogsData[index];
             if (!log) return;
             
@@ -2572,41 +2580,99 @@
             const detail = `
 <div style="max-height: 60vh; overflow-y: auto;">
     <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; width: 120px; color: #8c8c8c;">日志ID</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.id || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">时间戳</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.timestamp || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">日志级别</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono"><span class="log-level-badge ${(detailData.level || '').toLowerCase()}">${detailData.level || '-'}</span></td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">模块</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.module || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">函数</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.function || '-'}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; width: 120px; color: #8c8c8c;">日志ID</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.id || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">时间戳</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${formatDateTime(detailData.timestamp)}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">日志级别</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono"><span class="log-level-badge ${(detailData.level || '').toLowerCase()}">${escapeCodeText(detailData.level || '-')}</span></td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">模块</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.module || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">函数</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.function || '-')}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">行号</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.line_number || '-'}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">消息</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${detailData.message || '-'}</pre></td></tr>
-        ${detailData.stack_trace ? `<tr><td style="padding: 8px; color: #8c8c8c;">堆栈</td><td style="padding: 8px;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;color:#f5222d;">${detailData.stack_trace}</pre></td></tr>` : ''}
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">消息</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${escapeCodeText(detailData.message || '-')}</pre></td></tr>
+        ${detailData.stack_trace ? `<tr><td style="padding: 8px; color: #8c8c8c;">堆栈</td><td style="padding: 8px;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;color:#f5222d;">${escapeCodeText(detailData.stack_trace)}</pre></td></tr>` : ''}
     </table>
 </div>
             `;
             
-            showDetailModal('系统日志详情', detail);
+            showDetailModal('系统日志详情', detail, btn);
         }
 
-        function showDetailModal(title, content) {
+        let detailHighlightRow = null;
+        let detailHighlightTimer = null;
+
+        // 详情按钮所在行高亮（模态框打开期间保持）
+        function highlightDetailRow(btn) {
+            clearDetailRowHighlight(true);
+            detailHighlightRow = btn ? btn.closest('tr') : null;
+            if (detailHighlightRow) detailHighlightRow.classList.add('detail-highlight-row');
+        }
+
+        // 移除行高亮；immediate=false 时延迟2秒（模态框关闭后的余晖）
+        // 先取消 pending timer：否则关闭后2秒内重开同一行详情，旧timer会在模态框打开期间提前移除高亮
+        function clearDetailRowHighlight(immediate = false) {
+            if (detailHighlightTimer) {
+                clearTimeout(detailHighlightTimer);
+                detailHighlightTimer = null;
+            }
+            if (!detailHighlightRow) return;
+            const row = detailHighlightRow;
+            detailHighlightRow = null;
+            if (immediate) {
+                row.classList.remove('detail-highlight-row');
+            } else {
+                detailHighlightTimer = setTimeout(() => {
+                    detailHighlightTimer = null;
+                    row.classList.remove('detail-highlight-row');
+                }, 2000);
+            }
+        }
+
+        // 模态框统一关闭入口：关闭弹窗并触发行高亮消退
+        function closeDetailModal() {
+            const modal = document.getElementById('detail-modal');
+            if (modal) modal.remove();
+            clearDetailRowHighlight();
+        }
+
+        function showDetailModal(title, content, btn, exportFn) {
             const existingModal = document.getElementById('detail-modal');
             if (existingModal) {
                 existingModal.remove();
             }
-            
+
+            highlightDetailRow(btn);
+
             const modal = document.createElement('div');
             modal.id = 'detail-modal';
             modal.style.cssText = 'position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 1000; display: flex; justify-content: center; align-items: center;';
-            
+
             const overlay = document.createElement('div');
             overlay.style.cssText = 'position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.6); backdrop-filter: blur(3px);';
-            overlay.onclick = () => modal.remove();
-            
+            overlay.onclick = closeDetailModal;
+
             const modalContent = document.createElement('div');
             modalContent.style.cssText = 'position: relative; background: white; border-radius: 8px; padding: 0; max-width: 700px; width: 90%; max-height: 80vh; overflow: hidden; box-shadow: 0 4px 24px rgba(0, 0, 0, 0.2);';
-            
+
             const header = document.createElement('div');
             header.style.cssText = 'background: linear-gradient(135deg, #1890ff 0%, #722ed1 100%); color: white; padding: 15px 20px; display: flex; justify-content: space-between; align-items: center;';
-            header.innerHTML = `<h3 style="margin: 0; font-size: 16px; font-weight: 500;">${title}</h3><button onclick="document.getElementById('detail-modal').remove()" style="background: none; border: none; color: white; font-size: 24px; cursor: pointer; line-height: 1;">×</button>`;
+            const titleEl = document.createElement('h3');
+            titleEl.style.cssText = 'margin: 0; font-size: 16px; font-weight: 500;';
+            titleEl.textContent = title;
+            header.appendChild(titleEl);
+
+            const actions = document.createElement('div');
+            actions.style.cssText = 'display: flex; align-items: center; gap: 10px;';
+            if (exportFn) {
+                const exportBtn = document.createElement('button');
+                exportBtn.textContent = '导出';
+                exportBtn.style.cssText = 'background: #4caf50; color: white; border: none; border-radius: 6px; padding: 6px 14px; font-size: 13px; cursor: pointer;';
+                exportBtn.onclick = exportFn;
+                actions.appendChild(exportBtn);
+            }
+            const closeBtn = document.createElement('button');
+            closeBtn.textContent = '×';
+            closeBtn.style.cssText = 'background: none; border: none; color: white; font-size: 24px; cursor: pointer; line-height: 1;';
+            closeBtn.onclick = closeDetailModal;
+            actions.appendChild(closeBtn);
+            header.appendChild(actions);
             
             const body = document.createElement('div');
             body.style.cssText = 'padding: 20px;';
@@ -2617,6 +2683,231 @@
             modal.appendChild(overlay);
             modal.appendChild(modalContent);
             document.body.appendChild(modal);
+        }
+
+        // ===== 发送请求详情导出（HTML 格式，代码块等宽字体 + JSON 语法高亮） =====
+
+        // 内容转义（保留引号以支持 JSON 高亮，仅用于元素内容场景）
+        function escapeCodeText(text) {
+            if (text === null || text === undefined) return '';
+            return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        // 代码块内容处理：JSON 自动美化并做语法着色，非 JSON 原样转义
+        function formatCodeBlock(value) {
+            if (value === null || value === undefined || value === '') return '';
+            let text = typeof value === 'string' ? value : JSON.stringify(value);
+            let isJson = false;
+            const trimmed = text.trim();
+            if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+                try {
+                    text = JSON.stringify(JSON.parse(text), null, 2);
+                    isJson = true;
+                } catch (e) { /* 非 JSON 原样展示 */ }
+            }
+            const escaped = escapeCodeText(text);
+            if (!isJson) return escaped;
+            // JSON 语法着色：键名 / 字符串 / 数字 / 关键字
+            return escaped.replace(/("(?:\\.|[^"\\])*"(\s*:)?|\btrue\b|\bfalse\b|\bnull\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/g, (m) => {
+                let cls = 'json-num';
+                if (m.startsWith('"')) cls = m.trimEnd().endsWith(':') ? 'json-key' : 'json-str';
+                else if (m === 'true' || m === 'false' || m === 'null') cls = 'json-keyword';
+                return `<span class="${cls}">${m}</span>`;
+            });
+        }
+
+        // 详情导出通用状态码样式
+        function statusValueClass(statusCode) {
+            return statusCode >= 400 ? 'error' : (statusCode >= 300 ? 'warning' : 'success');
+        }
+
+        // 导出详情为自包含 HTML 文件（代码块等宽字体 + JSON 语法高亮）
+        // 业务差异（标题/文件名前缀/信息行/板块）由调用方注入
+        function exportHistoryDetailAsHtml({ title, filenamePrefix, filenameTimestamp, infoRows, sections }) {
+            const sectionsHtml = (sections || []).filter(s => s.content).map(s => `
+                <div class="detail-section">
+                    <h4>${s.title}</h4>
+                    ${s.content}
+                </div>
+            `).join('');
+
+            const codeCss = `
+            pre {
+                background: #1e1e1e;
+                color: #d4d4d4;
+                border-radius: 6px;
+                padding: 12px;
+                overflow-x: auto;
+                margin: 0;
+                font-family: Consolas, Monaco, 'Courier New', Menlo, monospace;
+                font-size: 13px;
+                line-height: 1.6;
+                white-space: pre-wrap;
+                word-break: break-all;
+            }
+            .json-key { color: #9cdcfe; font-weight: bold; }
+            .json-str { color: #ce9178; }
+            .json-num { color: #b5cea8; }
+            .json-keyword { color: #569cd6; }
+            `;
+
+            let html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>${title} - ${filenameTimestamp}</title>
+    <style>
+        body {
+            font-family: Consolas, Monaco, 'Courier New', Menlo, 'DejaVu Sans Mono', monospace;
+            background: #f5f7fa;
+            margin: 0;
+            padding: 20px;
+        }
+        .detail-card {
+            background: #fff;
+            border-radius: 8px;
+            box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
+            max-width: 900px;
+            margin: 0 auto;
+            overflow: hidden;
+        }
+        .detail-header {
+            background: linear-gradient(135deg, #1890ff 0%, #722ed1 100%);
+            color: white;
+            padding: 15px 20px;
+        }
+        .detail-header h3 {
+            margin: 0;
+            font-size: 16px;
+            font-weight: 500;
+        }
+        .detail-body {
+            padding: 20px;
+        }
+        .detail-section {
+            margin-bottom: 24px;
+        }
+        .detail-section h4 {
+            margin: 0 0 10px 0;
+            font-size: 14px;
+            color: #555;
+            border-bottom: 1px solid #e8e8e8;
+            padding-bottom: 6px;
+        }
+        .detail-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13px;
+        }
+        .detail-table td {
+            padding: 8px;
+            border-bottom: 1px solid #e8e8e8;
+        }
+        .detail-label {
+            color: #8c8c8c;
+            width: 120px;
+            white-space: nowrap;
+        }
+        .detail-value { word-break: break-all; }
+        .detail-value.success { color: #52c41a; }
+        .detail-value.warning { color: #faad14; }
+        .detail-value.error { color: #f5222d; }
+${codeCss}
+    </style>
+</head>
+<body>
+    <div class="detail-card">
+        <div class="detail-header"><h3>${title}</h3></div>
+        <div class="detail-body">
+            <div class="detail-section">
+                <h4>基本信息</h4>
+                <table class="detail-table">${infoRows}</table>
+            </div>
+            ${sectionsHtml}
+        </div>
+    </div>
+</body>
+</html>
+`;
+
+            const blob = new Blob([html], { type: 'text/html' });
+            const urlBlob = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = urlBlob;
+            a.download = `${filenamePrefix}-${filenameTimestamp}.html`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(urlBlob);
+        }
+
+        // 通用代码板块：内容为空时由导出器自动省略
+        function codeSection(title, value) {
+            const content = formatCodeBlock(value);
+            return { title, content: content ? `<pre>${content}</pre>` : '' };
+        }
+
+        // 导出发送请求详情
+        function exportOutboundHistoryDetail(d) {
+            if (!d) return;
+            const timestampDisplay = formatDateTime(d.timestamp);
+            const requestTimeDisplay = formatDateTime(d.request_timestamp);
+            exportHistoryDetailAsHtml({
+                title: '发送请求详情',
+                filenamePrefix: 'outbound-request',
+                filenameTimestamp: (requestTimeDisplay !== '-' ? requestTimeDisplay : timestampDisplay).replace(/[: ]/g, '-'),
+                infoRows: `
+                <tr><td class="detail-label">请求ID</td><td class="detail-value">${escapeCodeText(d.id || '-')}</td></tr>
+                <tr><td class="detail-label">时间戳</td><td class="detail-value">${timestampDisplay}</td></tr>
+                <tr><td class="detail-label">发送时间</td><td class="detail-value">${requestTimeDisplay}</td></tr>
+                <tr><td class="detail-label">请求方法</td><td class="detail-value">${escapeCodeText(d.method || '-')}</td></tr>
+                <tr><td class="detail-label">请求URL</td><td class="detail-value">${escapeCodeText(d.url || '-')}</td></tr>
+                <tr><td class="detail-label">状态码</td><td class="detail-value ${statusValueClass(d.status_code)}">${d.status_code || '-'}</td></tr>
+                <tr><td class="detail-label">响应时间</td><td class="detail-value">${d.duration ? d.duration.toFixed(2) + 'ms' : '-'}</td></tr>
+                <tr><td class="detail-label">模块</td><td class="detail-value">${escapeCodeText(d.module || '-')}</td></tr>
+                <tr><td class="detail-label">是否慢请求</td><td class="detail-value">${d.is_slow ? '是' : '否'}</td></tr>
+                <tr><td class="detail-label">是否错误</td><td class="detail-value">${d.is_error ? '是' : '否'}</td></tr>
+                ${d.error_message ? `<tr><td class="detail-label">错误信息</td><td class="detail-value error">${escapeCodeText(d.error_message)}</td></tr>` : ''}
+            `,
+                sections: [
+                    codeSection('请求头', d.request_headers),
+                    codeSection('请求体', d.request_body),
+                    codeSection('响应头', d.response_headers),
+                    codeSection('响应体', d.response_body)
+                ]
+            });
+        }
+
+        // 导出接收请求详情
+        function exportHttpHistoryDetail(d) {
+            if (!d) return;
+            const timestampDisplay = formatDateTime(d.timestamp);
+            exportHistoryDetailAsHtml({
+                title: '接收请求详情',
+                filenamePrefix: 'http-request',
+                filenameTimestamp: timestampDisplay.replace(/[: ]/g, '-'),
+                infoRows: `
+                <tr><td class="detail-label">请求ID</td><td class="detail-value">${escapeCodeText(d.id || '-')}</td></tr>
+                <tr><td class="detail-label">时间戳</td><td class="detail-value">${timestampDisplay}</td></tr>
+                <tr><td class="detail-label">请求方法</td><td class="detail-value">${escapeCodeText(d.method || '-')}</td></tr>
+                <tr><td class="detail-label">请求路径</td><td class="detail-value">${escapeCodeText(d.path || '-')}</td></tr>
+                <tr><td class="detail-label">查询参数</td><td class="detail-value">${escapeCodeText(d.query_params)}</td></tr>
+                <tr><td class="detail-label">状态码</td><td class="detail-value ${statusValueClass(d.status_code)}">${d.status_code || '-'}</td></tr>
+                <tr><td class="detail-label">响应时间</td><td class="detail-value">${d.duration ? d.duration.toFixed(2) + 'ms' : '-'}</td></tr>
+                <tr><td class="detail-label">客户端IP</td><td class="detail-value">${escapeCodeText(d.client_ip || '-')}</td></tr>
+                <tr><td class="detail-label">User Agent</td><td class="detail-value">${escapeCodeText(d.user_agent || '-')}</td></tr>
+                <tr><td class="detail-label">是否慢请求</td><td class="detail-value">${d.is_slow ? '是' : '否'}</td></tr>
+                <tr><td class="detail-label">是否错误</td><td class="detail-value">${d.is_error ? '是' : '否'}</td></tr>
+                ${d.error_message ? `<tr><td class="detail-label">错误信息</td><td class="detail-value error">${escapeCodeText(d.error_message)}</td></tr>` : ''}
+            `,
+                sections: [
+                    codeSection('请求头', d.request_headers),
+                    codeSection('请求体', d.request_body),
+                    codeSection('响应头', d.response_headers),
+                    codeSection('响应体', d.response_body)
+                ]
+            });
         }
 
         // 精确定位功能
