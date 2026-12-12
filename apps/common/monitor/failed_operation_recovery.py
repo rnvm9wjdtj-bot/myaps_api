@@ -4,15 +4,8 @@ from typing import List
 
 from globalobjects import RemindType, remind_manager
 from apps.common.monitor.models import FailedOperation
-from apps.io_api.utils.db_operation import (
-    db_exec_sql,
-    db_query,
-    db_supsert,
-    db_bupsert,
-    db_delete,
-    call_dbprocdure,
-    db_update_by_index
-)
+# db_operation 延迟 import：db_operation.py 在顶层 import monitor.models → monitor.__init__ →
+# background_checker → failed_operation_recovery，若这里顶层再 import db_operation 就循环了
 from globalobjects import logger as log_config
 from core.settings import LOG_LEVEL
 
@@ -21,16 +14,24 @@ from core.settings import LOG_LEVEL
 logger = log_config.get_logger(__name__, level=LOG_LEVEL)
 
 
-# 函数映射表
-FUNCTION_MAP = {
-    "db_exec_sql": db_exec_sql,
-    "db_query": db_query,
-    "db_supsert": db_supsert,
-    "db_bupsert": db_bupsert,
-    "db_delete": db_delete,
-    "call_dbprocdure": call_dbprocdure,
-    "db_update_by_index": db_update_by_index,
+# 函数名 → db_operation 模块属性名的映射表（运行时再 resolve，避开循环 import）
+_FUNCTION_NAME_TO_ATTR = {
+    "db_exec_sql": "db_exec_sql",
+    "db_query": "db_query",
+    "db_supsert": "db_supsert",
+    "db_bupsert": "db_bupsert",
+    "db_delete": "db_delete",
+    "call_dbprocdure": "call_dbprocdure",
+    "db_update_by_index": "db_update_by_index",
 }
+
+
+def _resolve_db_func(func_name: str):
+    """运行时从 db_operation 模块解析数据库函数（延迟 import 避免循环）"""
+    from apps.io_api.utils import db_operation
+    if func_name not in _FUNCTION_NAME_TO_ATTR:
+        raise ValueError(f"未知函数: {func_name}")
+    return getattr(db_operation, func_name)
 
 
 class FailedOperationRecovery:
@@ -86,10 +87,8 @@ class FailedOperationRecovery:
             op.last_retry_time = datetime.now()
             await op.save()
             
-            # 获取函数
-            func = FUNCTION_MAP.get(op.function_name)
-            if not func:
-                raise ValueError(f"未知函数: {op.function_name}")
+            # 获取函数（延迟解析，避开循环 import；未知函数直接抛 ValueError 由外层兜底）
+            func = _resolve_db_func(op.function_name)
             
             # 反序列化参数
             try:
