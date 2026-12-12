@@ -220,8 +220,10 @@ def event_batch_handler(
                             retry_count += 1
                             current_delay = retry_delay * (2 ** (retry_count - 1))
                             current_delay = min(current_delay, 30.0)
-                            
-                            CLIENT_LOGGER.warning_msg(
+
+                            # 重试属自愈中间态，归 INFO（与 db_manager 重试层降噪口径一致），
+                            # WARNING+ 只留需要行动的结果：重试耗尽由下方 ERROR 兜底
+                            CLIENT_LOGGER.info(
                                 f"{actual_description} 检测到死锁，第{retry_count}次重试中...",
                                 f"等待{current_delay:.1f}秒后重试"
                             )
@@ -232,6 +234,10 @@ def event_batch_handler(
                 if last_exception is not None:
                     e = last_exception
                     CLIENT_LOGGER.error(f"{actual_description} 执行出错: {str(e)}")
+                    # 标记异常已记录过带业务上下文的 ERROR，供最外层兜底
+                    # （core/lifespan.handle_redis_event）识别后降级为 DEBUG，
+                    # 避免同一异常产生两条重复 ERROR
+                    e._event_error_logged = True
                     if error_handler is not None:
                         CLIENT_LOGGER.info(f"尝试使用 {error_handler} 进行错误捕获处理。。。")
                         if isinstance(error_handler, str):

@@ -964,7 +964,14 @@ async def lifespan(app):
             else:
                 log_config.debug(f"⚠️ 未找到事件处理器: {event_handler_name}")
         except Exception as e:
-            log_config.error(f"处理 Redis 事件 {event_type} 时出错: {e}")
+            # event_batch_handler 装饰器（project_files/_base.py）重试耗尽后已记录过
+            # 带业务上下文的 ERROR 并在异常上打 _event_error_logged 标记，
+            # 此处降级为 DEBUG，避免同一异常产生两条重复 ERROR；
+            # 未标记的异常（如未被装饰器包装的处理器）仍按 ERROR 兜底记录
+            if getattr(e, '_event_error_logged', False):
+                log_config.debug(f"处理 Redis 事件 {event_type} 出错（已由事件处理器记录）: {e}")
+            else:
+                log_config.error(f"处理 Redis 事件 {event_type} 时出错: {e}")
 
     async def cleanup_expired_events():
         """定期清理过期事件"""
