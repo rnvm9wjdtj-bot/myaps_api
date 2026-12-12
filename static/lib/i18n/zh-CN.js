@@ -566,7 +566,7 @@ window.__i18n_zh_CN__ = {
     // ================================================================================
     
     // ============ 应用标题 ============
-    'mds.app.title': 'MasterDataStaging',
+    'mds.app.title': 'MasterDataStaging For MyAPS',
     'mds.app.guide': '操作指引',
     'mds.app.apiDoc': 'API文档',
     

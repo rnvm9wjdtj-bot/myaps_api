@@ -15,7 +15,7 @@
 <body>
     <nav class="navbar navbar-expand-lg navbar-dark bg-primary mb-2">
         <div class="container-fluid">
-            <a class="navbar-brand font-monospace" href="/mds"><i class="bi bi-clipboard-data"></i> <span data-i18n="mds.app.title">MasterDataStaging</span></a>
+            <a class="navbar-brand font-monospace" href="/mds"><i class="bi bi-clipboard-data"></i> <span data-i18n="mds.app.title">MasterDataStaging For MyAPS</span></a>
             <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
                 <span class="navbar-toggler-icon"></span>
             </button>
@@ -251,6 +251,11 @@
     </div>
 
     <script src="/static/lib/bootstrap/bootstrap.bundle.min.js"></script>
+    <script>
+        // 按模块路由命名窗口，确保首页卡片点击时能复用已打开的模块页
+        var _route = location.pathname.replace(/^\/mds\/?/, '').replace(/\/.*$/, '');
+        if (_route) window.name = 'mds-' + _route;
+    </script>
     <!-- i18n国际化支持 -->
     <script src="/static/lib/i18n/i18n.js"></script>
     <script src="/static/lib/i18n/zh-CN.js"></script>

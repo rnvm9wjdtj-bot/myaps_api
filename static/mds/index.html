@@ -3,13 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>MasterDataStaging</title>
+    <title>MasterDataStaging For MyAPS</title>
     <link rel="icon" type="image/png" sizes="64x64" href="/static/mds/favicon.png">
     <link rel="icon" type="image/png" sizes="32x32" href="/static/mds/favicon-32x32.png">
     <link rel="icon" type="image/svg+xml" href="/static/mds/favicon.svg">
     <link href="/static/lib/bootstrap/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="/static/mds/css/bootstrap-icons.css">
     <script src="/static/lib/bootstrap/bootstrap.bundle.min.js"></script>
+    <script>window.name = 'mds-main';</script>
     <style>
         body {
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
@@ -117,10 +118,10 @@
 <body>
     <div class="container py-5">
         <div class="text-center text-white mb-5">
-            <h1 class="mb-2 font-monospace" data-i18n="mds.app.title">MasterDataStaging</h1>
+            <h1 class="mb-2 font-monospace" data-i18n="mds.app.title">MasterDataStaging For MyAPS</h1>
             <!-- <p class="mb-2 opacity-75">主数据管理与数据质量控制平台</p> -->
             <div class="mt-2 d-flex justify-content-center align-items-center">
-                <a href="/mds/user-guide" class="header-link me-3" target="_blank">
+                <a href="/mds/user-guide" class="header-link me-3" target="mds-guide">
                     <i class="bi bi-book"></i> <span data-i18n="mds.app.guide">操作指引</span>
                 </a>
                 <a href="/docs" class="header-link me-3">

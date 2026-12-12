@@ -58,7 +58,7 @@ def render_mds_index():
     for module in modules_config:
         card = f'''
                 <div class="col-12 col-sm-6 col-md-4 col-lg-3">
-                    <a href="/mds/{module["route"]}" class="card-nav-link" target="_blank">
+                    <a href="/mds/{module["route"]}" class="card-nav-link" target="mds-{module["route"]}">
                         <div class="card-nav">
                             <div class="card-nav-badge" data-badge-table="{module["table_name"]}"></div>
                             <div class="card-nav-icon" style="background: linear-gradient(135deg, {module["gradient"][0]}, {module["gradient"][1]});">

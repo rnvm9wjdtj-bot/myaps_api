@@ -565,7 +565,7 @@ window.__i18n_en_US__ = {
     // ================================================================================
     
     // ============ App Title ============
-    'mds.app.title': 'MasterDataStaging',
+    'mds.app.title': 'MasterDataStaging For MyAPS',
     'mds.app.guide': 'User Guide',
     'mds.app.apiDoc': 'API Docs',
     

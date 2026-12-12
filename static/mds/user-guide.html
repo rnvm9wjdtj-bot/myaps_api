@@ -3,8 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>操作指引 - 数据清洗管理系统</title>
-    <link rel="icon" type="image/png" href="/static/swagger/favicon.png">
+    <title>UserGuide - MDS</title>
+    <link rel="icon" type="image/png" sizes="64x64" href="/static/mds/favicon.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/mds/favicon-32x32.png">
+    <link rel="icon" type="image/svg+xml" href="/static/mds/favicon.svg">
     <link href="/static/lib/bootstrap/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="/static/mds/css/bootstrap-icons.css">
     <style>
@@ -151,8 +153,8 @@
 <body>
     <nav class="navbar navbar-expand-lg navbar-dark bg-primary mb-4">
         <div class="container">
-            <a class="navbar-brand" href="/mds" target="_blank">
-                <i class="bi bi-clipboard-data"></i> 数据清洗管理系统
+            <a class="navbar-brand font-monospace" href="/mds" target="mds-main">
+                <i class="bi bi-clipboard-data"></i> MasterDataStaging For MyAPS
             </a>
             <span class="navbar-text text-white">
                 <i class="bi bi-book"></i> 操作指引
@@ -172,10 +174,14 @@
     </div>
 
     <footer class="text-center py-4 mt-4">
-        <small class="text-muted">数据清洗管理系统 v1.0</small>
+        <small class="text-muted font-monospace">MasterDataStaging For MyAPS</small>
     </footer>
 
     <script src="/static/lib/marked.min.js"></script>
+    <script>
+        // 命名本窗口，确保首页指引链接点击时能复用已打开的指引页
+        window.name = 'mds-guide';
+    </script>
     <script>
         document.addEventListener('DOMContentLoaded', function() {
             fetch('/static/mds/docs/user-guide.md')
