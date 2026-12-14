@@ -4,7 +4,7 @@ from re import A
 
 import requests, uuid, asyncio, json, httpx
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Dict, Union, Optional, Tuple
 
 from contextlib import asynccontextmanager
@@ -59,6 +59,10 @@ _SAP_MAX_RETRIES = 3
 _SAP_RETRY_BACKOFF = 1.0
 _SAP_CONNECT_TIMEOUT = 15
 _SAP_READ_TIMEOUT = 170
+# 投料分批拉取：批间间隔（秒），节流防止压垮 SAP 网关
+_SAP_INPUT_BATCH_INTERVAL = 1.5
+# 投料分批拉取：单批次协程超时（秒）
+_SAP_INPUT_BATCH_TIMEOUT = 180
 
 
 async def _sap_get_with_retry(url: str, headers: dict):
@@ -281,10 +285,25 @@ class StockManager:
     """库存数据管理：SAP库存 + MTO + MI投料全量同步"""
 
     @staticmethod
+    def _split_month_ranges(i_datum_f: str, i_datum_t: str) -> List[Tuple[str, str]]:
+        """将YYYYMMDD日期区间按自然月切分为不重叠的子区间列表（投料分批拉取用）"""
+        ranges = []
+        cur = datetime.strptime(i_datum_f, '%Y%m%d')
+        end = datetime.strptime(i_datum_t, '%Y%m%d')
+        while cur <= end:
+            month_end = (cur.replace(day=1) + relativedelta(months=1)) - timedelta(days=1)
+            seg_end = min(month_end, end)
+            ranges.append((cur.strftime('%Y%m%d'), seg_end.strftime('%Y%m%d')))
+            cur = seg_end + timedelta(days=1)
+        return ranges
+
+    @staticmethod
     async def get_sap_input_stock() -> Optional[pd.DataFrame]:
         """
         从SAP获取生产投料数据(全量)，视为一般库存ST。
         起始时间: MO工单最早创建时间；截止时间: 当天。
+        区间按自然月分批拉取（单批耗时恒定，规避区间随时间增长导致的SAP超时）；
+        行级过滤与符号赋值逐批执行，跨批concat后统一聚合（sum满足结合律，与一次全量拉取语义等价）。
         白名单过滤: AUFNR不在MO白名单的MI数据剔除。
         """
         try:
@@ -316,14 +335,15 @@ class StockManager:
 
         now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
-        async def fetch_input_data_async():
+        async def fetch_input_range(f: str, t: str) -> pd.DataFrame:
+            """拉取单个自然月区间的投料明细，做行级过滤与字段赋值（聚合由调用方跨批统一执行）"""
             resp = await _sap_get_with_retry(
                 url=sap_url1,
                 headers={
                     'interface': 'order_material_input',
                     'werks': werks,
-                    'i_datum_f': i_datum_f,
-                    'i_datum_t': i_datum_t,
+                    'i_datum_f': f,
+                    'i_datum_t': t,
                 },
             )
             response = resp.json()
@@ -342,7 +362,7 @@ class StockManager:
             df = df[df['aufnr'].isin(mo_whitelist)]
             filtered = before - len(df)
             if filtered > 0:
-                CLIENT_LOGGER.info("生产投料同步", f"白名单过滤: 剔除{filtered}条(AUFNR不在MO白名单)")
+                CLIENT_LOGGER.info("生产投料同步", f"白名单过滤: 剔除{filtered}条(AUFNR不在MO白名单)", f"区间{f}~{t}")
             if df.empty:
                 return pd.DataFrame()
             # avail_qty 符号规则：为防止接口返回的 menge 符号不可靠（261/262 均可能带负号），
@@ -361,30 +381,44 @@ class StockManager:
             df['category'] = ''
             df['create_date'] = now_str
             df['itemno'] = pdv.ITEMNO
-            df = (df
-                  .groupby(['supplyno'], as_index=False)
-                  .agg({
-                      'materialno': 'first', 'avail_qty': 'sum', 'type': 'first',
-                      'avail_date': 'first', 'dt_req': 'first', 'priority': 'first',
-                      'status': 'first', 'category': 'first', 'create_date': 'first', 'itemno': 'first',
-                  }))
             return df
 
-        try:
-            df_input = await asyncio.wait_for(fetch_input_data_async(), timeout=180)
-        except asyncio.TimeoutError:
-            CLIENT_LOGGER.fail("生产投料同步", "获取SAP投料数据超时", "超过180秒")
-            return None
-        except Exception as e:
-            CLIENT_LOGGER.fail("生产投料同步", "获取SAP投料数据失败", str(e))
+        # 分批拉取（fail-fast：任一批失败/超时则整体放弃，保持全量替换ST的完整性语义）
+        month_ranges = StockManager._split_month_ranges(i_datum_f, i_datum_t)
+        total_batches = len(month_ranges)
+        frames: List[pd.DataFrame] = []
+        for idx, (f, t) in enumerate(month_ranges, start=1):
+            if idx > 1:
+                await asyncio.sleep(_SAP_INPUT_BATCH_INTERVAL)
+            try:
+                df_part = await asyncio.wait_for(
+                    fetch_input_range(f, t), timeout=_SAP_INPUT_BATCH_TIMEOUT,
+                )
+            except asyncio.TimeoutError:
+                CLIENT_LOGGER.fail("生产投料同步", "分批拉取投料数据超时", f"批次{idx}/{total_batches}, 区间{f}~{t}, 超过{_SAP_INPUT_BATCH_TIMEOUT}秒")
+                return None
+            except Exception as e:
+                CLIENT_LOGGER.fail("生产投料同步", "分批拉取投料数据失败", f"批次{idx}/{total_batches}, 区间{f}~{t}: {e}")
+                return None
+            if df_part.empty:
+                continue
+            frames.append(df_part)
+            CLIENT_LOGGER.info("生产投料同步", f"批次{idx}/{total_batches}拉取完成", f"区间{f}~{t}, {len(df_part)}条")
+
+        if not frames:
+            CLIENT_LOGGER.info("生产投料同步", f"区间{i_datum_f}~{i_datum_t}无投料数据", f"共{total_batches}批")
             return None
 
-        if df_input.empty:
-            CLIENT_LOGGER.info("生产投料同步", f"区间{i_datum_f}~{i_datum_t}无投料数据")
-            return None
+        # 跨批统一聚合：avail_qty求和满足结合律，与一次全量拉取后聚合等价
+        df_input = (pd.concat(frames, ignore_index=True)
+                    .groupby(['supplyno'], as_index=False)
+                    .agg({
+                        'materialno': 'first', 'avail_qty': 'sum', 'type': 'first',
+                        'avail_date': 'first', 'dt_req': 'first', 'priority': 'first',
+                        'status': 'first', 'category': 'first', 'create_date': 'first', 'itemno': 'first',
+                    }))
 
-
-        CLIENT_LOGGER.success("生产投料同步", f"获取{len(df_input)}条投料虚拟库存", f"区间{i_datum_f}~{i_datum_t}, 白名单{len(mo_whitelist)}个")
+        CLIENT_LOGGER.success("生产投料同步", f"获取{len(df_input)}条投料虚拟库存", f"区间{i_datum_f}~{i_datum_t}, 白名单{len(mo_whitelist)}个, 共{total_batches}批")
         return df_input
 
     @staticmethod
