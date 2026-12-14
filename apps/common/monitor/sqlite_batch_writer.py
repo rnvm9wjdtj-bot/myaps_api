@@ -189,8 +189,17 @@ class BatchedSQLiteWriter:
 
         while True:
             try:
-                async with _SQLITE_WRITE_LOCK:
+                if _MUTEX_PATCH_INSTALLED:
+                    # patch 已安装：acquire_connection 入口已自动持全局锁。这里若再
+                    # 显式持有 _SQLITE_WRITE_LOCK 会导致同一协程二次 acquire（asyncio.Lock
+                    # 不可重入）而死锁，故不再显式持锁。
                     await self._bulk_save(batch)
+                else:
+                    # patch 未安装（极少数导入失败场景）：回退到显式持锁，保留原有的
+                    # 进程内写互斥保护，避免 database is locked 回归（此时 VACUUM 仍
+                    # 显式持锁，两者通过同一把锁互斥）。
+                    async with _SQLITE_WRITE_LOCK:
+                        await self._bulk_save(batch)
 
                 self._written_total += len(batch)
                 return
@@ -220,6 +229,92 @@ class BatchedSQLiteWriter:
 # ---------------------------------------------------------------------------
 # 两个预构建的全局写入器单例
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Monkey-patch：给 SqliteClient.acquire_connection 包一层全局互斥锁
+# ---------------------------------------------------------------------------
+#
+# 为什么需要：Tortoise SqliteClient 只有一个 self._lock（asyncio.Lock）串行化
+# 自身 Connection 的使用。但 VACUUM 等绕过 ORM 的原生 sqlite3.connect 会创建
+# 独立的 Connection，完全不受 self._lock 保护 —— 两个 Connection 竞争同一个
+# 文件级锁 → database locked。
+#
+# 之前的方案是让 VACUUM 显式持有 _SQLITE_WRITE_LOCK，同时让 writer 的 flush
+# 也持有它。但 storage.clean_old_data DELETE、FailedOperationRecovery save、
+# logger DatabaseHandler bulk_create 这些 ORM 写入路径不走 _SQLITE_WRITE_LOCK，
+# 只走 Tortoise 内部的 self._lock —— 两套独立锁完全不互斥。
+#
+# 本方案把 _SQLITE_WRITE_LOCK 包到 acquire_connection 入口，所有 ORM 调用
+# 自动获取进程内互斥；VACUUM 继续显式持有 _SQLITE_WRITE_LOCK —— 这样整个
+# 进程内对这个 SQLite 文件的所有读写（不管走 ORM 还是原生连接）最终都串行化。
+# ---------------------------------------------------------------------------
+
+_ORIGINAL_ACQUIRE_CONNECTION = None
+# patch 是否已成功安装（供 BatchedSQLiteWriter 决定是否需要回退到显式持锁）
+_MUTEX_PATCH_INSTALLED = False
+
+
+class _MutexedConnectionWrapper:
+    """ConnectionWrapper 外层再包一层全局进程内互斥锁。
+
+    加锁顺序约束（关键，勿改）：必须先获取 inner（Tortoise 的 parent /
+    transaction-wrapper 连接锁），再获取 _SQLITE_WRITE_LOCK（全局锁）。
+    原因：SqliteTransactionContext.__aenter__ 会先持 parent 锁，事务内语句再经本
+    包装器取锁；若这里反过来「先全局后 parent」，事务与普通操作并发时会出现
+    parent↔global 反向加锁而死锁（已用脚本复现）。统一为 parent → global 即消除。
+    """
+
+    def __init__(self, inner_wrapper):
+        self._inner = inner_wrapper
+
+    async def __aenter__(self):
+        # 1) 先取 Tortoise 连接锁（parent / transaction-wrapper），返回底层 connection
+        conn = await self._inner.__aenter__()
+        # 2) 再取全局进程内互斥锁
+        try:
+            await _SQLITE_WRITE_LOCK.acquire()
+        except BaseException:
+            # 必须捕获 BaseException：asyncio.CancelledError 是 BaseException 子类，
+            # 用 except Exception 会漏捕，导致已持有的 inner 锁泄漏 → 整进程永久死锁。
+            await self._inner.__aexit__(None, None, None)
+            raise
+        return conn
+
+    async def __aexit__(self, *args):
+        try:
+            await self._inner.__aexit__(*args)
+        finally:
+            # finally 保证全局锁一定释放（全局锁泄漏后果最严重）
+            _SQLITE_WRITE_LOCK.release()
+
+
+def install_sqlite_mutex_patch() -> None:
+    """在 lifespan startup 调用，patch SqliteClient.acquire_connection
+
+    幂等 —— 重复调用不会覆盖原始方法。
+    """
+    global _ORIGINAL_ACQUIRE_CONNECTION, _MUTEX_PATCH_INSTALLED
+    if _ORIGINAL_ACQUIRE_CONNECTION is not None:
+        _MUTEX_PATCH_INSTALLED = True
+        return
+    try:
+        from tortoise.backends.sqlite.client import SqliteClient
+    except ImportError as e:
+        logger.error(f"安装 SQLite 互斥锁 patch 失败：无法导入 SqliteClient: {e}")
+        return
+
+    _ORIGINAL_ACQUIRE_CONNECTION = SqliteClient.acquire_connection
+
+    def _patched_acquire_connection(self):
+        # original 返回 Tortoise 内部的 ConnectionWrapper（持 self._lock）
+        # 我们再包一层 _MutexedConnectionWrapper（持 _SQLITE_WRITE_LOCK）
+        inner = _ORIGINAL_ACQUIRE_CONNECTION(self)
+        return _MutexedConnectionWrapper(inner)
+
+    SqliteClient.acquire_connection = _patched_acquire_connection
+    _MUTEX_PATCH_INSTALLED = True
+    logger.info("SQLite 互斥锁 patch 已安装（所有 ORM 调用自动持全局锁）")
+
 
 async def _bulk_save_api_requests(items: List[Dict[str, Any]]) -> int:
     """写入 APIRequest 表（HTTP 入站请求），按 request_id 去重（已存在则跳过）"""

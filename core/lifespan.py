@@ -620,6 +620,16 @@ async def lifespan(app):
     except Exception as e:
         log_config.error(f"❌ SQLite 监控表检查异常: {e}")
 
+    # 安装 SQLite 全局互斥锁 patch（在 writer 启动之前）
+    # 让所有走 SqliteClient 的 ORM 调用自动持有同一把锁，与绕过 ORM 的
+    # 原生 sqlite3.connect（如 VACUUM）进程内完全互斥，彻底消除
+    # database is locked 问题。
+    try:
+        from apps.common.monitor.sqlite_batch_writer import install_sqlite_mutex_patch
+        install_sqlite_mutex_patch()
+    except Exception as e:
+        log_config.warning(f"⚠️ SQLite 互斥锁 patch 安装失败: {e}")
+
     # 启动 SQLite 批量写入器消费者（单协程串行 flush，消除 database is locked）
     log_config.info("启动 SQLite 监控批量写入器...")
     try:
