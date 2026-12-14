@@ -542,12 +542,41 @@ async def push_pr(period: int = 30, groupdates: List[str] | str = None):
 
         # 全局节流：保证任意两次请求间隔 >= batch_interval（下游查重落库需要时间）
         next_allowed = asyncio.get_running_loop().time()
+        single_interval = 1.0  # 单条降级发送间隔（秒）：触发降级时下游查重通常已命中，竞态窗口小，可缩短间隔
+
+        async def send_single(batch_num: int, rec: dict) -> tuple[int, int]:
+            """单条降级发送，返回 (成功数, 失败数)。唯一约束冲突视为记录已存在=成功。"""
+            nonlocal next_allowed
+            try:
+                # 降级单条同样走全局节流，避免条间查重竞态
+                now = asyncio.get_running_loop().time()
+                wait = next_allowed - now
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                    now = next_allowed
+                next_allowed = now + single_interval
+
+                result = await async_post_to_srm(url, {"demand_plan": [rec]})
+                body = result.get("body", {})
+                status = body.get("status", "").lower()
+                message = str(body.get("message", ""))
+                if status == "success":
+                    return (1, 0)
+                if "约束" in message:
+                    # 竞态另一方已落库，该记录实际已存在，视为成功（version 每次运行新生成，不降级归类会导致永久失败）
+                    CLIENT_LOGGER.info(f"批次 {batch_num} 单条降级", f"记录已存在(唯一约束冲突视为成功): {str(result)[:150]}")
+                    return (1, 0)
+                CLIENT_LOGGER.fail(f"批次 {batch_num} 单条推送失败", f"响应异常: {str(result)[:200]}, 数据: {json.dumps(rec, ensure_ascii=False, default=str)[:200]}")
+                return (0, 1)
+            except Exception as e:
+                CLIENT_LOGGER.fail(f"批次 {batch_num} 单条推送失败", f"请求异常: {str(e)[:100]}, 数据: {json.dumps(rec, ensure_ascii=False, default=str)[:200]}")
+                return (0, 1)
 
         async def send_batch(batch_num: int, batch_data: list) -> tuple[int, int]:
             """发送单个批次，返回 (成功数, 失败数)"""
             nonlocal next_allowed
             batch_count = len(batch_data)
-            
+
             async with semaphore:  # 控制并发
                 # 请求节流：等到允许发送的时间再发送
                 if batch_interval > 0:
@@ -557,42 +586,54 @@ async def push_pr(period: int = 30, groupdates: List[str] | str = None):
                         await asyncio.sleep(wait)
                         now = next_allowed
                     next_allowed = now + batch_interval
-                
+
                 for attempt in range(1 + max_retries):
                     try:
                         CLIENT_LOGGER.info(f"推送批次 {batch_num}", f"发送{batch_count}条数据" + (f"（第{attempt + 1}次尝试）" if attempt > 0 else ""))
-                        
+
                         result = await async_post_to_srm(url, {"demand_plan": batch_data})
-                        
+
                         if result.get("body", {}).get("status", "").lower() == "success":
                             CLIENT_LOGGER.success(f"批次 {batch_num} 推送成功", f"成功{batch_count}条")
                             return (batch_count, 0)
+
+                        # 业务失败（含唯一约束冲突）：降级单条发送，防止一条数据污染整批。
+                        # 仅对明确的 error 响应降级；超时场景对端可能已落库整批，不降级避免重复推送。
+                        CLIENT_LOGGER.warning(f"批次 {batch_num} 推送失败，降级单条发送", f"响应状态异常: {str(result)[:300]}")
+                        ok = fail = 0
+                        for rec in batch_data:
+                            s, f = await send_single(batch_num, rec)
+                            ok += s
+                            fail += f
+                        if fail == 0:
+                            CLIENT_LOGGER.success(f"批次 {batch_num} 单条降级完成", f"成功{ok}条")
                         else:
-                            CLIENT_LOGGER.fail(f"批次 {batch_num} 推送失败", f"响应状态异常: {result}")
-                            return (0, batch_count)
-                        
+                            CLIENT_LOGGER.fail(f"批次 {batch_num} 单条降级后仍有失败", f"成功{ok}条, 失败{fail}条")
+                        return (ok, fail)
+
                     except httpx.TimeoutException:
                         if attempt < max_retries:
                             CLIENT_LOGGER.warning(f"批次 {batch_num} 超时重试", f"第{attempt + 1}次超时，准备重试")
                             await asyncio.sleep(1.0)
                         else:
-                            CLIENT_LOGGER.fail(f"批次 {batch_num} 推送失败", f"重试{max_retries}次后仍超时", f"超时时间: {config['timeout']}秒")
+                            CLIENT_LOGGER.warning(f"批次 {batch_num} 推送失败", f"重试{max_retries}次后仍超时, 跳过降级(对端可能已落库), 超时时间: {config['timeout']}秒")
                             return (0, batch_count)
-                    
+
                     except Exception as e:
                         if attempt < max_retries:
                             CLIENT_LOGGER.warning(f"批次 {batch_num} 连接异常重试", f"第{attempt + 1}次异常: {str(e)[:100]}，准备重试")
                             await asyncio.sleep(1.0)
                         else:
-                            CLIENT_LOGGER.fail(f"批次 {batch_num} 推送失败", f"重试{max_retries}次后仍连接异常: {str(e)}")
+                            CLIENT_LOGGER.warning(f"批次 {batch_num} 推送失败", f"重试{max_retries}次后仍连接异常: {str(e)}")
                             return (0, batch_count)
-            
+
             return (0, batch_count)  # 兜底返回
-        
+
         # 并发执行所有批次（总超时保护）
         tasks = [send_batch(batch_num, batch_data) for batch_num, batch_data in batches]
         throttle_time = (len(batches) - 1) * batch_interval if batch_interval > 0 else 0  # 节流等待总时长
-        total_timeout = config["timeout"] * len(batches) / max_concurrent + throttle_time + 60  # 总超时 = 单批超时 × 批次数 / 并发数 + 节流等待 + 缓冲时间
+        fallback_time = len(batches) * batch_size * single_interval  # 降级单条的最坏节流耗时
+        total_timeout = config["timeout"] * len(batches) / max_concurrent + throttle_time + fallback_time + 60  # 总超时 = 单批超时 × 批次数 / 并发数 + 节流等待 + 降级耗时 + 缓冲时间
         try:
             results = await asyncio.wait_for(
                 asyncio.gather(*tasks, return_exceptions=True),
