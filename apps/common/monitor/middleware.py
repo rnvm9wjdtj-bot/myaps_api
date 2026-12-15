@@ -85,6 +85,7 @@ class HTTPMetricsCollector:
         self._stats = {
             "total_requests": 0,
             "total_errors": 0,
+            "total_server_errors": 0,
             "total_slow_requests": 0,
             "path_stats": defaultdict(lambda: {
                 "count": 0,
@@ -161,6 +162,8 @@ class HTTPMetricsCollector:
             self._stats["total_requests"] += 1
             if request_info["is_error"]:
                 self._stats["total_errors"] += 1
+            if status_code >= 500:
+                self._stats["total_server_errors"] += 1
             if request_info["is_slow"]:
                 self._stats["total_slow_requests"] += 1
 
@@ -223,9 +226,13 @@ class HTTPMetricsCollector:
             "summary": {
                 "total_requests": self._stats["total_requests"],
                 "total_errors": self._stats["total_errors"],
+                "total_server_errors": self._stats["total_server_errors"],
                 "total_slow_requests": self._stats["total_slow_requests"],
                 "error_rate": round(
                     self._stats["total_errors"] / self._stats["total_requests"] * 100, 2
+                ) if self._stats["total_requests"] > 0 else 0,
+                "server_error_rate": round(
+                    self._stats["total_server_errors"] / self._stats["total_requests"] * 100, 2
                 ) if self._stats["total_requests"] > 0 else 0,
                 "avg_response_time": avg_response_time,
                 "requests_per_minute": self._calculate_rpm(),
@@ -296,6 +303,7 @@ class HTTPMetricsCollector:
         self._stats = {
             "total_requests": 0,
             "total_errors": 0,
+            "total_server_errors": 0,
             "total_slow_requests": 0,
             "path_stats": defaultdict(lambda: {
                 "count": 0,

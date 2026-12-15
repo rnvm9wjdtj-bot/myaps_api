@@ -477,13 +477,15 @@ class MonitorService:
         try:
             http_metrics = await self.get_http_metrics()
             summary = http_metrics.get("summary", {})
-            error_rate = summary.get("error_rate", 0)
-            if error_rate < 5:
-                checks["http"] = {"status": "healthy", "message": f"HTTP 服务正常 (错误率: {error_rate}%)"}
+            # 健康检查只统计 5xx 服务端错误：4xx（如 422 数据校验失败）属调用方问题，
+            # 不计入系统异常口径；监控列表展示仍用 error_rate（>=400）
+            server_error_rate = summary.get("server_error_rate", 0)
+            if server_error_rate < 5:
+                checks["http"] = {"status": "healthy", "message": f"HTTP 服务正常 (服务端错误率: {server_error_rate}%)"}
                 healthy_count += 1
             else:
-                checks["http"] = {"status": "warning", "message": f"HTTP 错误率较高: {error_rate}%"}
-                self._add_alert("warning", f"HTTP 错误率较高: {error_rate}%", "http")
+                checks["http"] = {"status": "warning", "message": f"HTTP 服务端错误率较高: {server_error_rate}%"}
+                self._add_alert("warning", f"HTTP 服务端错误率较高: {server_error_rate}%", "http")
             total_count += 1
         except Exception as e:
             error_msg = f"HTTP 检查失败: {str(e)}"

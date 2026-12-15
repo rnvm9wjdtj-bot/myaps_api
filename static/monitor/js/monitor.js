@@ -1327,8 +1327,12 @@ function updateHTTPDisplay(data) {
     getElement('http-rpm').textContent = summary.requests_per_minute || 0;
 
     // 更新徽章
+    // 徽章口径与顶部系统状态一致，只看服务端错误率（5xx），
+    // 4xx（如 422 数据校验失败）属调用方问题，不触发徽章变黄/变红。
+    // 注意：取后端 summary.server_error_rate（进程启动以来的累计口径），
+    // 不能用下方本地重算的 summary——它由 recent_requests 重算而来，无此字段
     const badge = getElement('http-badge');
-    const errorRateValue = summary.error_rate || 0;
+    const errorRateValue = data.summary?.server_error_rate ?? 0;
     if (errorRateValue < 1) {
         badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '正常';
         badge.className = 'badge healthy';
