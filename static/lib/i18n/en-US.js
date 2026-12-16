@@ -46,8 +46,8 @@ window.__i18n_en_US__ = {
     'monitor.card.event_deduplicator': 'Event Deduplicator',
     
     // ============ Metrics ============
-    'monitor.metric.cpu': 'CPU Usage',
-    'monitor.metric.memory': 'Memory Usage',
+    'monitor.metric.cpu': 'System CPU Usage',
+    'monitor.metric.memory': 'System Memory Usage',
     'monitor.metric.threads': 'Threads',
     'monitor.metric.uptime': 'Uptime',
     'monitor.metric.total_connections': 'Total Connections',
@@ -314,8 +314,9 @@ window.__i18n_en_US__ = {
     'monitor.chart.no_trend': 'No trend data',
     'monitor.chart.redis_connections': 'Redis Connection Pool Usage',
     'monitor.chart.redis_buffer': 'Redis Buffer Size Changes',
-    'monitor.chart.cpu': 'CPU',
-    'monitor.chart.memory': 'Memory',
+    'monitor.chart.cpu': 'System CPU',
+    'monitor.chart.memory': 'System Memory',
+    'monitor.chart.process_memory': 'Process Memory',
     'monitor.chart.upload': 'Upload',
     'monitor.chart.download': 'Download',
     'monitor.chart.cpu_memory_axis': 'CPU / Memory (%)',

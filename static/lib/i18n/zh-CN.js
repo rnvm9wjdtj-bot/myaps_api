@@ -47,8 +47,8 @@ window.__i18n_zh_CN__ = {
     'monitor.card.event_deduplicator': '事件去重器',
     
     // ============ 指标标签 ============
-    'monitor.metric.cpu': 'CPU 使用率',
-    'monitor.metric.memory': '内存使用',
+    'monitor.metric.cpu': '系统 CPU 使用率',
+    'monitor.metric.memory': '系统内存使用',
     'monitor.metric.threads': '线程数',
     'monitor.metric.uptime': '运行时间',
     'monitor.metric.total_connections': '总连接数',
@@ -315,8 +315,9 @@ window.__i18n_zh_CN__ = {
     'monitor.chart.no_trend': '无趋势数据',
     'monitor.chart.redis_connections': 'Redis 连接池使用情况',
     'monitor.chart.redis_buffer': 'Redis 缓冲大小变化',
-    'monitor.chart.cpu': 'CPU',
-    'monitor.chart.memory': '内存',
+    'monitor.chart.cpu': '系统 CPU',
+    'monitor.chart.memory': '系统内存',
+    'monitor.chart.process_memory': '进程内存',
     'monitor.chart.upload': '上传',
     'monitor.chart.download': '下载',
     'monitor.chart.cpu_memory_axis': 'CPU / 内存 (%)',

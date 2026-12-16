@@ -11,9 +11,11 @@ from datetime import datetime
 
 class MemoryMetrics(BaseModel):
     """内存指标"""
-    rss: float = Field(description="实际使用内存 (MB)")
-    vms: float = Field(description="虚拟内存 (MB)")
-    percent: float = Field(description="内存使用百分比")
+    rss: float = Field(description="进程实际使用内存 (MB)")
+    vms: float = Field(description="进程虚拟内存 (MB)")
+    percent: float = Field(description="系统内存使用百分比")
+    used: float = Field(description="系统已用内存 (MB)")
+    total: float = Field(description="系统总内存 (MB)")
 
 
 class CPUMetrics(BaseModel):

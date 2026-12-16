@@ -929,11 +929,13 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     cpuBar.style.width = `${Math.min(cpuValue, 100)}%`;
     cpuBar.className = `progress-fill ${getProgressClass(cpuValue)}`;
 
-    // 内存
-    const memValue = data.memory?.rss || 0;
+    // 内存（系统口径，与告警阈值一致；进程RSS/总内存放tooltip供参考）
+    const memValue = data.memory?.used || 0;
     const memPercent = data.memory?.percent || 0;
+    const memUsageEl = getElement('memory-usage');
+    memUsageEl.textContent = `${memValue} M`;
+    memUsageEl.title = `进程RSS: ${data.memory?.rss ?? '--'} M / 总内存: ${data.memory?.total ?? '--'} M`;
     getElement('memory-percent').textContent = `${memPercent}%`;
-    getElement('memory-usage').textContent = `${memValue} M`;
     const memBar = getElement('memory-bar');
     memBar.style.width = `${Math.min(memPercent, 100)}%`;
     memBar.className = `progress-fill ${getProgressClass(memPercent)}`;
@@ -944,8 +946,9 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     // 运行时间
     getElement('uptime-value').textContent = formatUptime(data.uptime || 0);
 
-    // 更新图表（包含网络带宽）
-    updateResourceChart(cpuValue, memPercent, networkUpload, networkDownload);
+    // 更新图表（包含网络带宽，叠加进程内存RSS占比）
+    const procMemPercent = data.memory?.total > 0 ? (data.memory.rss / data.memory.total * 100) : 0;
+    updateResourceChart(cpuValue, memPercent, networkUpload, networkDownload, procMemPercent);
 
     // 更新徽章
     const badge = getElement('resource-badge');
@@ -1002,7 +1005,7 @@ function initResourceChart() {
             labels: [],
             datasets: [
                 {
-                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.cpu') : 'CPU',
+                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.cpu') : '系统 CPU',
                     data: [],
                     borderColor: '#d39102ff',
                     backgroundColor: 'rgba(184, 134, 11, 0.1)',
@@ -1011,11 +1014,20 @@ function initResourceChart() {
                     yAxisID: 'y'
                 },
                 {
-                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.memory') : '内存',
+                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.memory') : '系统内存',
                     data: [],
                     borderColor: '#9932cc',
                     backgroundColor: 'rgba(153, 50, 204, 0.1)',
                     fill: true,
+                    tension: 0.4,
+                    yAxisID: 'y'
+                },
+                {
+                    label: (typeof i18n !== 'undefined' && i18n.t('monitor.chart.process_memory')) || '进程内存',
+                    data: [],
+                    borderColor: '#9932cc',
+                    borderDash: [6, 4],
+                    fill: false,
                     tension: 0.4,
                     yAxisID: 'y'
                 },
@@ -1071,6 +1083,18 @@ function initResourceChart() {
             plugins: {
                 legend: {
                     position: 'top'
+                },
+                tooltip: {
+                    // 悬停列出该时刻全部指标，按坐标轴区分单位
+                    mode: 'index',
+                    intersect: false,
+                    callbacks: {
+                        label: function(context) {
+                            const unit = context.dataset.yAxisID === 'y1' ? ' KB/s' : ' %';
+                            const value = context.parsed.y;
+                            return `${context.dataset.label}: ${value.toFixed(1)}${unit}`;
+                        }
+                    }
                 }
             },
             animation: {
@@ -1081,23 +1105,21 @@ function initResourceChart() {
 }
 
 // 更新资源图表
-function updateResourceChart(cpu, memory, networkUpload = 0, networkDownload = 0) {
+function updateResourceChart(cpu, memory, networkUpload = 0, networkDownload = 0, processMemory = 0) {
     const now = new Date();
     const timeLabel = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}`;
 
     resourceChart.data.labels.push(timeLabel);
     resourceChart.data.datasets[0].data.push(cpu);
     resourceChart.data.datasets[1].data.push(memory);
-    resourceChart.data.datasets[2].data.push(networkUpload);
-    resourceChart.data.datasets[3].data.push(networkDownload);
+    resourceChart.data.datasets[2].data.push(processMemory);
+    resourceChart.data.datasets[3].data.push(networkUpload);
+    resourceChart.data.datasets[4].data.push(networkDownload);
 
     // 保持最多20个数据点
     if (resourceChart.data.labels.length > 20) {
         resourceChart.data.labels.shift();
-        resourceChart.data.datasets[0].data.shift();
-        resourceChart.data.datasets[1].data.shift();
-        resourceChart.data.datasets[2].data.shift();
-        resourceChart.data.datasets[3].data.shift();
+        resourceChart.data.datasets.forEach(ds => ds.data.shift());
     }
 
     resourceChart.update('none');

@@ -44,8 +44,9 @@ class ResourceMonitor:
             import psutil
             process = psutil.Process()
             memory = process.memory_info()
-            vm_percent = psutil.virtual_memory().percent
-            # 获取系统CPU使用率（采样窗口加长以减少瞬时尖峰污染，作为整机CPU告警依据）
+            vm = psutil.virtual_memory()
+            vm_percent = round(vm.used / vm.total * 100, 2) if vm.total else 0
+            # 获取系统CPU使用率（采样窗口加长以减少瞬时尖峰污染，作为系统CPU告警依据）
             system_cpu = psutil.cpu_percent(interval=self._cpu_sample_interval)
             # 获取进程CPU使用率（相对于所有核心，基于上次调用基线，监控循环间隔内均值）
             process_cpu = process.cpu_percent(interval=0.0)
@@ -103,15 +104,15 @@ class ResourceMonitor:
         
         check_thresholds = thresholds or self._thresholds
         
-        # 检查系统CPU使用率（整机紧张程度，与 resource_collector 口径一致）
+        # 检查系统CPU使用率（系统紧张程度，与 resource_collector 口径一致）
         if 'cpu' in check_thresholds:
             if isinstance(usage.get('cpu'), dict):
                 system_cpu_percent = usage['cpu'].get('system', 0)
                 if system_cpu_percent > check_thresholds['cpu']:
-                    alerts.append(f"CPU使用率 ({system_cpu_percent:.1f}%) 超过阈值 ({check_thresholds['cpu']}%)")
+                    alerts.append(f"系统CPU使用率 ({system_cpu_percent:.1f}%) 超过阈值 ({check_thresholds['cpu']}%)")
             else:
                 if usage.get('cpu', 0) > check_thresholds['cpu']:
-                    alerts.append(f"CPU使用率 ({usage.get('cpu', 0)}%) 超过阈值 ({check_thresholds['cpu']}%)")
+                    alerts.append(f"系统CPU使用率 ({usage.get('cpu', 0)}%) 超过阈值 ({check_thresholds['cpu']}%)")
         
         if 'memory' in check_thresholds:
             memory_info = usage.get('memory', {})
@@ -119,9 +120,10 @@ class ResourceMonitor:
                 memory_percent = memory_info['percent']
             else:
                 import psutil
-                memory_percent = psutil.virtual_memory().percent
+                _vm = psutil.virtual_memory()
+                memory_percent = round(_vm.used / _vm.total * 100, 2) if _vm.total else 0
             if memory_percent > check_thresholds['memory']:
-                alerts.append(f"内存使用率 ({memory_percent:.2f}%) 超过阈值 ({check_thresholds['memory']}%)")
+                alerts.append(f"系统内存使用率 ({memory_percent:.2f}%) 超过阈值 ({check_thresholds['memory']}%)")
         
         if 'threads' in check_thresholds and usage.get('threads', 0) > check_thresholds['threads']:
             alerts.append(f"线程数 ({usage['threads']}) 超过阈值 ({check_thresholds['threads']})")

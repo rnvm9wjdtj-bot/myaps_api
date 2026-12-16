@@ -42,13 +42,17 @@ class ResourceCollector:
             system_cpu = psutil.cpu_percent(interval=0.01)
             process_cpu = self._process.cpu_percent(interval=0.0)
             threads = self._process.num_threads()
+            # 系统内存口径，与 resource_monitor._monitor_loop 告警口径一致
+            vm = psutil.virtual_memory()
 
             return {
                 "timestamp": time.time(),
                 "memory": {
-                    "rss": round(memory.rss / 1024 / 1024, 2),
+                    "rss": round(memory.rss / 1024 / 1024, 2),  # 进程RSS（MB），供进程维度参考
                     "vms": round(memory.vms / 1024 / 1024, 2),
-                    "percent": round(self._process.memory_percent(), 2),
+                    "percent": round(vm.used / vm.total * 100, 2) if vm.total else 0,  # 系统内存使用率（%）
+                    "used": round(vm.used / 1024 / 1024, 2),  # 系统已用内存（MB）
+                    "total": round(vm.total / 1024 / 1024, 2),  # 系统总内存（MB）
                 },
                 "cpu": {
                     "system": round(system_cpu, 2),
@@ -79,13 +83,17 @@ class ResourceCollector:
             system_cpu = psutil.cpu_percent(interval=0.01)
             process_cpu = self._process.cpu_percent(interval=0.0)
             threads = self._process.num_threads()
+            # 系统内存口径，与 resource_monitor._monitor_loop 告警口径一致
+            vm = psutil.virtual_memory()
 
             return {
                 "timestamp": time.time(),
                 "memory": {
-                    "rss": round(memory.rss / 1024 / 1024, 2),
+                    "rss": round(memory.rss / 1024 / 1024, 2),  # 进程RSS（MB），供进程维度参考
                     "vms": round(memory.vms / 1024 / 1024, 2),
-                    "percent": round(self._process.memory_percent(), 2),
+                    "percent": round(vm.used / vm.total * 100, 2) if vm.total else 0,  # 系统内存使用率（%）
+                    "used": round(vm.used / 1024 / 1024, 2),  # 系统已用内存（MB）
+                    "total": round(vm.total / 1024 / 1024, 2),  # 系统总内存（MB）
                 },
                 "cpu": {
                     "system": round(system_cpu, 2),
@@ -160,12 +168,12 @@ class ResourceCollector:
             except Exception:
                 cpu_system = metrics["cpu"].get("system", 0)
             if cpu_system > check_thresholds["cpu"]:
-                alerts.append(f"CPU使用率 ({cpu_system:.1f}%) 超过阈值 ({check_thresholds['cpu']}%)")
+                alerts.append(f"系统CPU使用率 ({cpu_system:.1f}%) 超过阈值 ({check_thresholds['cpu']}%)")
 
         if "memory" in check_thresholds and "memory" in metrics:
             mem_percent = metrics["memory"].get("percent", 0)
             if mem_percent > check_thresholds["memory"]:
-                alerts.append(f"内存使用率 ({mem_percent}%) 超过阈值 ({check_thresholds['memory']}%)")
+                alerts.append(f"系统内存使用率 ({mem_percent}%) 超过阈值 ({check_thresholds['memory']}%)")
 
         if "threads" in check_thresholds:
             threads = metrics.get("threads", 0)

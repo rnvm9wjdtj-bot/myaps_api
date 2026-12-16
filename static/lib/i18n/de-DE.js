@@ -47,8 +47,8 @@ window.__i18n_de_DE__ = {
     'monitor.card.event_deduplicator': 'Ereignis-Deduplikator',
     
     // ============ Kennzahlen ============
-    'monitor.metric.cpu': 'CPU-Auslastung',
-    'monitor.metric.memory': 'Speichernutzung',
+    'monitor.metric.cpu': 'System-CPU-Auslastung',
+    'monitor.metric.memory': 'Gesamtspeichernutzung',
     'monitor.metric.threads': 'Threads',
     'monitor.metric.uptime': 'Laufzeit',
     'monitor.metric.total_connections': 'Verbindungen',
@@ -315,8 +315,9 @@ window.__i18n_de_DE__ = {
     'monitor.chart.no_trend': 'Keine Trenddaten',
     'monitor.chart.redis_connections': 'Redis Verbindungspool-Nutzung',
     'monitor.chart.redis_buffer': 'Redis Puffergrößen-Änderungen',
-    'monitor.chart.cpu': 'CPU',
-    'monitor.chart.memory': 'Speicher',
+    'monitor.chart.cpu': 'System-CPU',
+    'monitor.chart.memory': 'Gesamtspeicher',
+    'monitor.chart.process_memory': 'Prozessspeicher',
     'monitor.chart.upload': 'Upload',
     'monitor.chart.download': 'Download',
     'monitor.chart.cpu_memory_axis': 'CPU / Speicher (%)',
