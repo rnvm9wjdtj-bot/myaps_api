@@ -47,7 +47,7 @@ window.__i18n_zh_CN__ = {
     'monitor.card.event_deduplicator': '事件去重器',
     
     // ============ 指标标签 ============
-    'monitor.metric.cpu': '系统 CPU 使用率',
+    'monitor.metric.cpu': '系统CPU使用率及负载',
     'monitor.metric.memory': '系统内存使用',
     'monitor.metric.disk': '系统磁盘使用率',
     'monitor.metric.load': '系统负载 (load1/5/15)',
@@ -59,9 +59,10 @@ window.__i18n_zh_CN__ = {
     'monitor.metric.error_count': '执行异常',
     'monitor.tip.disk': '剩余: {free} GB / 总量: {total} GB',
     'monitor.tip.swap': 'Swap 总量: {total} M',
+    'monitor.tip.load': '原始负载: {load1} / {load5} / {load15}（{count} 核）',
     'monitor.tip.loop_lag': '最近: {last} ms / 窗口最大: {max} ms',
     'monitor.metric.threads': '线程数',
-    'monitor.metric.uptime': '运行时间',
+    'monitor.metric.uptime': '运行时长/线程数',
     'monitor.metric.total_connections': '总连接数',
     'monitor.metric.healthy': '健康',
     'monitor.metric.unhealthy': '异常',

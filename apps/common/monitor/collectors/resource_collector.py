@@ -5,6 +5,7 @@
 """
 
 import time
+import platform
 import psutil
 from typing import Dict, Any, Optional
 from globalobjects import logger as log_config
@@ -54,8 +55,9 @@ class ResourceCollector:
             threads = self._process.num_threads()
             # 系统内存口径，与 resource_monitor._monitor_loop 告警口径一致
             vm = psutil.virtual_memory()
-            # 磁盘/负载/swap 系统级指标
-            disk = psutil.disk_usage("/")
+            from core.settings import BASE_DIR
+            # 磁盘/负载/swap 系统级指标（磁盘统计应用根目录所在文件系统，兼容独立挂载点/容器）
+            disk = psutil.disk_usage(str(BASE_DIR))
             load1, load5, load15 = psutil.getloadavg()
             swap = psutil.swap_memory()
 
@@ -116,8 +118,9 @@ class ResourceCollector:
             threads = self._process.num_threads()
             # 系统内存口径，与 resource_monitor._monitor_loop 告警口径一致
             vm = psutil.virtual_memory()
-            # 磁盘/负载/swap 系统级指标
-            disk = psutil.disk_usage("/")
+            from core.settings import BASE_DIR
+            # 磁盘/负载/swap 系统级指标（磁盘统计应用根目录所在文件系统，兼容独立挂载点/容器）
+            disk = psutil.disk_usage(str(BASE_DIR))
             load1, load5, load15 = psutil.getloadavg()
             swap = psutil.swap_memory()
 
@@ -171,15 +174,15 @@ class ResourceCollector:
         Returns:
             Dict: 系统基本信息
         """
+        from core.settings import BASE_DIR
         try:
             return {
-                "platform": psutil.platform(),
+                "platform": platform.system(),
                 "cpu_count": self._cpu_count,
                 "cpu_freq": psutil.cpu_freq()._asdict() if psutil.cpu_freq() else None,
                 "memory_total": round(psutil.virtual_memory().total / 1024 / 1024 / 1024, 2),
                 "disk_usage": {
-                    path: psutil.disk_usage(path)._asdict()
-                    for path in ["/", "C:\\"] if psutil.disk_usage(path)
+                    str(BASE_DIR): psutil.disk_usage(str(BASE_DIR))._asdict()
                 },
             }
         except Exception as e:

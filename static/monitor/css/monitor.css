@@ -266,6 +266,7 @@ body {
     font-size: 24px;
     font-weight: 600;
     margin-bottom: 8px;
+    font-family: var(--mono-font);
 }
 
 .memory-percent {
@@ -273,6 +274,7 @@ body {
     color: var(--text-secondary);
     font-weight: 400;
     margin-left: 8px;
+    font-family: var(--mono-font);
 }
 
 .metric-sub {

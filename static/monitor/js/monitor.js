@@ -924,7 +924,7 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
 
     // CPU
     const cpuValue = data.cpu?.system || 0;
-    getElement('cpu-value').textContent = `${cpuValue}%`;
+    getElement('cpu-usage').textContent = `${Math.round(cpuValue)}%`;
     const cpuBar = getElement('cpu-bar');
     cpuBar.style.width = `${Math.min(cpuValue, 100)}%`;
     cpuBar.className = `progress-fill ${getProgressClass(cpuValue)}`;
@@ -953,9 +953,20 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     diskBar.style.width = `${Math.min(diskPercent, 100)}%`;
     diskBar.className = `progress-fill ${getProgressClass(diskPercent)}`;
 
-    // 系统负载 (load1/5/15)
+    // 系统负载 (load1/5/15，按核心数换算为百分比；原始值放 tooltip)
     const load = data.load || {};
-    getElement('load-value').textContent = `${load.load1 ?? '--'} / ${load.load5 ?? '--'} / ${load.load15 ?? '--'}`;
+    const cpuCount = data.cpu?.count || 1;
+    const toLoadPercent = (v) => (typeof v === 'number' ? `${Math.round(v / cpuCount * 100)}%` : '--');
+    const loadEl = getElement('load-value');
+    loadEl.textContent = `${toLoadPercent(load.load1)} / ${toLoadPercent(load.load5)} / ${toLoadPercent(load.load15)}`;
+    loadEl.title = typeof i18n !== 'undefined'
+        ? i18n.t('monitor.tip.load', {
+            load1: load.load1 ?? '--',
+            load5: load.load5 ?? '--',
+            load15: load.load15 ?? '--',
+            count: cpuCount
+        })
+        : `原始负载: ${load.load1 ?? '--'} / ${load.load5 ?? '--'} / ${load.load15 ?? '--'}（${cpuCount} 核）`;
 
     // Swap
     const swapValue = data.swap?.used || 0;
@@ -992,7 +1003,7 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     getElement('threads-value').textContent = data.threads || '--';
 
     // 运行时间
-    getElement('uptime-value').textContent = formatUptime(data.uptime || 0);
+    getElement('uptime-usage').textContent = formatUptime(data.uptime || 0);
 
     // 更新图表（包含网络带宽，叠加进程内存RSS占比）
     const procMemPercent = data.memory?.total > 0 ? (data.memory.rss / data.memory.total * 100) : 0;

@@ -49,20 +49,20 @@
                 <div class="card-body">
                     <div class="metrics-grid">
                         <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.cpu">系统 CPU 使用率</div>
-                            <div class="metric-value" id="cpu-value">--%</div>
+                            <div class="metric-label" data-i18n="monitor.metric.cpu">系统CPU使用率及负载</div>
+                            <div class="metric-value" id="cpu-value">
+                                <span id="cpu-usage">--%</span>
+                                <span id="load-value" class="memory-percent" title="1 / 5 / 15 分钟平均负载百分比（悬浮查看原始负载）">-- / -- / --</span>
+                            </div>
                             <div class="progress-bar">
                                 <div class="progress-fill" id="cpu-bar"></div>
                             </div>
-                            <div class="metric-sub">
-                                <span data-i18n="monitor.metric.load_short">系统负载</span>: <span id="load-value">--</span>
-                            </div>
                         </div>
                         <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.uptime">运行时间</div>
-                            <div class="metric-value" id="uptime-value">--</div>
-                            <div class="metric-sub">
-                                <span data-i18n="monitor.metric.threads">线程数</span>: <span id="threads-value">--</span>
+                            <div class="metric-label" data-i18n="monitor.metric.uptime">运行时长/线程数</div>
+                            <div class="metric-value" id="uptime-value">
+                                <span id="uptime-usage">--</span>
+                                <span id="threads-value" class="memory-percent" title="线程数" data-i18n-title="monitor.metric.threads">--</span>
                             </div>
                         </div>
                         <div class="metric-item">

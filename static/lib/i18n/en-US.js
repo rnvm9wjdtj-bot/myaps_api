@@ -46,7 +46,7 @@ window.__i18n_en_US__ = {
     'monitor.card.event_deduplicator': 'Event Deduplicator',
     
     // ============ Metrics ============
-    'monitor.metric.cpu': 'System CPU Usage',
+    'monitor.metric.cpu': 'System CPU & Load',
     'monitor.metric.memory': 'System Memory Usage',
     'monitor.metric.disk': 'System Disk Usage',
     'monitor.metric.load': 'System Load (load1/5/15)',
@@ -58,9 +58,10 @@ window.__i18n_en_US__ = {
     'monitor.metric.error_count': 'Job Errors',
     'monitor.tip.disk': 'Free: {free} GB / Total: {total} GB',
     'monitor.tip.swap': 'Swap total: {total} M',
+    'monitor.tip.load': 'Raw load: {load1} / {load5} / {load15} ({count} cores)',
     'monitor.tip.loop_lag': 'Last: {last} ms / Window max: {max} ms',
     'monitor.metric.threads': 'Threads',
-    'monitor.metric.uptime': 'Uptime',
+    'monitor.metric.uptime': 'Uptime/Threads',
     'monitor.metric.total_connections': 'Total Connections',
     'monitor.metric.healthy': 'Healthy',
     'monitor.metric.unhealthy': 'Unhealthy',

@@ -47,7 +47,7 @@ window.__i18n_de_DE__ = {
     'monitor.card.event_deduplicator': 'Ereignis-Deduplikator',
     
     // ============ Kennzahlen ============
-    'monitor.metric.cpu': 'System-CPU-Auslastung',
+    'monitor.metric.cpu': 'System-CPU & Last',
     'monitor.metric.memory': 'Gesamtspeichernutzung',
     'monitor.metric.disk': 'System-Festplattennutzung',
     'monitor.metric.load': 'Systemlast (load1/5/15)',
@@ -59,9 +59,10 @@ window.__i18n_de_DE__ = {
     'monitor.metric.error_count': 'Auftragsfehler',
     'monitor.tip.disk': 'Frei: {free} GB / Gesamt: {total} GB',
     'monitor.tip.swap': 'Swap gesamt: {total} M',
+    'monitor.tip.load': 'Rohlast: {load1} / {load5} / {load15} ({count} Kerne)',
     'monitor.tip.loop_lag': 'Zuletzt: {last} ms / Fenster-Maximum: {max} ms',
     'monitor.metric.threads': 'Threads',
-    'monitor.metric.uptime': 'Laufzeit',
+    'monitor.metric.uptime': 'Laufzeit/Threads',
     'monitor.metric.total_connections': 'Verbindungen',
     'monitor.metric.healthy': 'Gesund',
     'monitor.metric.unhealthy': 'Fehlerhaft',

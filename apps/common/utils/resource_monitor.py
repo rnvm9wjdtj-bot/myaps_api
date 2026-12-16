@@ -73,8 +73,9 @@ class ResourceMonitor:
             cpu_count = psutil.cpu_count()
             # 计算进程CPU使用率（相对于系统总CPU，供展示/调试，不参与告警判断）
             process_cpu_system_percent = process_cpu / (cpu_count or 1)
-            # 磁盘/负载/swap 系统级指标
-            disk = psutil.disk_usage("/")
+            # 磁盘/负载/swap 系统级指标（磁盘统计应用根目录所在文件系统，兼容独立挂载点/容器）
+            from core.settings import BASE_DIR
+            disk = psutil.disk_usage(str(BASE_DIR))
             load1, load5, load15 = psutil.getloadavg()
             swap = psutil.swap_memory()
 
