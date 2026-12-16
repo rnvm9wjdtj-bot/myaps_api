@@ -275,6 +275,17 @@ body {
     margin-left: 8px;
 }
 
+.metric-sub {
+    font-size: 13px;
+    color: var(--text-secondary);
+    font-weight: 400;
+    margin-top: 2px;
+}
+
+.progress-bar + .metric-sub {
+    margin-top: 8px;
+}
+
 .progress-bar {
     height: 6px;
     background: #e8e8e8;
@@ -334,6 +345,10 @@ body {
 
 .summary-value.error {
     color: var(--error-color);
+}
+
+.summary-value.warning {
+    color: var(--warning-color);
 }
 
 /* 数据库列表 */

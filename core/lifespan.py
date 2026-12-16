@@ -677,7 +677,16 @@ async def lifespan(app):
         log_config.warning("⚠️ 定时任务初始化被跳过，因为 TRUNON_SCHEDULER=false")
     
     log_config.info("🔹 进入数据库连接检查任务设置阶段...")
-    
+
+    # 启动事件循环阻塞探针（必须运行在主事件循环上，每秒采样调度延迟）
+    from apps.common.monitor.loop_lag import loop_lag_monitor
+    task_manager = get_task_manager()
+    task_manager.create_and_register(
+        "loop_lag_probe",
+        loop_lag_monitor.run()
+    )
+    log_config.info("事件循环阻塞探针任务已启动")
+
     # 设置定期检查数据库连接的任务（从原startup_event迁移）
     log_config.info("🔹 定义 schedule_db_checks 函数...")
     async def schedule_db_checks():

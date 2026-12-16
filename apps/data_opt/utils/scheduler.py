@@ -131,6 +131,9 @@ class SchedulerManager:
         self._sync_task: Optional[asyncio.Task] = None  # 后台同步任务
         self._sync_running = False  # 同步任务运行标志
         self._sync_pending = False  # 事件驱动同步是否在执行中，避免高频事件堆积线程池任务
+        self._misfire_count = 0  # 任务错过执行（misfire）累计次数
+        self._timeout_count = 0  # 任务执行超时被强制中止累计次数
+        self._error_count = 0  # 任务执行异常累计次数
         
     def set_main_loop(self, loop: asyncio.AbstractEventLoop):
         self.main_loop = loop
@@ -365,15 +368,22 @@ class SchedulerManager:
             self._job_errors[event.job_id] = error_msg
             
             if event.exception:
+                # 超时中止的任务以 asyncio.TimeoutError 形式进入 EVENT_JOB_ERROR，
+                # 单独计入 timeout_count，不重复计入 error_count
+                if isinstance(event.exception, asyncio.TimeoutError):
+                    self._timeout_count += 1
+                else:
+                    self._error_count += 1
                 logger.fail("任务执行异常", event.job_id, error_msg)
                 logger.info(f"任务 {event.job_id} 的执行记录已添加到历史，错误信息: {error_msg}")
             else:
                 logger.success("任务执行完成", event.job_id, "")
                 logger.info(f"任务 {event.job_id} 的执行记录已添加到历史，执行成功")
-            
+
             # 同步状态到Redis，供其他worker读取（放到线程池，避免同步Redis调用阻塞事件循环）
             self._sync_to_redis_offloop()
-        else:
+        elif event.code == EVENT_JOB_MISSED:
+            self._misfire_count += 1
             logger.warning_msg("任务错过执行", event.job_id, "")
     
     def _get_redis_client(self):
@@ -438,6 +448,9 @@ class SchedulerManager:
             'initialized': self._initialized,
             'running': self.scheduler.running if self.scheduler else False,
             'job_count': len(self.scheduler.get_jobs()) if self.scheduler else 0,
+            'misfire_count': self._misfire_count,
+            'timeout_count': self._timeout_count,
+            'error_count': self._error_count,
             'timestamp': time.time(),
             'jobs': jobs_info
         }
@@ -656,6 +669,9 @@ def get_scheduler_status() -> Dict:
         'initialized': scheduler_manager._initialized,
         'running': scheduler_manager.scheduler.running if scheduler_manager.scheduler else False,
         'job_count': len(scheduler_manager.scheduler.get_jobs()) if scheduler_manager.scheduler else 0,
+        'misfire_count': scheduler_manager._misfire_count,
+        'timeout_count': scheduler_manager._timeout_count,
+        'error_count': scheduler_manager._error_count,
         'jobs': scheduler_manager.get_jobs_info()
     }
     

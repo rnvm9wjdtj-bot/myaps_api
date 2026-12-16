@@ -129,6 +129,11 @@ class SchedulerCollector:
                 },
                 "jobs": jobs,
                 "job_count": status.get("job_count", 0),
+                "task_stats": {
+                    "misfire_count": status.get("misfire_count", 0),
+                    "timeout_count": status.get("timeout_count", 0),
+                    "error_count": status.get("error_count", 0),
+                },
             }
             # logger.debug(f"返回的监控指标: {result}")
             return result

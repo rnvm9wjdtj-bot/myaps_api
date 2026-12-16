@@ -940,6 +940,54 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     memBar.style.width = `${Math.min(memPercent, 100)}%`;
     memBar.className = `progress-fill ${getProgressClass(memPercent)}`;
 
+    // 磁盘空间
+    const diskValue = data.disk?.used || 0;
+    const diskPercent = data.disk?.percent || 0;
+    const diskUsageEl = getElement('disk-usage');
+    diskUsageEl.textContent = `${diskValue} GB`;
+    diskUsageEl.title = typeof i18n !== 'undefined'
+        ? i18n.t('monitor.tip.disk', { free: data.disk?.free ?? '--', total: data.disk?.total ?? '--' })
+        : `剩余: ${data.disk?.free ?? '--'} GB / 总量: ${data.disk?.total ?? '--'} GB`;
+    getElement('disk-percent').textContent = `${diskPercent}%`;
+    const diskBar = getElement('disk-bar');
+    diskBar.style.width = `${Math.min(diskPercent, 100)}%`;
+    diskBar.className = `progress-fill ${getProgressClass(diskPercent)}`;
+
+    // 系统负载 (load1/5/15)
+    const load = data.load || {};
+    getElement('load-value').textContent = `${load.load1 ?? '--'} / ${load.load5 ?? '--'} / ${load.load15 ?? '--'}`;
+
+    // Swap
+    const swapValue = data.swap?.used || 0;
+    const swapPercent = data.swap?.percent || 0;
+    const swapUsageEl = getElement('swap-usage');
+    swapUsageEl.textContent = `${swapValue} M`;
+    swapUsageEl.title = typeof i18n !== 'undefined'
+        ? i18n.t('monitor.tip.swap', { total: data.swap?.total ?? '--' })
+        : `Swap 总量: ${data.swap?.total ?? '--'} M`;
+    getElement('swap-percent').textContent = `${swapPercent}%`;
+    const swapBar = getElement('swap-bar');
+    swapBar.style.width = `${Math.min(swapPercent, 100)}%`;
+    swapBar.className = `progress-fill ${getProgressClass(swapPercent)}`;
+
+    // 事件循环阻塞（大数字=60秒窗口平均，与告警口径一致；进度条以1秒阈值为满格）
+    const loopLag = data.loop_lag;
+    if (loopLag) {
+        const lagAvgMs = Math.round((loopLag.avg_60s || 0) * 1000);
+        const lagMaxMs = Math.round((loopLag.max_60s || 0) * 1000);
+        const lagLastMs = Math.round((loopLag.last || 0) * 1000);
+        const lagAvgEl = getElement('loop-lag-avg');
+        lagAvgEl.textContent = `${lagAvgMs} ms`;
+        lagAvgEl.title = typeof i18n !== 'undefined'
+            ? i18n.t('monitor.tip.loop_lag', { last: lagLastMs, max: lagMaxMs })
+            : `最近: ${lagLastMs} ms / 窗口最大: ${lagMaxMs} ms`;
+        getElement('loop-lag-last').textContent = `最近 ${lagLastMs}ms`;
+        const lagPercent = Math.min((loopLag.avg_60s || 0) * 100, 100);
+        const lagBar = getElement('loop-lag-bar');
+        lagBar.style.width = `${lagPercent}%`;
+        lagBar.className = `progress-fill ${getProgressClass(lagPercent)}`;
+    }
+
     // 线程数
     getElement('threads-value').textContent = data.threads || '--';
 
@@ -1459,9 +1507,17 @@ function updateAlertsDisplay(alerts) {
         return key ? (i18n.t(key) || message) : message;
     };
 
+    // 提取告警稳定类别（去冒号后内容、括号内容与数字），与后端归一化口径一致
+    const normalizeAlertKey = (message) => {
+        return (message || '')
+            .split(':')[0]
+            .replace(/\([^)]*\)/g, '')
+            .replace(/\d+(?:\.\d+)?/g, '')
+            .trim();
+    };
     // 生成告警类型标识
     const getAlertType = (alert) => {
-        return `${alert.source}_${alert.message.split(':')[0]}`;
+        return `${alert.source}_${normalizeAlertKey(alert.message)}`;
     };
 
     // 生成告警HTML
@@ -3623,7 +3679,13 @@ function updateSchedulerDetailDisplay(data) {
         badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.status.stopped') : '已停止';
         badge.className = 'badge warning';
     }
-    
+
+    // 任务执行统计（错过/超时/异常，进程内累计）
+    const taskStats = data.task_stats || {};
+    getElement('misfire-count').textContent = taskStats.misfire_count ?? 0;
+    getElement('timeout-count').textContent = taskStats.timeout_count ?? 0;
+    getElement('error-count').textContent = taskStats.error_count ?? 0;
+
     if (jobs.length === 0) {
         gridEl.innerHTML = '<div class="empty-state">' + (typeof i18n !== 'undefined' ? i18n.t('monitor.status.no_scheduler') : '暂无定时任务') + '</div>';
         return;

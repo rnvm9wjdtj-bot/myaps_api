@@ -26,11 +26,46 @@ class CPUMetrics(BaseModel):
     count: int = Field(description="CPU 核心数")
 
 
+class DiskMetrics(BaseModel):
+    """磁盘指标"""
+    percent: float = Field(description="磁盘空间使用率 (%)")
+    used: float = Field(description="已用空间 (GB)")
+    total: float = Field(description="总空间 (GB)")
+    free: float = Field(description="剩余空间 (GB)")
+
+
+class LoadMetrics(BaseModel):
+    """系统负载指标"""
+    load1: float = Field(description="1分钟平均负载")
+    load5: float = Field(description="5分钟平均负载")
+    load15: float = Field(description="15分钟平均负载")
+
+
+class SwapMetrics(BaseModel):
+    """Swap 指标"""
+    percent: float = Field(description="Swap 使用率 (%)")
+    used: float = Field(description="已用 Swap (MB)")
+    total: float = Field(description="Swap 总量 (MB)")
+
+
+class LoopLagMetrics(BaseModel):
+    """事件循环阻塞指标"""
+    last: float = Field(description="最近一次调度延迟 (秒)")
+    max_60s: float = Field(description="60秒窗口内最大调度延迟 (秒)")
+    avg_60s: float = Field(description="60秒窗口内平均调度延迟 (秒)")
+    sample_count: int = Field(description="窗口内采样数")
+    running: bool = Field(description="探针是否运行中")
+
+
 class ResourceMetrics(BaseModel):
     """资源使用指标"""
     timestamp: float = Field(description="时间戳")
     memory: Optional[MemoryMetrics] = Field(None, description="内存指标")
     cpu: Optional[CPUMetrics] = Field(None, description="CPU 指标")
+    disk: Optional[DiskMetrics] = Field(None, description="磁盘指标")
+    load: Optional[LoadMetrics] = Field(None, description="系统负载指标")
+    swap: Optional[SwapMetrics] = Field(None, description="Swap 指标")
+    loop_lag: Optional[LoopLagMetrics] = Field(None, description="事件循环阻塞指标")
     threads: int = Field(description="线程数")
     uptime: float = Field(description="运行时间 (秒)")
     error: Optional[str] = Field(None, description="错误信息")
@@ -84,12 +119,20 @@ class SchedulerStatus(BaseModel):
     error: Optional[str] = Field(None, description="错误信息")
 
 
+class TaskExecutionStats(BaseModel):
+    """定时任务执行统计（进程内累计）"""
+    misfire_count: int = Field(description="错过执行（misfire）累计次数")
+    timeout_count: int = Field(description="执行超时被强制中止累计次数")
+    error_count: int = Field(description="执行异常累计次数")
+
+
 class SchedulerMetrics(BaseModel):
     """定时任务监控指标"""
     timestamp: float = Field(description="时间戳")
     scheduler: SchedulerStatus = Field(description="调度器状态")
     jobs: List[JobInfo] = Field(description="任务列表")
     job_count: int = Field(description="任务数量")
+    task_stats: Optional[TaskExecutionStats] = Field(None, description="执行统计")
 
 
 class HealthStatus(BaseModel):

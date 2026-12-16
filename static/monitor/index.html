@@ -54,6 +54,16 @@
                             <div class="progress-bar">
                                 <div class="progress-fill" id="cpu-bar"></div>
                             </div>
+                            <div class="metric-sub">
+                                <span data-i18n="monitor.metric.load_short">系统负载</span>: <span id="load-value">--</span>
+                            </div>
+                        </div>
+                        <div class="metric-item">
+                            <div class="metric-label" data-i18n="monitor.metric.uptime">运行时间</div>
+                            <div class="metric-value" id="uptime-value">--</div>
+                            <div class="metric-sub">
+                                <span data-i18n="monitor.metric.threads">线程数</span>: <span id="threads-value">--</span>
+                            </div>
                         </div>
                         <div class="metric-item">
                             <div class="metric-label" data-i18n="monitor.metric.memory">系统内存使用</div>
@@ -66,12 +76,34 @@
                             </div>
                         </div>
                         <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.threads">线程数</div>
-                            <div class="metric-value" id="threads-value">--</div>
+                            <div class="metric-label" data-i18n="monitor.metric.disk">系统磁盘使用率</div>
+                            <div class="metric-value" id="disk-value">
+                                <span id="disk-usage">-- GB</span>
+                                <span id="disk-percent" class="memory-percent">--%</span>
+                            </div>
+                            <div class="progress-bar">
+                                <div class="progress-fill" id="disk-bar"></div>
+                            </div>
                         </div>
                         <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.uptime">运行时间</div>
-                            <div class="metric-value" id="uptime-value">--</div>
+                            <div class="metric-label" data-i18n="monitor.metric.swap">Swap 使用率</div>
+                            <div class="metric-value" id="swap-value">
+                                <span id="swap-usage">-- MB</span>
+                                <span id="swap-percent" class="memory-percent">--%</span>
+                            </div>
+                            <div class="progress-bar">
+                                <div class="progress-fill" id="swap-bar"></div>
+                            </div>
+                        </div>
+                        <div class="metric-item">
+                            <div class="metric-label" data-i18n="monitor.metric.loop_lag">事件循环阻塞</div>
+                            <div class="metric-value" id="loop-lag-value">
+                                <span id="loop-lag-avg">-- ms</span>
+                                <span id="loop-lag-last" class="memory-percent">--</span>
+                            </div>
+                            <div class="progress-bar">
+                                <div class="progress-fill" id="loop-lag-bar"></div>
+                            </div>
                         </div>
                     </div>
                     <div class="chart-container">
@@ -507,6 +539,20 @@
                     <button class="btn btn-small" onclick="refreshSchedulerPage()" data-i18n="monitor.btn.refresh">刷新</button>
                 </div>
                 <div class="card-body">
+                    <div class="db-summary" id="scheduler-task-stats">
+                        <div class="summary-item">
+                            <span class="summary-label" data-i18n="monitor.metric.misfire_count">错过执行</span>
+                            <span class="summary-value" id="misfire-count">--</span>
+                        </div>
+                        <div class="summary-item">
+                            <span class="summary-label" data-i18n="monitor.metric.timeout_count">超时中止</span>
+                            <span class="summary-value warning" id="timeout-count">--</span>
+                        </div>
+                        <div class="summary-item">
+                            <span class="summary-label" data-i18n="monitor.metric.error_count">执行异常</span>
+                            <span class="summary-value error" id="error-count">--</span>
+                        </div>
+                    </div>
                     <div class="scheduler-detail-grid" id="scheduler-detail-grid">
                         <!-- 动态生成定时任务详细信息 -->
                     </div>

@@ -14,6 +14,7 @@ from .collectors.outbound_http_collector import outbound_http_collector
 from .collectors.event_collector import EventCollector
 from .collectors.redis_collector import redis_collector
 from apps.common.utils.event_helpers import get_callback_tracker, get_dead_letter_queue, get_event_deduplicator
+from apps.common.utils.alert_normalize import normalize_alert_message as _normalize_alert_message
 from globalobjects import logger as log_config
 
 logger = log_config.get_logger(__name__)
@@ -547,12 +548,12 @@ class MonitorService:
 
     def _add_alert(self, level: str, message: str, source: str):
         """添加告警"""
-        # 生成告警类型标识（基于来源和消息内容的前半部分）
-        alert_type = f"{source}_{message.split(':')[0]}"
+        # 生成告警类型标识（来源 + 归一化类别），同类型新告警顶替旧告警，避免重复堆积
+        alert_type = f"{source}_{_normalize_alert_message(message)}"
         
         # 检查是否存在相同类型的告警
         for i, existing_alert in enumerate(self._alerts):
-            existing_type = f"{existing_alert['source']}_{existing_alert['message'].split(':')[0]}"
+            existing_type = f"{existing_alert['source']}_{_normalize_alert_message(existing_alert['message'])}"
             if existing_type == alert_type:
                 # 替换为新的告警
                 self._alerts[i] = {

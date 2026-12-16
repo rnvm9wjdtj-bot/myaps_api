@@ -12,6 +12,16 @@ from globalobjects import logger as log_config
 logger = log_config.get_logger(__name__)
 
 
+def _get_loop_lag_snapshot():
+    """获取事件循环阻塞快照，探针未运行时返回None"""
+    try:
+        from apps.common.monitor.loop_lag import loop_lag_monitor
+        snap = loop_lag_monitor.snapshot()
+        return snap if snap.get("running") else None
+    except Exception:
+        return None
+
+
 class ResourceCollector:
     """资源指标采集器"""
     
@@ -44,6 +54,10 @@ class ResourceCollector:
             threads = self._process.num_threads()
             # 系统内存口径，与 resource_monitor._monitor_loop 告警口径一致
             vm = psutil.virtual_memory()
+            # 磁盘/负载/swap 系统级指标
+            disk = psutil.disk_usage("/")
+            load1, load5, load15 = psutil.getloadavg()
+            swap = psutil.swap_memory()
 
             return {
                 "timestamp": time.time(),
@@ -54,6 +68,23 @@ class ResourceCollector:
                     "used": round(vm.used / 1024 / 1024, 2),  # 系统已用内存（MB）
                     "total": round(vm.total / 1024 / 1024, 2),  # 系统总内存（MB）
                 },
+                "disk": {
+                    "percent": round(disk.percent, 2),  # 磁盘空间使用率（%）
+                    "used": round(disk.used / 1024 / 1024 / 1024, 2),  # 已用（GB）
+                    "total": round(disk.total / 1024 / 1024 / 1024, 2),  # 总量（GB）
+                    "free": round(disk.free / 1024 / 1024 / 1024, 2),  # 剩余（GB）
+                },
+                "load": {
+                    "load1": round(load1, 2),
+                    "load5": round(load5, 2),
+                    "load15": round(load15, 2),
+                },
+                "swap": {
+                    "percent": round(swap.percent, 2),  # Swap使用率（%）
+                    "used": round(swap.used / 1024 / 1024, 2),  # 已用（MB）
+                    "total": round(swap.total / 1024 / 1024, 2),  # 总量（MB）
+                },
+                "loop_lag": _get_loop_lag_snapshot(),
                 "cpu": {
                     "system": round(system_cpu, 2),
                     "process": round(process_cpu, 2),
@@ -85,6 +116,10 @@ class ResourceCollector:
             threads = self._process.num_threads()
             # 系统内存口径，与 resource_monitor._monitor_loop 告警口径一致
             vm = psutil.virtual_memory()
+            # 磁盘/负载/swap 系统级指标
+            disk = psutil.disk_usage("/")
+            load1, load5, load15 = psutil.getloadavg()
+            swap = psutil.swap_memory()
 
             return {
                 "timestamp": time.time(),
@@ -95,6 +130,23 @@ class ResourceCollector:
                     "used": round(vm.used / 1024 / 1024, 2),  # 系统已用内存（MB）
                     "total": round(vm.total / 1024 / 1024, 2),  # 系统总内存（MB）
                 },
+                "disk": {
+                    "percent": round(disk.percent, 2),  # 磁盘空间使用率（%）
+                    "used": round(disk.used / 1024 / 1024 / 1024, 2),  # 已用（GB）
+                    "total": round(disk.total / 1024 / 1024 / 1024, 2),  # 总量（GB）
+                    "free": round(disk.free / 1024 / 1024 / 1024, 2),  # 剩余（GB）
+                },
+                "load": {
+                    "load1": round(load1, 2),
+                    "load5": round(load5, 2),
+                    "load15": round(load15, 2),
+                },
+                "swap": {
+                    "percent": round(swap.percent, 2),  # Swap使用率（%）
+                    "used": round(swap.used / 1024 / 1024, 2),  # 已用（MB）
+                    "total": round(swap.total / 1024 / 1024, 2),  # 总量（MB）
+                },
+                "loop_lag": _get_loop_lag_snapshot(),
                 "cpu": {
                     "system": round(system_cpu, 2),
                     "process": round(process_cpu, 2),
@@ -154,6 +206,10 @@ class ResourceCollector:
             "cpu": resource_thresholds.get('cpu', 80.0),
             "memory": resource_thresholds.get('memory', 80.0),
             "threads": resource_thresholds.get('threads', 200),
+            "disk": resource_thresholds.get('disk', 85.0),
+            "load": resource_thresholds.get('load') or (self._cpu_count * 2 if self._cpu_count else 4.0),
+            "swap": resource_thresholds.get('swap', 50.0),
+            "loop_lag": resource_thresholds.get('loop_lag', 1.0),
         }
         check_thresholds = thresholds or default_thresholds
         alerts = []
@@ -174,6 +230,26 @@ class ResourceCollector:
             mem_percent = metrics["memory"].get("percent", 0)
             if mem_percent > check_thresholds["memory"]:
                 alerts.append(f"系统内存使用率 ({mem_percent}%) 超过阈值 ({check_thresholds['memory']}%)")
+
+        if "disk" in check_thresholds and "disk" in metrics:
+            disk_percent = metrics["disk"].get("percent", 0)
+            if disk_percent > check_thresholds["disk"]:
+                alerts.append(f"磁盘空间使用率 ({disk_percent}%) 超过阈值 ({check_thresholds['disk']}%)")
+
+        if "load" in check_thresholds and "load" in metrics:
+            load5 = metrics["load"].get("load5", 0)
+            if load5 > check_thresholds["load"]:
+                alerts.append(f"系统负载 load5 ({load5}) 超过阈值 ({check_thresholds['load']})")
+
+        if "swap" in check_thresholds and "swap" in metrics:
+            swap_percent = metrics["swap"].get("percent", 0)
+            if swap_percent > check_thresholds["swap"]:
+                alerts.append(f"Swap使用率 ({swap_percent}%) 超过阈值 ({check_thresholds['swap']}%)")
+
+        if "loop_lag" in check_thresholds and metrics.get("loop_lag"):
+            lag = metrics["loop_lag"].get("avg_60s", 0)
+            if lag > check_thresholds["loop_lag"]:
+                alerts.append(f"事件循环阻塞60秒平均 ({lag:.2f}秒) 超过阈值 ({check_thresholds['loop_lag']}秒)")
 
         if "threads" in check_thresholds:
             threads = metrics.get("threads", 0)
