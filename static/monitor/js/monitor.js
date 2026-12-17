@@ -224,6 +224,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     startAutoRefresh();
     initWebSocket();
     startInactivityTimer();
+    // 每秒平滑刷新运行时长（不依赖轮询周期）
+    setInterval(renderUptime, 1000);
     
     // 设置默认日期为今天
     const today = new Date().toISOString().split('T')[0];
@@ -539,6 +541,11 @@ function handleWebSocketData(data) {
             updateEventHelpersDisplay(data.event_helpers);
         }
         
+        // 更新事件处理概览
+        if (data.events) {
+            updateEventOverviewDisplay(data.events);
+        }
+        
         // 更新 Redis 指标
         if (data.redis) {
             updateRedisDisplay(data.redis);
@@ -692,6 +699,7 @@ async function refreshAll() {
                 fetchHTTP(),
                 fetchAlerts(),
                 fetchOverviewOutboundRequests(),
+
                 fetchRedis(),
                 // 无论在哪个页面都刷新日志列表、API 请求记录和发送请求记录
                 fetchLogsPage(),
@@ -917,8 +925,16 @@ async function fetchResource() {
 function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     if (data.error) {
         const resourceBadge = getElement('resource-badge');
-        resourceBadge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.failed') : '错误';
-        resourceBadge.className = 'badge error';
+        const resourceBadgeText = getElement('resource-badge-text');
+        if (resourceBadgeText) {
+            resourceBadgeText.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.failed') : '错误';
+        }
+        if (resourceBadge) resourceBadge.className = 'badge error';
+        // 采集失败：重置运行时长基准，停止按旧数据跳秒
+        uptimeBaseSeconds = 0;
+        uptimeBaseTs = 0;
+        const uptimeEl = getElement('uptime-usage');
+        if (uptimeEl) uptimeEl.textContent = '--';
         return;
     }
 
@@ -1051,20 +1067,48 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
         });
     }
 
-    // 线程数
-    getElement('threads-value').textContent = data.threads || '--';
+    // 线程数（主值 + 峰值/变化副指标）
+    const threadsCountEl = getElement('threads-count');
+    if (threadsCountEl) threadsCountEl.textContent = data.threads ?? '--';
+    const threadsSubEl = getElement('threads-sub');
+    if (threadsSubEl) {
+        const peak = data.threads_peak;
+        const delta = data.threads_delta;
+        const deltaStr = (delta === undefined || delta === null) ? '--' : (delta > 0 ? `+${delta}` : `${delta}`);
+        threadsSubEl.textContent = typeof i18n !== 'undefined'
+            ? i18n.t('monitor.tip.threads_sub', { peak: peak ?? '--', delta: deltaStr })
+            : `峰值 ${peak ?? '--'} · 变化 ${deltaStr}`;
+        threadsSubEl.title = typeof i18n !== 'undefined'
+            ? i18n.t('monitor.tip.threads')
+            : '峰值：自启动以来最高线程数；变化：相对上次采样';
+    }
 
-    // 运行时间
-    getElement('uptime-usage').textContent = formatUptime(data.uptime || 0);
+    // 线程数进度条：无天然百分比，按后端告警阈值折算占用（阈值随配置回传，不再硬编码）
+    const threads = data.threads || 0;
+    const threadsThreshold = data.threads_threshold || 200;
+    const threadsPercent = Math.min((threads / threadsThreshold) * 100, 100);
+    const threadsBarEl = getElement('threads-bar');
+    if (threadsBarEl) {
+        threadsBarEl.style.width = `${threadsPercent}%`;
+        threadsBarEl.className = `progress-fill ${getProgressClass(threadsPercent)}`;
+    }
+
+    // 运行时间：记录后端基准并立即渲染，配合每秒 ticker 平滑跳秒
+    uptimeBaseSeconds = data.uptime || 0;
+    uptimeBaseTs = Date.now();
+    renderUptime();
 
     // 更新图表（包含网络带宽，叠加进程内存RSS占比）
     const procMemPercent = data.memory?.total > 0 ? (data.memory.rss / data.memory.total * 100) : 0;
     updateResourceChart(cpuValue, memPercent, networkUpload, networkDownload, procMemPercent);
 
-    // 更新徽章
+    // 更新徽章（仅更新状态文本，保留内嵌的运行时长）
     const badge = getElement('resource-badge');
-    badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.status.running') : '运行中';
-    badge.className = 'badge healthy';
+    const badgeText = getElement('resource-badge-text');
+    if (badgeText) {
+        badgeText.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.status.running') : '运行中';
+    }
+    if (badge) badge.className = 'badge healthy';
 }
 
 // 获取进度条颜色类
@@ -1114,32 +1158,45 @@ function updateAlertsBadge() {
 }
 
 // 格式化运行时间
-function formatUptime(seconds) {
-    // 检查缓存
-    const cacheKey = `uptime_${seconds}`;
-    if (timeCache[cacheKey] && Date.now() - timeCache[cacheKey].timestamp < CACHE_DURATION.time) {
-        return timeCache[cacheKey].value;
-    }
-    
-    const days = Math.floor(seconds / 86400);
-    const hours = Math.floor((seconds % 86400) / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
+// 运行时长平滑跳秒：后端上报的秒数与本地接收时刻
+let uptimeBaseSeconds = 0;
+let uptimeBaseTs = 0;
 
-    let result;
-    if (days > 0) {
-        result = `${days}d ${hours}h`;
-    } else if (hours > 0) {
-        result = `${hours}h ${minutes}m`;
-    } else {
-        result = `${minutes}m`;
+function renderUptime() {
+    const el = getElement('uptime-usage');
+    if (!el || !uptimeBaseTs) return;
+    // 跳秒场景每秒秒数都不同，走缓存无效，直接跳过缓存计算
+    el.textContent = formatUptime(uptimeBaseSeconds + (Date.now() - uptimeBaseTs) / 1000, true);
+}
+
+function formatUptime(seconds, skipCache = false) {
+    const cacheKey = `uptime_${seconds}`;
+    if (!skipCache) {
+        // 检查缓存
+        if (timeCache[cacheKey] && Date.now() - timeCache[cacheKey].timestamp < CACHE_DURATION.time) {
+            return timeCache[cacheKey].value;
+        }
     }
-    
-    // 更新缓存
-    timeCache[cacheKey] = {
-        value: result,
-        timestamp: Date.now()
-    };
-    
+
+    const total = Math.max(0, Math.floor(seconds || 0));
+    const days = Math.floor(total / 86400);
+    const hours = Math.floor((total % 86400) / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    const hh = String(hours).padStart(2, '0');
+    const mm = String(minutes).padStart(2, '0');
+    const ss = String(secs).padStart(2, '0');
+
+    const result = `${days}d ${hh}:${mm}:${ss}`;
+
+    // 更新缓存（跳秒场景 skipCache，避免每秒堆积无效缓存条目）
+    if (!skipCache) {
+        timeCache[cacheKey] = {
+            value: result,
+            timestamp: Date.now()
+        };
+    }
+
     return result;
 }
 
@@ -1202,6 +1259,17 @@ function initResourceChart() {
             responsive: true,
             maintainAspectRatio: false,
             scales: {
+                x: {
+                    ticks: {
+                        autoSkip: true,
+                        maxTicksLimit: 7,
+                        maxRotation: 0,
+                        minRotation: 0
+                    },
+                    grid: {
+                        display: false
+                    }
+                },
                 y: {
                     type: 'linear',
                     display: true,
@@ -1251,8 +1319,18 @@ function initResourceChart() {
     });
 }
 
+// 资源图表采样：每 15 秒记一个点、最多 60 点 → 约 15 分钟时间跨度
+const RESOURCE_CHART_SAMPLE_MS = 15000;
+const RESOURCE_CHART_MAX_POINTS = 60;
+let resourceChartLastTs = 0;
+
 // 更新资源图表
 function updateResourceChart(cpu, memory, networkUpload = 0, networkDownload = 0, processMemory = 0) {
+    // 采样节流：WebSocket 每秒推送，但图表每 15 秒才落一个点
+    const nowTs = Date.now();
+    if (nowTs - resourceChartLastTs < RESOURCE_CHART_SAMPLE_MS) return;
+    resourceChartLastTs = nowTs;
+
     const now = new Date();
     const timeLabel = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}`;
 
@@ -1263,8 +1341,8 @@ function updateResourceChart(cpu, memory, networkUpload = 0, networkDownload = 0
     resourceChart.data.datasets[3].data.push(networkUpload);
     resourceChart.data.datasets[4].data.push(networkDownload);
 
-    // 保持最多20个数据点
-    if (resourceChart.data.labels.length > 20) {
+    // 保持最多 RESOURCE_CHART_MAX_POINTS 个数据点（约 15 分钟）
+    if (resourceChart.data.labels.length > RESOURCE_CHART_MAX_POINTS) {
         resourceChart.data.labels.shift();
         resourceChart.data.datasets.forEach(ds => ds.data.shift());
     }
@@ -1310,10 +1388,14 @@ function updateDatabaseDisplay(data) {
     const dbConnections = connections.connections || {};
 
     if (Object.keys(dbConnections).length === 0) {
+        listEl.classList.remove('two-col');
         listEl.innerHTML = '<div class="empty-state">' + (typeof i18n !== 'undefined' ? i18n.t('monitor.status.no_db_connections') : '暂无数据库连接') + '</div>';
         checkAlertConditions();
         return;
     }
+
+    // 连接数 >5 时切换两列布局：缩减 db-item 宽度、一行容纳两个，变相扩充槽位
+    listEl.classList.toggle('two-col', Object.keys(dbConnections).length > 5);
 
     // 使用文档片段进行批量DOM操作
     const fragment = document.createDocumentFragment();
@@ -1345,6 +1427,41 @@ async function fetchScheduler() {
         updateSchedulerDisplay(data);
     } catch (error) {
         console.error('获取定时任务指标失败:', error);
+    }
+}
+
+
+// 设置事件处理卡片徽章状态：healthy / unhealthy / failed
+function setEventOverviewBadge(state) {
+    const badge = getElement('event-overview-badge');
+    if (!badge) return;
+    if (state === 'failed') {
+        badge.className = 'badge error';
+        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.failed') : '错误';
+    } else if (state === 'unhealthy') {
+        badge.className = 'badge warning';
+        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常';
+    } else {
+        badge.className = 'badge healthy';
+        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '健康';
+    }
+}
+
+function updateEventOverviewDisplay(data) {
+    const summary = (data && data.summary) || {};
+    const activeEl = getElement('event-active-types');
+    const recvEl = getElement('event-received');
+    const procEl = getElement('event-processed');
+    if (activeEl) activeEl.textContent = summary.active_event_types ?? '--';
+    if (recvEl) recvEl.textContent = summary.total_received ?? '--';
+    if (procEl) procEl.textContent = summary.total_processed ?? '--';
+
+    if (data && data.error) {
+        setEventOverviewBadge('failed');
+    } else if ((summary.total_failed || 0) > 0) {
+        setEventOverviewBadge('unhealthy');
+    } else {
+        setEventOverviewBadge('healthy');
     }
 }
 
@@ -4866,8 +4983,16 @@ async function fetchOverviewOutboundRequests() {
         // 记录请求时间
         requestTimestamps.set('fetchOverviewOutboundRequests', now);
         
+        // 列表与流量统计并行获取，避免串行往返；流量统计失败不影响列表展示
+        const metricsPromise = fetch(`${API_BASE}/outbound-http`).catch((metricsError) => {
+            console.warn('获取发送请求流量统计失败:', metricsError);
+            return null;
+        });
         console.log('开始获取发送请求数据，API路径:', `${API_BASE}/outbound-http/all`);
-        const response = await fetch(`${API_BASE}/outbound-http/all`);
+        const [response, metricsResp] = await Promise.all([
+            fetch(`${API_BASE}/outbound-http/all`),
+            metricsPromise
+        ]);
         console.log('获取发送请求数据响应状态:', response.status);
         
         if (!response.ok) {
@@ -4879,7 +5004,9 @@ async function fetchOverviewOutboundRequests() {
                     total_requests: 0,
                     error_rate: 0,
                     avg_response_time: 0,
-                    requests_per_minute: 0
+                    requests_per_minute: 0,
+                    total_request_bytes: 0,
+                    total_response_bytes: 0
                 };
                 updateOverviewOutboundSummary(defaultSummary);
                 updateOverviewOutboundList([]);
@@ -4929,6 +5056,18 @@ async function fetchOverviewOutboundRequests() {
             };
         }
         
+        // 出站流量字节：取后端 collector 的累计值（与入站 /http summary 的 total_*_bytes 口径一致）
+        if (metricsResp && metricsResp.ok) {
+            try {
+                const metrics = await metricsResp.json();
+                const metricsSummary = metrics.summary || {};
+                summary.total_request_bytes = metricsSummary.total_request_bytes ?? 0;
+                summary.total_response_bytes = metricsSummary.total_response_bytes ?? 0;
+            } catch (metricsError) {
+                console.warn('解析发送请求流量统计失败:', metricsError);
+            }
+        }
+
         // 更新overview页面的统计
         updateOverviewOutboundSummary(summary);
         
@@ -4971,7 +5110,9 @@ async function fetchOverviewOutboundRequests() {
             total_requests: 0,
             error_rate: 0,
             avg_response_time: 0,
-            requests_per_minute: 0
+            requests_per_minute: 0,
+            total_request_bytes: 0,
+            total_response_bytes: 0
         };
         updateOverviewOutboundSummary(defaultSummary);
         updateOverviewOutboundList([]);

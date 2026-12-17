@@ -971,6 +971,7 @@ class MonitorService:
                             "api_requests": api_requests,
                             "outbound_requests": outbound_requests,
                             "event_helpers": self.get_event_helpers_metrics(),
+                            "events": {"summary": self.get_event_metrics().get("summary", {})},
                             "redis": self.get_redis_metrics()
                         }
                     }

@@ -26,6 +26,7 @@
                 <a href="#" class="nav-item" data-page="logs" data-i18n="monitor.nav.logs">📋 日志<span id="logs-badge" class="nav-badge" style="display: none;"></span></a>
             </nav>
             <div class="header-info">
+
                 <select id="lang-selector" class="lang-selector" onchange="i18n.switchLanguage(this.value)">
                     <option value="zh-CN">🇨🇳 中文</option>
                     <option value="en-US">🇺🇸 English</option>
@@ -36,10 +37,6 @@
                     <span data-i18n="monitor.card.recent_alerts">最近告警</span>
                     <span id="alerts-badge" class="nav-badge" style="display:none;">0</span>
                 </button>
-                <span id="header-uptime" class="header-uptime" data-i18n-title="monitor.metric.uptime">
-                    <span class="header-uptime-icon">🕐</span>
-                    <span id="uptime-usage">--</span>
-                </span>
                 <span id="status-indicator" class="status healthy" data-i18n="monitor.status.healthy">● 系统正常</span>
                 <span id="last-update"><span data-i18n="monitor.other.last_update">最后更新</span>&nbsp;&nbsp;--</span>
                 <button id="refresh-btn" class="btn btn-primary" onclick="refreshAll()" data-i18n="monitor.btn.refresh">刷新</button>
@@ -53,10 +50,17 @@
             <section class="card col-span-2">
                 <div class="card-header">
                     <h2 data-i18n="monitor.card.resource">资源使用</h2>
-                    <span class="badge" id="resource-badge" data-i18n="monitor.status.running">运行中</span>
+                    <span class="badge" id="resource-badge">
+                        <span id="resource-badge-text" data-i18n="monitor.status.running">运行中</span>
+                        <span id="header-uptime" class="header-uptime" data-i18n-title="monitor.metric.uptime">
+                            <span class="header-uptime-icon">🕐</span>
+                            <span id="uptime-usage">--</span>
+                        </span>
+                    </span>
                 </div>
                 <div class="card-body resource-card-body">
                     <div class="metric-item">
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_cpu">CPU 使用率反映进程与系统的处理压力；负载为 1/5/15 分钟平均负载占 CPU 核数的百分比。</span></span>
                         <div class="metric-label" data-i18n="monitor.metric.cpu">系统CPU使用率及负载</div>
                         <div class="metric-value" id="cpu-value">
                             <span id="cpu-usage">--%</span>
@@ -67,6 +71,7 @@
                         </div>
                     </div>
                     <div class="metric-item">
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_memory">系统物理内存占用率；过高时可能频繁换页，导致响应变慢。</span></span>
                         <div class="metric-label" data-i18n="monitor.metric.memory">系统内存使用</div>
                         <div class="metric-value" id="memory-value">
                             <span id="memory-usage">-- MB</span>
@@ -77,7 +82,8 @@
                         </div>
                     </div>
                     <div class="metric-item">
-                        <div class="metric-label" data-i18n="monitor.metric.disk">系统磁盘使用率</div>
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_disk">应用所在分区（部署目录）的磁盘空间使用率；接近满会导致写入失败。</span></span>
+                        <div class="metric-label" data-i18n="monitor.metric.disk">磁盘使用率</div>
                         <div class="metric-value" id="disk-value">
                             <span id="disk-usage">-- GB</span>
                             <span id="disk-percent" class="memory-percent">--%</span>
@@ -87,6 +93,7 @@
                         </div>
                     </div>
                     <div class="metric-item">
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_swap">交换分区使用率；Swap 占用升高通常意味着内存压力增大。</span></span>
                         <div class="metric-label" data-i18n="monitor.metric.swap">Swap 使用率</div>
                         <div class="metric-value" id="swap-value">
                             <span id="swap-usage">-- MB</span>
@@ -97,6 +104,7 @@
                         </div>
                     </div>
                     <div class="metric-item">
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_loop_lag">事件循环调度延迟，衡量异步任务被阻塞的程度；数值越高说明主循环被同步操作阻塞越严重。</span></span>
                         <div class="metric-label" data-i18n="monitor.metric.loop_lag">事件循环阻塞</div>
                         <div class="metric-value" id="loop-lag-value">
                             <span id="loop-lag-avg">-- ms</span>
@@ -107,6 +115,7 @@
                         </div>
                     </div>
                     <div class="metric-item">
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_fd">进程已打开的文件描述符数量及其占系统软限制的比例；接近上限将无法新建连接或打开文件。</span></span>
                         <div class="metric-label" data-i18n="monitor.metric.fd">进程文件描述符</div>
                         <div class="metric-value" id="fd-value">
                             <span id="fd-usage">--</span>
@@ -117,6 +126,7 @@
                         </div>
                     </div>
                     <div class="metric-item">
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_inode">文件系统 inode（索引节点）使用率；inode 耗尽时即使有磁盘空间也无法创建新文件。</span></span>
                         <div class="metric-label" data-i18n="monitor.metric.inode">inode 使用率</div>
                         <div class="metric-value" id="inode-value">
                             <span id="inode-usage">--</span>
@@ -127,8 +137,15 @@
                         </div>
                     </div>
                     <div class="metric-item">
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_threads">当前进程的线程数量；持续增长可能提示线程泄漏。</span></span>
                         <div class="metric-label" data-i18n="monitor.metric.threads">线程数</div>
-                        <div class="metric-value" id="threads-value">--</div>
+                        <div class="metric-value" id="threads-value">
+                            <span id="threads-count">--</span>
+                            <span id="threads-sub" class="memory-percent">--</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="threads-bar"></div>
+                        </div>
                     </div>
                     <div class="chart-container">
                         <canvas id="resource-chart"></canvas>
@@ -136,18 +153,42 @@
                 </div>
             </section>
 
-            <!-- 数据库状态卡片 -->
-            <section class="card">
-                <div class="card-header">
-                    <h2 data-i18n="monitor.card.db_status">账套状态</h2>
-                    <span class="badge" id="db-badge" data-i18n="monitor.status.checking">检查中</span>
-                </div>
-                <div class="card-body">
-                    <div class="db-list" id="db-list">
-                        <!-- 动态生成数据库连接列表 -->
+            <!-- 右列：账套状态 + 定时任务（纵向合并，填充资源卡右侧空间，避免留白） -->
+            <div class="overview-right-col">
+                <section class="card" id="db-status-card">
+                    <div class="card-header">
+                        <h2 data-i18n="monitor.card.db_status">账套状态</h2>
+                        <span class="badge" id="db-badge" data-i18n="monitor.status.checking">检查中</span>
                     </div>
-                </div>
-            </section>
+                    <div class="card-body">
+                        <div class="db-list" id="db-list">
+                            <!-- 动态生成数据库连接列表 -->
+                        </div>
+                    </div>
+                </section>
+                <section class="card">
+                    <div class="card-header">
+                        <h2 data-i18n="monitor.card.scheduler">定时任务</h2>
+                        <span class="badge" id="scheduler-badge" data-i18n="monitor.status.checking">检查中</span>
+                    </div>
+                    <div class="card-body">
+                        <div class="scheduler-info" id="scheduler-info">
+                            <div class="info-item">
+                                <span class="info-label" data-i18n="monitor.metric.job_count">任务数量</span>
+                                <span class="info-value" id="job-count">--</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="info-label" data-i18n="monitor.metric.scheduler_execution_total">执行总次数</span>
+                                <span class="info-value" id="scheduler-execution-total">--</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="info-label" data-i18n="monitor.metric.scheduler_avg_duration">平均执行时长</span>
+                                <span class="info-value" id="scheduler-avg-duration">--</span>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </div>
 
             <!-- 接收请求卡片 -->
             <section class="card">
@@ -217,29 +258,31 @@
                 </div>
             </section>
 
-            <!-- 定时任务监控卡片 -->
-            <section class="card">
+            <!-- 事件处理统计卡片 -->
+            <section class="card" id="event-overview-card">
                 <div class="card-header">
-                    <h2 data-i18n="monitor.card.scheduler">定时任务</h2>
-                    <span class="badge" id="scheduler-badge" data-i18n="monitor.status.checking">检查中</span>
+                    <h2 data-i18n="monitor.card.event_overview">事件处理</h2>
+                    <span class="badge" id="event-overview-badge" data-i18n="monitor.status.checking">检查中</span>
                 </div>
                 <div class="card-body">
-                    <div class="scheduler-info" id="scheduler-info">
-                        <div class="info-item">
-                            <span class="info-label" data-i18n="monitor.metric.job_count">任务数量</span>
-                            <span class="info-value" id="job-count">--</span>
+                    <div class="event-summary" id="event-overview-summary">
+                        <div class="summary-item">
+                            <span class="summary-label" data-i18n="monitor.metric.active_event_types">活跃事件类型</span>
+                            <span class="summary-value" id="event-active-types">--</span>
                         </div>
-                        <div class="info-item">
-                            <span class="info-label" data-i18n="monitor.metric.scheduler_execution_total">执行总次数</span>
-                            <span class="info-value" id="scheduler-execution-total">--</span>
+                        <div class="summary-item">
+                            <span class="summary-label" data-i18n="monitor.metric.events_received">已接收</span>
+                            <span class="summary-value" id="event-received">--</span>
                         </div>
-                        <div class="info-item">
-                            <span class="info-label" data-i18n="monitor.metric.scheduler_avg_duration">平均执行时长</span>
-                            <span class="info-value" id="scheduler-avg-duration">--</span>
+                        <div class="summary-item">
+                            <span class="summary-label" data-i18n="monitor.metric.events_processed">已处理</span>
+                            <span class="summary-value" id="event-processed">--</span>
                         </div>
                     </div>
                 </div>
             </section>
+
+            <!-- 定时任务卡片已并入 overview 右列（与账套状态纵向堆叠） -->
         </main>
 
         <!-- 数据库页面 -->
@@ -351,7 +394,7 @@
                             </div>
                             <div class="modal-body">
                                 <div class="sql-recent-filters" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:12px;">
-                                    <label data-i18n="monitor.filter.operation">操作类型</label>
+                                    <label for="sql-recent-operation-filter" data-i18n="monitor.filter.operation">操作类型</label>
                                     <select id="sql-recent-operation-filter" onchange="applyRecentFilters()">
                                         <option value="" data-i18n="monitor.button.all_operations">全部操作</option>
                                         <option value="select">select</option>
@@ -361,7 +404,7 @@
                                         <option value="call">call</option>
                                         <option value="other">other</option>
                                     </select>
-                                    <label data-i18n="monitor.filter.connection">连接</label>
+                                    <label for="sql-recent-connection-filter" data-i18n="monitor.filter.connection">连接</label>
                                     <select id="sql-recent-connection-filter" onchange="applyRecentFilters()">
                                         <option value="" data-i18n="monitor.button.all_connections">全部连接</option>
                                     </select>

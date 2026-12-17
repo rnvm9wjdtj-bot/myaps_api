@@ -85,6 +85,9 @@ class ResourceMetrics(BaseModel):
     fd: Optional[FdMetrics] = Field(None, description="进程文件描述符指标")
     inode: Optional[InodeMetrics] = Field(None, description="应用所在文件系统 inode 指标")
     threads: int = Field(description="线程数")
+    threads_peak: Optional[int] = Field(None, description="线程数峰值（自启动以来）")
+    threads_delta: Optional[int] = Field(None, description="线程数相对上次采样的变化")
+    threads_threshold: Optional[int] = Field(None, description="线程数告警阈值（前端进度条折算基数）")
     uptime: float = Field(description="运行时间 (秒)")
     error: Optional[str] = Field(None, description="错误信息")
 
@@ -144,6 +147,13 @@ class TaskExecutionStats(BaseModel):
     error_count: int = Field(description="执行异常累计次数")
 
 
+class SchedulerExecStats(BaseModel):
+    """定时任务执行耗时统计（进程内累计/窗口）"""
+    execution_total: int = Field(0, description="执行总次数")
+    avg_duration: float = Field(0.0, description="历史平均执行时长（秒）")
+    avg_duration_window: float = Field(0.0, description="近期窗口平均执行时长（秒）")
+
+
 class SchedulerMetrics(BaseModel):
     """定时任务监控指标"""
     timestamp: float = Field(description="时间戳")
@@ -151,6 +161,7 @@ class SchedulerMetrics(BaseModel):
     jobs: List[JobInfo] = Field(description="任务列表")
     job_count: int = Field(description="任务数量")
     task_stats: Optional[TaskExecutionStats] = Field(None, description="执行统计")
+    scheduler_stats: Optional[SchedulerExecStats] = Field(None, description="执行耗时统计（总次数/平均时长）")
 
 
 class HealthStatus(BaseModel):

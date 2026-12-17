@@ -17,6 +17,15 @@ from apps.common.utils.proc_metrics import (
 logger = log_config.get_logger(__name__)
 
 
+def _get_threads_threshold() -> int:
+    """线程数告警阈值（与 check_thresholds 默认口径一致，供前端进度条折算占用）"""
+    try:
+        from core.settings import MONITOR_THRESHOLDS
+        return MONITOR_THRESHOLDS.get('resource', {}).get('threads', 200)
+    except Exception:
+        return 200
+
+
 def _get_loop_lag_snapshot():
     """获取事件循环阻塞快照，探针未运行时返回None"""
     try:
@@ -36,6 +45,9 @@ class ResourceCollector:
     _class_last_network_total = None
     _class_last_network_timestamp = None
 
+    # "变化"副指标的时间窗长度（秒）
+    _THREADS_DELTA_INTERVAL = 5
+
     def __init__(self):
         self._process = psutil.Process()
         self._cpu_count = psutil.cpu_count()
@@ -43,7 +55,26 @@ class ResourceCollector:
         self._last_network_stats = None
         self._last_network_total = None
         self._last_network_timestamp = None
+        # 线程峰值与窗口基线（用于"峰值 / 变化"副指标）
+        self._threads_peak = 0
+        self._threads_window_base = None
+        self._threads_window_start = 0.0
 
+    def _track_threads(self, threads: int) -> tuple:
+        """更新线程峰值与相对窗口基线的变化，返回 (peak, delta)。
+
+        delta 采用固定时间窗基线：同一窗口内无论哪个采集源调用
+        （overview 轮询 / health 检查），都得到相对同一基线的差值，
+        避免多采集源交替更新上次值导致 delta 恒为 0。
+        """
+        if threads > self._threads_peak:
+            self._threads_peak = threads
+        now = time.time()
+        if now - self._threads_window_start >= self._THREADS_DELTA_INTERVAL:
+            self._threads_window_start = now
+            self._threads_window_base = threads
+        delta = 0 if self._threads_window_base is None else threads - self._threads_window_base
+        return self._threads_peak, delta
 
     def get_current_metrics(self) -> Dict[str, Any]:
         """
@@ -58,6 +89,7 @@ class ResourceCollector:
             system_cpu = psutil.cpu_percent(interval=0.01)
             process_cpu = self._process.cpu_percent(interval=0.0)
             threads = self._process.num_threads()
+            threads_peak, threads_delta = self._track_threads(threads)
             # 系统内存口径，与 resource_monitor._monitor_loop 告警口径一致
             vm = psutil.virtual_memory()
             from core.settings import BASE_DIR
@@ -101,6 +133,9 @@ class ResourceCollector:
                     "count": self._cpu_count,
                 },
                 "threads": threads,
+                "threads_peak": threads_peak,
+                "threads_delta": threads_delta,
+                "threads_threshold": _get_threads_threshold(),
                 "uptime": round(time.time() - self._process.create_time(), 2),
                 "fd": fd_info,
                 "inode": inode_info,
@@ -125,6 +160,7 @@ class ResourceCollector:
             system_cpu = psutil.cpu_percent(interval=0.01)
             process_cpu = self._process.cpu_percent(interval=0.0)
             threads = self._process.num_threads()
+            threads_peak, threads_delta = self._track_threads(threads)
             # 系统内存口径，与 resource_monitor._monitor_loop 告警口径一致
             vm = psutil.virtual_memory()
             from core.settings import BASE_DIR
@@ -168,6 +204,9 @@ class ResourceCollector:
                     "count": self._cpu_count,
                 },
                 "threads": threads,
+                "threads_peak": threads_peak,
+                "threads_delta": threads_delta,
+                "threads_threshold": _get_threads_threshold(),
                 "uptime": round(time.time() - self._process.create_time(), 2),
                 "fd": fd_info,
                 "inode": inode_info,

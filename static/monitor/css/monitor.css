@@ -256,6 +256,23 @@ body {
     border: 1px solid #e8e8e8;
 }
 
+/* 资源使用卡片 badge：内嵌运行状态 + 运行时长 */
+#resource-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+#resource-badge .header-uptime {
+    font-size: 12px;
+    color: inherit;
+    gap: 3px;
+}
+
+#resource-badge .header-uptime .header-uptime-icon {
+    font-size: 12px;
+}
+
 /* 指标网格 */
 .metrics-grid {
     display: grid;
@@ -279,9 +296,53 @@ body {
 }
 
 .metric-item {
+    position: relative;
     background: var(--bg-color);
     padding: 16px;
     border-radius: 6px;
+}
+
+/* metric 卡片右上角说明图标 + 悬浮气泡 */
+.metric-info {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    font-size: 14px;
+    line-height: 1;
+    color: var(--text-secondary);
+    cursor: help;
+    outline: none;
+    user-select: none;
+    z-index: 60;
+}
+
+.metric-info .metric-info-tip {
+    visibility: hidden;
+    opacity: 0;
+    position: absolute;
+    top: 22px;
+    right: 0;
+    width: max-content;
+    max-width: 240px;
+    padding: 8px 10px;
+    background: #1f2329;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.5;
+    text-align: left;
+    white-space: normal;
+    border-radius: 6px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+    pointer-events: none;
+    transition: opacity 0.15s ease, visibility 0.15s ease;
+    z-index: 999;
+}
+
+.metric-info:hover .metric-info-tip,
+.metric-info:focus .metric-info-tip {
+    visibility: visible;
+    opacity: 1;
 }
 
 .metric-label {
@@ -394,6 +455,47 @@ body {
     gap: 8px;
 }
 
+/* 账套数 >5 时两列布局：缩减每项宽度，一行容纳两个（变相扩充槽位、降低高度） */
+.db-list.two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* 右列：账套状态 + 定时任务 纵向堆叠，填充资源卡右侧空间，避免留白 */
+.overview-right-col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+}
+
+/* 定时任务卡片保持自然高度 */
+.overview-right-col > section.card:last-child {
+    flex: 0 0 auto;
+}
+
+/* 账套状态卡片弹性扩展，填充右列剩余高度；内部列表随卡片高度滚动 */
+.overview-right-col > #db-status-card {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.overview-right-col > #db-status-card > .card-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.overview-right-col > #db-status-card .db-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+}
+
 .db-item {
     display: flex;
     justify-content: space-between;
@@ -447,13 +549,14 @@ body {
 }
 
 .info-label {
-    font-size: 12px;
+    font-size: 13px;
     color: var(--text-secondary);
 }
 
 .info-value {
-    font-size: 16px;
+    font-size: 14px;
     font-weight: 500;
+    color: var(--text-primary);
 }
 
 /* 任务列表 */
@@ -565,6 +668,18 @@ body {
 }
 
 .http-summary .summary-item {
+    flex: 1;
+    text-align: center;
+}
+
+/* 事件处理统计卡片 */
+.event-summary {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.event-summary .summary-item {
     flex: 1;
     text-align: center;
 }
@@ -2321,19 +2436,8 @@ td {
     flex: 1;
 }
 
-.outbound-summary .summary-label {
-    font-size: 12px;
-    color: var(--text-secondary);
-    display: block;
-    margin-bottom: 4px;
-}
-
-.outbound-summary .summary-value {
-    font-size: 18px;
-    font-weight: 600;
-    color: var(--text-primary);
-}
-
+/* 统一：出站统计值与标签不再单独覆盖字号/字重，沿用全局 .summary-value(14px/500)
+   与 .summary-label(13px)，与入站卡片保持一致；此处仅保留错误态着色 */
 .outbound-summary .summary-value.error {
     color: var(--error-color);
 }
