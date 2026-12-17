@@ -185,6 +185,18 @@
                                 <span class="info-label" data-i18n="monitor.metric.scheduler_avg_duration">平均执行时长</span>
                                 <span class="info-value" id="scheduler-avg-duration">--</span>
                             </div>
+                            <div class="info-item">
+                                <span class="info-label" data-i18n="monitor.metric.misfire_count">错过执行</span>
+                                <span class="info-value" id="misfire-count">--</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="info-label" data-i18n="monitor.metric.timeout_count">超时中止</span>
+                                <span class="info-value warning" id="timeout-count">--</span>
+                            </div>
+                            <div class="info-item">
+                                <span class="info-label" data-i18n="monitor.metric.error_count">执行异常</span>
+                                <span class="info-value error" id="error-count">--</span>
+                            </div>
                         </div>
                     </div>
                 </section>
@@ -193,7 +205,10 @@
             <!-- 接收请求卡片 -->
             <section class="card">
                 <div class="card-header">
-                    <h2 data-i18n="monitor.card.api_requests">接收请求</h2>
+                    <div class="card-header-title">
+                        <h2 data-i18n="monitor.card.api_requests">接收请求统计</h2>
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.http_card_in">本服务接收的入站 HTTP 请求统计：总请求数/错误率/平均响应为最近 24 小时聚合；请求体/响应体为进程启动以来累计收发字节。</span></span>
+                    </div>
                     <span class="badge" id="http-badge" data-i18n="monitor.status.running">监控中</span>
                 </div>
                 <div class="card-body">
@@ -211,8 +226,8 @@
                             <span class="summary-value" id="http-avg-time">--ms</span>
                         </div>
                         <div class="summary-item">
-                            <span class="summary-label">QPS</span>
-                            <span class="summary-value" id="http-rpm">--</span>
+                            <span class="summary-label" data-i18n="monitor.metric.qps">QPS</span>
+                            <span class="summary-value" id="http-qps">--</span>
                         </div>
                         <div class="summary-item">
                             <span class="summary-label" data-i18n="monitor.metric.request_body">请求体</span>
@@ -229,7 +244,10 @@
             <!-- 发送请求卡片 -->
             <section class="card">
                 <div class="card-header">
-                    <h2 data-i18n="monitor.card.outbound_requests">发送请求</h2>
+                    <div class="card-header-title">
+                        <h2 data-i18n="monitor.card.outbound_requests">发送请求统计</h2>
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.http_card_out">本服务对外发起的 HTTP 请求统计（排除内部调用）：总请求数/错误率/平均响应为最近 24 小时聚合；请求体/响应体为进程启动以来累计收发字节。</span></span>
+                    </div>
                     <span class="badge" id="outbound-badge" data-i18n="monitor.status.running">监控中</span>
                 </div>
                 <div class="card-body">
@@ -599,20 +617,7 @@
                     <button class="btn btn-small" onclick="refreshSchedulerPage()" data-i18n="monitor.btn.refresh">刷新</button>
                 </div>
                 <div class="card-body">
-                    <div class="db-summary" id="scheduler-task-stats">
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.misfire_count">错过执行</span>
-                            <span class="summary-value" id="misfire-count">--</span>
-                        </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.timeout_count">超时中止</span>
-                            <span class="summary-value warning" id="timeout-count">--</span>
-                        </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.error_count">执行异常</span>
-                            <span class="summary-value error" id="error-count">--</span>
-                        </div>
-                    </div>
+
                     <div class="scheduler-detail-grid" id="scheduler-detail-grid">
                         <!-- 动态生成定时任务详细信息 -->
                     </div>

@@ -4,8 +4,9 @@ HTTP 指标采集器
 采集 HTTP 请求相关指标
 """
 
+import time
 from typing import Dict, Any, List
-from globalobjects import RemindType, remind_manager
+from globalobjects import RemindType, remind_manager, logger
 from ..middleware import http_metrics_collector
 from ..storage import request_storage
 
@@ -15,16 +16,36 @@ class HTTPCollector:
 
     def __init__(self):
         self._collector = http_metrics_collector
-
+        # 最近 24 小时聚合缓存（避免随 /http 的 1 秒级缓存频繁查库）
+        self._summary_24h = None
+        self._summary_24h_ts = 0
+        self._summary_24h_ttl = 30
+        self._summary_24h_fail_ttl = 5  # 失败退避：无旧值可用的重试间隔（秒）
 
     async def get_metrics(self) -> Dict[str, Any]:
         """
-        获取 HTTP 指标
+        获取 HTTP 指标（附加最近 24 小时聚合 summary_24h，聚合结果单独缓存 30 秒；
+        聚合失败时按失败退避间隔重试，避免持续失败时每次调用都重打聚合查询）
 
         Returns:
             Dict: HTTP 请求指标
         """
-        return self._collector.get_metrics()
+        metrics = self._collector.get_metrics()
+        now = time.time()
+        # 有旧值（stale 可用）按正常 TTL 重试；无旧值按失败退避间隔重试
+        if self._summary_24h is not None:
+            interval = self._summary_24h_ttl
+        else:
+            interval = self._summary_24h_fail_ttl
+        if now - self._summary_24h_ts >= interval:
+            try:
+                self._summary_24h = await request_storage.get_summary(24)
+            except Exception as e:
+                logger.error(f"聚合 24 小时请求指标失败: {e}")
+            self._summary_24h_ts = now
+        if self._summary_24h is not None:
+            metrics["summary_24h"] = self._summary_24h
+        return metrics
 
 
     async def get_slow_requests(self, limit: int = 10) -> List[Dict[str, Any]]:

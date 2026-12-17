@@ -341,7 +341,7 @@ async def get_outbound_http_metrics():
 
     返回对外 HTTP 请求统计、状态码分布、URL 统计等信息
     """
-    return monitor_service.get_outbound_http_metrics()
+    return await monitor_service.get_outbound_http_metrics()
 
 
 @router.get("/outbound-http/requests")

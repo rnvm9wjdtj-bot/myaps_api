@@ -3,6 +3,9 @@ from datetime import datetime, timezone, timedelta
 from tortoise.expressions import Q
 from core.settings import MONITOR_RETENTION_DAYS, LOG_LEVEL
 from .models import APIRequest, OutboundAPIRequest, SystemLog
+from globalobjects import logger as log_config
+
+logger = log_config.get_logger(__name__)
 
 # 日志级别优先级映射
 LOG_LEVEL_PRIORITY = {
@@ -59,7 +62,45 @@ class RequestStorage:
         except Exception as e:
             print(f"按时间范围获取请求数据失败: {e}")
             return []
-    
+
+    async def get_summary(self, hours: int = 24) -> Dict[str, Any]:
+        """按时间窗（默认最近 24 小时）聚合请求指标：总数/错误率/平均响应/QPS。"""
+        from tortoise.functions import Count, Avg
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(hours=hours)
+        try:
+            rows = await (
+                APIRequest
+                .filter(timestamp__gte=start, timestamp__lte=end)
+                .annotate(total=Count("id"), avg_ms=Avg("response_time"))
+                .values("total", "avg_ms")
+            )
+            row = rows[0] if rows else {}
+            total = int(row.get("total") or 0)
+            avg_ms = row.get("avg_ms") or 0
+            error_count = await APIRequest.filter(
+                timestamp__gte=start, timestamp__lte=end, status_code__gte=400
+            ).count()
+            duration_seconds = max(int(hours * 3600), 1)
+            return {
+                "window_hours": hours,
+                "total_requests": total,
+                "error_rate": round(error_count / total * 100, 2) if total else 0,
+                "avg_response_time": round(avg_ms / 1000, 3),  # 毫秒->秒
+                "qps": round(total / duration_seconds, 4),
+                "requests_per_minute": round(total / (hours * 60), 2),
+            }
+        except Exception as e:
+            logger.error(f"聚合请求指标失败: {e}")
+            return {
+                "window_hours": hours,
+                "total_requests": 0,
+                "error_rate": 0,
+                "avg_response_time": 0,
+                "qps": 0,
+                "requests_per_minute": 0,
+            }
+
     async def get_requests_with_filters(
         self,
         start_time: datetime = None,
@@ -344,6 +385,43 @@ class OutboundRequestStorage:
         except Exception as e:
             print(f"按时间范围获取对外请求数据失败: {e}")
             return []
+
+    async def get_summary(self, hours: int = 24) -> Dict[str, Any]:
+        """按时间窗（默认最近 24 小时）聚合对外请求指标（排除内部请求）。"""
+        from tortoise.functions import Count, Avg
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(hours=hours)
+        try:
+            rows = await (
+                OutboundAPIRequest
+                .filter(timestamp__gte=start, timestamp__lte=end, is_internal=False)
+                .annotate(total=Count("id"), avg_sec=Avg("duration"))
+                .values("total", "avg_sec")
+            )
+            row = rows[0] if rows else {}
+            total = int(row.get("total") or 0)
+            avg_sec = row.get("avg_sec") or 0
+            error_count = await OutboundAPIRequest.filter(
+                timestamp__gte=start, timestamp__lte=end, is_internal=False, status_code__gte=400
+            ).count()
+            return {
+                "window_hours": hours,
+                "total_requests": total,
+                "error_rate": round(error_count / total * 100, 2) if total else 0,
+                "avg_response_time": round(avg_sec, 3),  # 秒
+                "qps": round(total / max(int(hours * 3600), 1), 4),
+                "requests_per_minute": round(total / (hours * 60), 2),
+            }
+        except Exception as e:
+            logger.error(f"聚合对外请求指标失败: {e}")
+            return {
+                "window_hours": hours,
+                "total_requests": 0,
+                "error_rate": 0,
+                "avg_response_time": 0,
+                "qps": 0,
+                "requests_per_minute": 0,
+            }
     
     async def get_requests_with_filters(
         self,

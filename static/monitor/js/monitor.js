@@ -273,7 +273,7 @@ function handleInactivityTimeout() {
     
     // 停止自动刷新
     if (refreshInterval) {
-        clearInterval(refreshInterval);
+        clearTimeout(refreshInterval);
         refreshInterval = null;
     }
     
@@ -651,11 +651,15 @@ function updateTitleWithEnvironment(env) {
 // 自动刷新
 function startAutoRefresh() {
     if (refreshInterval) {
-        clearInterval(refreshInterval);
+        clearTimeout(refreshInterval);
     }
-    // 使用节流函数限制refreshAll的执行频率
-    const throttledRefreshAll = throttle(refreshAll, 5000); // 最多每5秒执行一次
-    refreshInterval = setInterval(throttledRefreshAll, 10000);
+    // 对齐到整 10 秒档位（墙钟 :00/:10/:20…）：先等到下一个 10 秒边界，之后每 10 秒轮询
+    const msToNext10s = 10000 - (Date.now() % 10000);
+    const tick = () => {
+        refreshAll();
+        refreshInterval = setTimeout(tick, 10000);
+    };
+    refreshInterval = setTimeout(tick, msToNext10s);
 }
 
 // 获取 Redis 指标
@@ -699,7 +703,7 @@ async function refreshAll() {
                 fetchHTTP(),
                 fetchAlerts(),
                 fetchOverviewOutboundRequests(),
-
+                fetchEventOverview(),
                 fetchRedis(),
                 // 无论在哪个页面都刷新日志列表、API 请求记录和发送请求记录
                 fetchLogsPage(),
@@ -1200,6 +1204,29 @@ function formatUptime(seconds, skipCache = false) {
     return result;
 }
 
+// 资源图表悬停竖向标尺线插件（随 tooltip 激活项在对应 x 处绘制）
+const resourceVerticalLinePlugin = {
+    id: 'resourceVerticalLine',
+    afterDraw(chart) {
+        const tooltip = chart.tooltip;
+        if (!tooltip || typeof tooltip.getActiveElements !== 'function') return;
+        const active = tooltip.getActiveElements();
+        if (!active.length) return;
+        const x = active[0].element.x;
+        const { top, bottom } = chart.chartArea;
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(x, top);
+        ctx.lineTo(x, bottom);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
+        ctx.setLineDash([4, 4]);
+        ctx.stroke();
+        ctx.restore();
+    }
+};
+
 // 初始化资源图表
 function initResourceChart() {
     const ctx = document.getElementById('resource-chart').getContext('2d');
@@ -1258,13 +1285,21 @@ function initResourceChart() {
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            elements: {
+                // 隐藏折线节点，仅悬停时显示数据点
+                point: { radius: 0, hoverRadius: 4, hitRadius: 8 }
+            },
             scales: {
                 x: {
                     ticks: {
-                        autoSkip: true,
-                        maxTicksLimit: 7,
+                        autoSkip: false,
                         maxRotation: 0,
-                        minRotation: 0
+                        minRotation: 0,
+                        callback: function(value) {
+                            const label = this.getLabelForValue(value);
+                            // 仅显示秒数为 00 的刻度，并省略秒位（显示 HH:MM）
+                            return label.slice(-2) === '00' ? label.slice(0, 5) : '';
+                        }
                     },
                     grid: {
                         display: false
@@ -1315,23 +1350,24 @@ function initResourceChart() {
             animation: {
                 duration: 300
             }
-        }
+        },
+        plugins: [resourceVerticalLinePlugin]
     });
 }
 
 // 资源图表采样：每 15 秒记一个点、最多 60 点 → 约 15 分钟时间跨度
-const RESOURCE_CHART_SAMPLE_MS = 15000;
-const RESOURCE_CHART_MAX_POINTS = 60;
-let resourceChartLastTs = 0;
+const RESOURCE_CHART_SAMPLE_MS = 10000;   // 每 10 秒一个采样档
+const RESOURCE_CHART_MAX_POINTS = 90;     // 90 点 × 10 秒 ≈ 15 分钟
+let resourceChartLastSlot = -1;           // 上次落点所在的 10 秒档位
 
-// 更新资源图表
+// 更新资源图表（按整 10 秒档位采样：每档只落一个点，label 取档起点，保证对齐整 10 秒）
 function updateResourceChart(cpu, memory, networkUpload = 0, networkDownload = 0, processMemory = 0) {
-    // 采样节流：WebSocket 每秒推送，但图表每 15 秒才落一个点
-    const nowTs = Date.now();
-    if (nowTs - resourceChartLastTs < RESOURCE_CHART_SAMPLE_MS) return;
-    resourceChartLastTs = nowTs;
+    const slot = Math.floor(Date.now() / RESOURCE_CHART_SAMPLE_MS);
+    if (slot === resourceChartLastSlot) return;  // 本档已落点，跳过
+    resourceChartLastSlot = slot;
 
-    const now = new Date();
+    // 用档起点时间作为 label，保证刻度对齐整 10 秒（:00/:10/:20…）
+    const now = new Date(slot * RESOURCE_CHART_SAMPLE_MS);
     const timeLabel = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}`;
 
     resourceChart.data.labels.push(timeLabel);
@@ -1431,6 +1467,22 @@ async function fetchScheduler() {
 }
 
 
+// 获取事件处理概览指标（活跃事件类型数/已接收/已处理）——作为 WebSocket 之外的轮询兜底
+async function fetchEventOverview() {
+    try {
+        const response = await fetch(`${API_BASE}/events`);
+        if (!response.ok) {
+            setEventOverviewBadge('failed');
+            return;
+        }
+        const data = await response.json();
+        updateEventOverviewDisplay(data);
+    } catch (error) {
+        console.error('获取事件处理指标失败:', error);
+        setEventOverviewBadge('failed');
+    }
+}
+
 // 设置事件处理卡片徽章状态：healthy / unhealthy / failed
 function setEventOverviewBadge(state) {
     const badge = getElement('event-overview-badge');
@@ -1492,6 +1544,15 @@ function updateSchedulerDisplay(data) {
         const avg = stats.avg_duration_window ?? stats.avg_duration;
         avgEl.textContent = avg != null ? `${avg} s` : '--';
     }
+
+    // 任务执行统计（错过执行/超时中止/执行异常，进程内累计）
+    const taskStats = data.task_stats || {};
+    const misfireEl = getElement('misfire-count');
+    if (misfireEl) misfireEl.textContent = taskStats.misfire_count ?? 0;
+    const timeoutEl = getElement('timeout-count');
+    if (timeoutEl) timeoutEl.textContent = taskStats.timeout_count ?? 0;
+    const errorEl = getElement('error-count');
+    if (errorEl) errorEl.textContent = taskStats.error_count ?? 0;
 
     // 更新任务列表（如果元素存在）
     const listEl = getElement('job-list');
@@ -1598,18 +1659,27 @@ function updateHTTPDisplay(data) {
     const errorRate = totalRequests > 0 ? (errorRequests / totalRequests) * 100 : 0;
     const avgResponseTime = totalRequests > 0 ? totalResponseTime / totalRequests : 0;
     
-    const summary = {
+    // 优先使用后端“最近 24 小时”聚合；缺失则回退到本地 recent_requests 重算
+    const s24 = data.summary_24h;
+    const summary = s24 ? {
+        total_requests: s24.total_requests,
+        error_rate: s24.error_rate,
+        avg_response_time: s24.avg_response_time,
+        requests_per_minute: s24.requests_per_minute,
+        qps: s24.qps
+    } : {
         total_requests: totalRequests,
         error_rate: errorRate,
         avg_response_time: avgResponseTime,
-        requests_per_minute: 0
+        requests_per_minute: 0,
+        qps: 0
     };
 
     // 更新汇总数据
     getElement('http-total').textContent = summary.total_requests || 0;
     getElement('http-error-rate').textContent = (summary.error_rate || 0).toFixed(2) + '%';
     getElement('http-avg-time').textContent = ((summary.avg_response_time || 0) * 1000).toFixed(0) + 'ms';
-    getElement('http-rpm').textContent = summary.requests_per_minute || 0;
+    getElement('http-qps').textContent = Number(summary.qps || 0).toFixed(2);
     // HTTP 总收发流量：取后端 summary 的累计值（summary 由后端接口直接返回，包含 total_inbound_bytes / total_outbound_bytes）
     const inboundFromBackend = data.summary?.total_inbound_bytes ?? null;
     const outboundFromBackend = data.summary?.total_outbound_bytes ?? null;
@@ -2154,7 +2224,9 @@ function updateLogsDisplay(logs) {
 function updateLastUpdateTime() {
     const lastUpdateEl = getElement('last-update');
     const now = new Date();
-    const timeStr = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}`;
+    // 秒数对齐到整 10 秒档位（:00/:10/:20…），使“最后更新”时间显示整齐
+    const alignedSec = Math.floor(now.getSeconds() / 10) * 10;
+    const timeStr = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${alignedSec.toString().padStart(2, '0')}`;
     
     // 添加动画效果
     lastUpdateEl.classList.add('update-flashing');
@@ -3922,12 +3994,7 @@ function updateSchedulerDetailDisplay(data) {
         badge.className = 'badge warning';
     }
 
-    // 任务执行统计（错过/超时/异常，进程内累计）
-    const taskStats = data.task_stats || {};
-    getElement('misfire-count').textContent = taskStats.misfire_count ?? 0;
-    getElement('timeout-count').textContent = taskStats.timeout_count ?? 0;
-    getElement('error-count').textContent = taskStats.error_count ?? 0;
-
+    // 任务执行统计（错过/超时/异常）已移至 overview 的 scheduler-info 展示
     if (jobs.length === 0) {
         gridEl.innerHTML = '<div class="empty-state">' + (typeof i18n !== 'undefined' ? i18n.t('monitor.status.no_scheduler') : '暂无定时任务') + '</div>';
         return;
@@ -5063,6 +5130,13 @@ async function fetchOverviewOutboundRequests() {
                 const metricsSummary = metrics.summary || {};
                 summary.total_request_bytes = metricsSummary.total_request_bytes ?? 0;
                 summary.total_response_bytes = metricsSummary.total_response_bytes ?? 0;
+                // 真正 24 小时聚合（后端按 storage 聚合、排除内部请求），优先采用
+                const m24 = metrics.summary_24h;
+                if (m24) {
+                    summary.total_requests = m24.total_requests;
+                    summary.error_rate = m24.error_rate;
+                    summary.avg_response_time = m24.avg_response_time;
+                }
             } catch (metricsError) {
                 console.warn('解析发送请求流量统计失败:', metricsError);
             }
@@ -5190,7 +5264,7 @@ function updateOverviewOutboundList(requests) {
 // 页面卸载时清理定时器
 window.addEventListener('beforeunload', function() {
     if (refreshInterval) {
-        clearInterval(refreshInterval);
+        clearTimeout(refreshInterval);
     }
     if (titleAlertInterval) {
         clearInterval(titleAlertInterval);

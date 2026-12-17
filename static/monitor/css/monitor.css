@@ -33,13 +33,16 @@ body {
 }
 
 .container {
-    max-width: 80%;
+    max-width: 90%;
     margin: 0 auto;
     padding: 20px;
 }
 
 /* 头部样式 */
 .header {
+    position: sticky;
+    top: 0;
+    z-index: 100;
     background: var(--card-bg);
     padding: 20px 24px;
     border-radius: 8px;
@@ -345,6 +348,26 @@ body {
     opacity: 1;
 }
 
+/* 卡片标题旁的 info 图标（仿 metric-info，改为行内定位、气泡相对图标展开） */
+.card-header-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.card-header-title .metric-info {
+    position: relative;
+    top: auto;
+    right: auto;
+    flex: 0 0 auto;
+}
+
+.card-header-title .metric-info .metric-info-tip {
+    left: 0;
+    right: auto;
+}
+
 .metric-label {
     font-size: 12px;
     color: var(--text-secondary);
@@ -532,9 +555,9 @@ body {
 
 /* 定时任务 */
 .scheduler-info {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
     gap: 16px;
-    justify-content: space-between;
     margin-bottom: 16px;
     padding-bottom: 16px;
     border-bottom: 1px solid var(--border-color);
@@ -544,7 +567,6 @@ body {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    flex: 1;
     text-align: center;
 }
 

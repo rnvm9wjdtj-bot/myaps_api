@@ -4,6 +4,7 @@
 整合各类采集器，提供统一的监控数据接口
 """
 
+import json
 import time
 import asyncio
 import threading
@@ -15,6 +16,7 @@ from .collectors.event_collector import EventCollector
 from .collectors.redis_collector import redis_collector
 from apps.common.utils.event_helpers import get_callback_tracker, get_dead_letter_queue, get_event_deduplicator
 from apps.common.utils.alert_normalize import normalize_alert_message as _normalize_alert_message
+from .storage import outbound_request_storage
 from globalobjects import logger as log_config
 
 logger = log_config.get_logger(__name__)
@@ -67,6 +69,11 @@ class MonitorService:
         self._db_connection_cache_expiry = 60  # 60秒
         # 数据库健康状态（优化：实现智能检查策略）
         self._db_health_status = {}
+        # 对外请求 24 小时聚合缓存
+        self._outbound_summary_24h = None
+        self._outbound_summary_24h_ts = 0
+        self._outbound_summary_24h_ttl = 30
+        self._outbound_summary_24h_fail_ttl = 5  # 失败退避：无旧值可用的重试间隔（秒）
         # WebSocket 连接管理
         self._websocket_connections: Set[WebSocket] = set()
         self._broadcast_task: Optional[asyncio.Task] = None
@@ -203,16 +210,31 @@ class MonitorService:
         self._set_cache_data("http", metrics)
         return metrics
 
-    def get_outbound_http_metrics(self) -> Dict[str, Any]:
-        """获取对外 HTTP 请求指标"""
+    async def get_outbound_http_metrics(self) -> Dict[str, Any]:
+        """获取对外 HTTP 请求指标（附加最近 24 小时聚合 summary_24h，聚合单独缓存 30 秒；
+        聚合失败时按失败退避间隔重试，避免持续失败时每次调用都重打聚合查询）"""
         # 尝试从缓存获取
         cached = self._get_cached_data("outbound_http")
         if cached:
             return cached
-        
+
         # 缓存过期，重新采集
         metrics = self.outbound_http_collector.get_metrics()
-        
+        now = time.time()
+        # 有旧值（stale 可用）按正常 TTL 重试；无旧值按失败退避间隔重试
+        if self._outbound_summary_24h is not None:
+            interval = self._outbound_summary_24h_ttl
+        else:
+            interval = self._outbound_summary_24h_fail_ttl
+        if now - self._outbound_summary_24h_ts >= interval:
+            try:
+                self._outbound_summary_24h = await outbound_request_storage.get_summary(24)
+            except Exception as e:
+                logger.error(f"聚合 24 小时对外请求指标失败: {e}")
+            self._outbound_summary_24h_ts = now
+        if self._outbound_summary_24h is not None:
+            metrics["summary_24h"] = self._outbound_summary_24h
+
         # 设置缓存
         self._set_cache_data("outbound_http", metrics)
         return metrics
@@ -372,7 +394,7 @@ class MonitorService:
             
             outbound_http_metrics = {}
             try:
-                outbound_http_metrics = self.get_outbound_http_metrics()
+                outbound_http_metrics = await self.get_outbound_http_metrics()
             except Exception as e:
                 logger.error(f"获取对外 HTTP 请求指标失败: {e}")
                 outbound_http_metrics = {"error": str(e)}
@@ -496,7 +518,7 @@ class MonitorService:
 
         # 检查对外 HTTP 请求
         try:
-            outbound_http_metrics = self.get_outbound_http_metrics()
+            outbound_http_metrics = await self.get_outbound_http_metrics()
             summary = outbound_http_metrics.get("summary", {})
             error_rate = summary.get("error_rate", 0)
             if error_rate < 5:
@@ -900,11 +922,16 @@ class MonitorService:
                 self.stop_broadcast()
 
     async def broadcast_data(self, data: Dict[str, Any]):
-        """广播数据到所有 WebSocket 连接"""
+        """广播数据到所有 WebSocket 连接（先序列化一次，再逐个发送，避免按连接重复 dump）"""
+        try:
+            payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str)
+        except Exception as e:
+            logger.error(f"广播数据序列化失败: {e}")
+            return
         disconnected = []
         for connection in self._websocket_connections:
             try:
-                await connection.send_json(data)
+                await connection.send_text(payload)
             except Exception as e:
                 logger.error(f"发送数据到 WebSocket 失败: {e}")
                 disconnected.append(connection)
@@ -981,7 +1008,7 @@ class MonitorService:
                     logger.error(f"广播数据收集失败: {e}")
                 
                 # 等待一段时间后再次广播
-                await asyncio.sleep(1)  # 每秒广播一次
+                await asyncio.sleep(3)  # 每 3 秒广播一次（降低后端压力）
         except asyncio.CancelledError:
             logger.info("广播循环已取消")
         except Exception as e:
