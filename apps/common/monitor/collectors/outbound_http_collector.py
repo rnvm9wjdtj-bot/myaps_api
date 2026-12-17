@@ -44,6 +44,8 @@ class OutboundHTTPCollector:
                 "total_requests": 0,
                 "total_errors": 0,
                 "total_slow_requests": 0,
+                "total_request_bytes": 0,
+                "total_response_bytes": 0,
                 "url_stats": defaultdict(lambda: {
                     "count": 0,
                     "total_time": 0.0,
@@ -82,6 +84,8 @@ class OutboundHTTPCollector:
         error_message: str = None,
         module: str = None,
         request_timestamp: float = None,
+        request_size: int = 0,
+        response_size: int = 0,
     ):
         """
         记录对外 HTTP 请求信息
@@ -153,6 +157,8 @@ class OutboundHTTPCollector:
                 self._stats["total_errors"] += 1
             if is_slow:
                 self._stats["total_slow_requests"] += 1
+            self._stats["total_request_bytes"] += max(0, request_size)
+            self._stats["total_response_bytes"] += max(0, response_size)
 
             # URL 统计（按 base url 聚合，剥离 query string 避免动态 params 导致统计项爆炸）
             url_key = f"{method} {url.split('?')[0]}"
@@ -262,6 +268,8 @@ class OutboundHTTPCollector:
         error_message: str = None,
         module: str = None,
         request_timestamp: float = None,
+        request_size: int = 0,
+        response_size: int = 0,
     ):
         """
         同步记录对外 HTTP 请求信息
@@ -334,6 +342,8 @@ class OutboundHTTPCollector:
                     self._stats["total_errors"] += 1
                 if request_info["is_slow"]:
                     self._stats["total_slow_requests"] += 1
+                self._stats["total_request_bytes"] += max(0, request_size)
+                self._stats["total_response_bytes"] += max(0, response_size)
 
                 # URL 统计（按 base url 聚合，剥离 query string 避免动态 params 导致统计项爆炸）
                 url_key = f"{method} {url.split('?')[0]}"
@@ -445,6 +455,8 @@ class OutboundHTTPCollector:
                 "total_requests": self._stats["total_requests"],
                 "total_errors": self._stats["total_errors"],
                 "total_slow_requests": self._stats["total_slow_requests"],
+                "total_request_bytes": self._stats["total_request_bytes"],
+                "total_response_bytes": self._stats["total_response_bytes"],
                 "error_rate": round(
                     self._stats["total_errors"] / self._stats["total_requests"] * 100, 2
                 ) if self._stats["total_requests"] > 0 else 0,
@@ -487,6 +499,8 @@ class OutboundHTTPCollector:
             "total_requests": 0,
             "total_errors": 0,
             "total_slow_requests": 0,
+            "total_request_bytes": 0,
+            "total_response_bytes": 0,
             "url_stats": defaultdict(lambda: {
                 "count": 0,
                 "total_time": 0.0,

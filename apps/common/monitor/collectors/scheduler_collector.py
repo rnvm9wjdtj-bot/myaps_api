@@ -134,6 +134,7 @@ class SchedulerCollector:
                     "timeout_count": status.get("timeout_count", 0),
                     "error_count": status.get("error_count", 0),
                 },
+                "scheduler_stats": status.get("scheduler_stats", {}),
             }
             # logger.debug(f"返回的监控指标: {result}")
             return result

@@ -76,6 +76,20 @@ body {
     font-family: var(--mono-font);
 }
 
+/* header 运行时长/线程数 */
+.header-uptime {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    font-family: var(--mono-font);
+}
+
+.header-uptime .header-uptime-icon {
+    font-size: 14px;
+}
+
 /* 按钮样式 */
 .btn {
     padding: 8px 16px;
@@ -245,9 +259,23 @@ body {
 /* 指标网格 */
 .metrics-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
     gap: 16px;
     margin-bottom: 20px;
+}
+
+/* 资源使用卡片本体：统一为一个 grid，保证 uptime-item 与其他 metric-item 等宽 */
+.resource-card-body {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 16px;
+}
+
+.resource-card-body .chart-container {
+    grid-column: 1 / -1;
+    height: 200px;
+    margin-top: 0; /* 资源卡内图表跨整行，间距由 grid gap 控制，避免与全局 margin-top 叠加 */
+    min-width: 0;
 }
 
 .metric-item {
@@ -267,13 +295,18 @@ body {
     font-weight: 600;
     margin-bottom: 8px;
     font-family: var(--mono-font);
+    line-height: 1.2;
 }
 
-.memory-percent {
+/* metric-value 内的小字辅助指标，单独占一行 */
+.metric-value > .memory-percent,
+.metric-value > span.memory-percent {
+    display: block;
     font-size: 14px;
     color: var(--text-secondary);
     font-weight: 400;
-    margin-left: 8px;
+    margin-left: 0;
+    margin-top: 2px;
     font-family: var(--mono-font);
 }
 
@@ -310,10 +343,11 @@ body {
     background: var(--error-color);
 }
 
-/* 图表容器 */
+/* 图表容器（保持全局基础高度，供 history-logs、Redis 卡片等 Chart.js 画布使用） */
 .chart-container {
     height: 200px;
     margin-top: 16px;
+    min-width: 0;
 }
 
 /* 数据库状态 */
@@ -396,18 +430,20 @@ body {
 
 /* 定时任务 */
 .scheduler-info {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 12px;
+    display: flex;
+    gap: 16px;
+    justify-content: space-between;
     margin-bottom: 16px;
     padding-bottom: 16px;
     border-bottom: 1px solid var(--border-color);
 }
 
-.info-item {
+.scheduler-info .info-item {
     display: flex;
     flex-direction: column;
     gap: 4px;
+    flex: 1;
+    text-align: center;
 }
 
 .info-label {
@@ -778,6 +814,11 @@ body {
 /* 全宽卡片 */
 .card.full-width {
     grid-column: 1 / -1;
+}
+
+/* 横向跨 2 个网格的卡片（仅作用于 Overview 页面，避免影响其他页面） */
+#page-overview .card.col-span-2 {
+    grid-column: span 2;
 }
 
 
@@ -3227,6 +3268,64 @@ td {
 /* 重启对话框 */
 .restart-modal-content {
     max-width: 420px;
+}
+
+/* 告警按钮（header 内） */
+.btn-alerts {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    font-size: 13px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.2s, border-color 0.2s;
+}
+
+.btn-alerts:hover {
+    background: #fafafa;
+    border-color: var(--primary-color);
+}
+
+.btn-alerts .alerts-icon {
+    font-size: 14px;
+}
+
+/* header 中的 nav-badge 使用数字角标（而非圆点） */
+.header-info .btn-alerts .nav-badge {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    width: auto;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    text-align: center;
+    background-color: var(--error-color);
+    color: #fff;
+    border: 2px solid white;
+    box-shadow: 0 0 0 1px rgba(245, 34, 45, 0.3);
+}
+
+/* 告警弹窗内容 */
+.alerts-modal-content {
+    width: 520px;
+    max-width: 92vw;
+    height: auto;
+    max-height: 75vh;
+}
+
+.alerts-modal-content .modal-body {
+    overflow-y: auto;
+    padding: 16px 20px;
 }
 
 .restart-warning {

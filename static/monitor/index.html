@@ -31,6 +31,15 @@
                     <option value="en-US">🇺🇸 English</option>
                     <option value="de-DE">🇩🇪 Deutsch</option>
                 </select>
+                <button id="alerts-btn" class="btn btn-alerts" onclick="openAlertsModal()" title="打开告警面板">
+                    <span class="alerts-icon">🔔</span>
+                    <span data-i18n="monitor.card.recent_alerts">最近告警</span>
+                    <span id="alerts-badge" class="nav-badge" style="display:none;">0</span>
+                </button>
+                <span id="header-uptime" class="header-uptime" data-i18n-title="monitor.metric.uptime">
+                    <span class="header-uptime-icon">🕐</span>
+                    <span id="uptime-usage">--</span>
+                </span>
                 <span id="status-indicator" class="status healthy" data-i18n="monitor.status.healthy">● 系统正常</span>
                 <span id="last-update"><span data-i18n="monitor.other.last_update">最后更新</span>&nbsp;&nbsp;--</span>
                 <button id="refresh-btn" class="btn btn-primary" onclick="refreshAll()" data-i18n="monitor.btn.refresh">刷新</button>
@@ -41,70 +50,85 @@
         <!-- Overview 页面 -->
         <main class="main-content page-content active" id="page-overview">
             <!-- 资源监控卡片 -->
-            <section class="card">
+            <section class="card col-span-2">
                 <div class="card-header">
                     <h2 data-i18n="monitor.card.resource">资源使用</h2>
                     <span class="badge" id="resource-badge" data-i18n="monitor.status.running">运行中</span>
                 </div>
-                <div class="card-body">
-                    <div class="metrics-grid">
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.cpu">系统CPU使用率及负载</div>
-                            <div class="metric-value" id="cpu-value">
-                                <span id="cpu-usage">--%</span>
-                                <span id="load-value" class="memory-percent" title="1 / 5 / 15 分钟平均负载百分比（悬浮查看原始负载）">-- / -- / --</span>
-                            </div>
-                            <div class="progress-bar">
-                                <div class="progress-fill" id="cpu-bar"></div>
-                            </div>
+                <div class="card-body resource-card-body">
+                    <div class="metric-item">
+                        <div class="metric-label" data-i18n="monitor.metric.cpu">系统CPU使用率及负载</div>
+                        <div class="metric-value" id="cpu-value">
+                            <span id="cpu-usage">--%</span>
+                            <span id="load-value" class="memory-percent" title="1 / 5 / 15 分钟平均负载百分比（悬浮查看原始负载）">-- / -- / --</span>
                         </div>
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.uptime">运行时长/线程数</div>
-                            <div class="metric-value" id="uptime-value">
-                                <span id="uptime-usage">--</span>
-                                <span id="threads-value" class="memory-percent" title="线程数" data-i18n-title="monitor.metric.threads">--</span>
-                            </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="cpu-bar"></div>
                         </div>
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.memory">系统内存使用</div>
-                            <div class="metric-value" id="memory-value">
-                                <span id="memory-usage">-- MB</span>
-                                <span id="memory-percent" class="memory-percent">--%</span>
-                            </div>
-                            <div class="progress-bar">
-                                <div class="progress-fill" id="memory-bar"></div>
-                            </div>
+                    </div>
+                    <div class="metric-item">
+                        <div class="metric-label" data-i18n="monitor.metric.memory">系统内存使用</div>
+                        <div class="metric-value" id="memory-value">
+                            <span id="memory-usage">-- MB</span>
+                            <span id="memory-percent" class="memory-percent">--%</span>
                         </div>
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.disk">系统磁盘使用率</div>
-                            <div class="metric-value" id="disk-value">
-                                <span id="disk-usage">-- GB</span>
-                                <span id="disk-percent" class="memory-percent">--%</span>
-                            </div>
-                            <div class="progress-bar">
-                                <div class="progress-fill" id="disk-bar"></div>
-                            </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="memory-bar"></div>
                         </div>
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.swap">Swap 使用率</div>
-                            <div class="metric-value" id="swap-value">
-                                <span id="swap-usage">-- MB</span>
-                                <span id="swap-percent" class="memory-percent">--%</span>
-                            </div>
-                            <div class="progress-bar">
-                                <div class="progress-fill" id="swap-bar"></div>
-                            </div>
+                    </div>
+                    <div class="metric-item">
+                        <div class="metric-label" data-i18n="monitor.metric.disk">系统磁盘使用率</div>
+                        <div class="metric-value" id="disk-value">
+                            <span id="disk-usage">-- GB</span>
+                            <span id="disk-percent" class="memory-percent">--%</span>
                         </div>
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.loop_lag">事件循环阻塞</div>
-                            <div class="metric-value" id="loop-lag-value">
-                                <span id="loop-lag-avg">-- ms</span>
-                                <span id="loop-lag-last" class="memory-percent">--</span>
-                            </div>
-                            <div class="progress-bar">
-                                <div class="progress-fill" id="loop-lag-bar"></div>
-                            </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="disk-bar"></div>
                         </div>
+                    </div>
+                    <div class="metric-item">
+                        <div class="metric-label" data-i18n="monitor.metric.swap">Swap 使用率</div>
+                        <div class="metric-value" id="swap-value">
+                            <span id="swap-usage">-- MB</span>
+                            <span id="swap-percent" class="memory-percent">--%</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="swap-bar"></div>
+                        </div>
+                    </div>
+                    <div class="metric-item">
+                        <div class="metric-label" data-i18n="monitor.metric.loop_lag">事件循环阻塞</div>
+                        <div class="metric-value" id="loop-lag-value">
+                            <span id="loop-lag-avg">-- ms</span>
+                            <span id="loop-lag-last" class="memory-percent">--</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="loop-lag-bar"></div>
+                        </div>
+                    </div>
+                    <div class="metric-item">
+                        <div class="metric-label" data-i18n="monitor.metric.fd">进程文件描述符</div>
+                        <div class="metric-value" id="fd-value">
+                            <span id="fd-usage">--</span>
+                            <span id="fd-percent" class="memory-percent">--%</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="fd-bar"></div>
+                        </div>
+                    </div>
+                    <div class="metric-item">
+                        <div class="metric-label" data-i18n="monitor.metric.inode">inode 使用率</div>
+                        <div class="metric-value" id="inode-value">
+                            <span id="inode-usage">--</span>
+                            <span id="inode-percent" class="memory-percent">--%</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="inode-bar"></div>
+                        </div>
+                    </div>
+                    <div class="metric-item">
+                        <div class="metric-label" data-i18n="monitor.metric.threads">线程数</div>
+                        <div class="metric-value" id="threads-value">--</div>
                     </div>
                     <div class="chart-container">
                         <canvas id="resource-chart"></canvas>
@@ -119,35 +143,8 @@
                     <span class="badge" id="db-badge" data-i18n="monitor.status.checking">检查中</span>
                 </div>
                 <div class="card-body">
-                    <div class="db-summary" id="db-summary">
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.total_connections">总连接数</span>
-                            <span class="summary-value" id="db-total">--</span>
-                        </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.healthy">健康</span>
-                            <span class="summary-value healthy" id="db-healthy">--</span>
-                        </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.unhealthy">异常</span>
-                            <span class="summary-value error" id="db-unhealthy">--</span>
-                        </div>
-                    </div>
                     <div class="db-list" id="db-list">
                         <!-- 动态生成数据库连接列表 -->
-                    </div>
-                </div>
-            </section>
-
-            <!-- 提醒信息卡片 -->
-            <section class="card">
-                <div class="card-header">
-                    <h2 data-i18n="monitor.card.recent_alerts">最近告警</h2>
-                    <button class="btn btn-small" onclick="clearAlerts()" data-i18n="monitor.btn.clear">清空</button>
-                </div>
-                <div class="card-body">
-                    <div class="alert-list" id="alert-list">
-                        <!-- 动态生成告警列表 -->
                     </div>
                 </div>
             </section>
@@ -176,6 +173,14 @@
                             <span class="summary-label">QPS</span>
                             <span class="summary-value" id="http-rpm">--</span>
                         </div>
+                        <div class="summary-item">
+                            <span class="summary-label" data-i18n="monitor.metric.request_body">请求体</span>
+                            <span class="summary-value" id="http-total-inbound">--</span>
+                        </div>
+                        <div class="summary-item">
+                            <span class="summary-label" data-i18n="monitor.metric.response_body">响应体</span>
+                            <span class="summary-value" id="http-total-outbound">--</span>
+                        </div>
                     </div>
                 </div>
             </section>
@@ -200,6 +205,14 @@
                             <span class="summary-label" data-i18n="monitor.metric.avg_time">平均响应</span>
                             <span class="summary-value" id="outbound-avg">--ms</span>
                         </div>
+                        <div class="summary-item">
+                            <span class="summary-label" data-i18n="monitor.metric.request_body">请求体</span>
+                            <span class="summary-value" id="outbound-total-request">--</span>
+                        </div>
+                        <div class="summary-item">
+                            <span class="summary-label" data-i18n="monitor.metric.response_body">响应体</span>
+                            <span class="summary-value" id="outbound-total-response">--</span>
+                        </div>
                     </div>
                 </div>
             </section>
@@ -213,12 +226,16 @@
                 <div class="card-body">
                     <div class="scheduler-info" id="scheduler-info">
                         <div class="info-item">
-                            <span class="info-label" data-i18n="monitor.metric.scheduler_status">调度器状态</span>
-                            <span class="info-value" id="scheduler-status">--</span>
-                        </div>
-                        <div class="info-item">
                             <span class="info-label" data-i18n="monitor.metric.job_count">任务数量</span>
                             <span class="info-value" id="job-count">--</span>
+                        </div>
+                        <div class="info-item">
+                            <span class="info-label" data-i18n="monitor.metric.scheduler_execution_total">执行总次数</span>
+                            <span class="info-value" id="scheduler-execution-total">--</span>
+                        </div>
+                        <div class="info-item">
+                            <span class="info-label" data-i18n="monitor.metric.scheduler_avg_duration">平均执行时长</span>
+                            <span class="info-value" id="scheduler-avg-duration">--</span>
                         </div>
                     </div>
                 </div>
@@ -903,6 +920,25 @@
             <div class="modal-footer">
                 <button class="btn btn-secondary" onclick="hideRestartDialog()" data-i18n="monitor.btn.cancel">取消</button>
                 <button class="btn btn-danger" id="restart-confirm-btn" onclick="confirmRestart()" data-i18n="monitor.btn.restart">重启服务</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 告警弹窗 -->
+    <div class="modal" id="alerts-modal" style="display: none;">
+        <div class="modal-overlay" onclick="closeAlertsModal()"></div>
+        <div class="modal-content alerts-modal-content">
+            <div class="modal-header">
+                <h3 data-i18n="monitor.card.recent_alerts">最近告警</h3>
+                <div class="modal-header-actions">
+                    <button class="btn btn-small" onclick="clearAlerts()" data-i18n="monitor.btn.clear">清空</button>
+                    <span class="close-btn" onclick="closeAlertsModal()">&times;</span>
+                </div>
+            </div>
+            <div class="modal-body">
+                <div class="alert-list" id="alert-list">
+                    <!-- 动态生成告警列表 -->
+                </div>
             </div>
         </div>
     </div>

@@ -4,6 +4,10 @@ from globalobjects import EVENT_AGGREGATOR
 from globalobjects.db_manager import get_db_managers
 from globalobjects.db_pool.db_pool_models import check_cooldown
 from apps.common.utils.alert_normalize import normalize_alert_message as _normalize_alert_message
+from apps.common.utils.proc_metrics import (
+    collect_fd_info as _collect_fd_info,
+    collect_inode_info as _collect_inode_info,
+)
 
 LOG_LEVEL = os.getenv("LOG_LEVEL") or "INFO"
 logger = log_config.get_logger(__name__, level=LOG_LEVEL)
@@ -17,6 +21,7 @@ def _get_loop_lag_snapshot():
         return snap if snap.get("running") else None
     except Exception:
         return None
+
 
 
 class ResourceMonitor:
@@ -43,6 +48,8 @@ class ResourceMonitor:
             'load': resource_thresholds.get('load') or (os.cpu_count() or 1) * 2,  # 系统负载load5阈值
             'swap': resource_thresholds.get('swap', 50.0),  # Swap使用率阈值（百分比）
             'loop_lag': resource_thresholds.get('loop_lag', 1.0),  # 事件循环阻塞阈值（秒）
+            'fd': resource_thresholds.get('fd', 70.0),       # 进程 fd 占用软限制百分比阈值
+            'inode': resource_thresholds.get('inode', 80.0), # 应用所在挂载点 inode 使用率阈值
         }
         self._alert_cooldown = resource_thresholds.get('alert_cooldown', 1800)  # 同类告警冷却/提醒间隔（秒）
         
@@ -78,6 +85,8 @@ class ResourceMonitor:
             disk = psutil.disk_usage(str(BASE_DIR))
             load1, load5, load15 = psutil.getloadavg()
             swap = psutil.swap_memory()
+            fd_info = _collect_fd_info(process)
+            inode_info = _collect_inode_info(str(BASE_DIR))
 
             # 添加详细日志
             logger.debug(f"CPU使用率调试: 系统CPU={system_cpu}%, 进程CPU={process_cpu}%, 核心数={cpu_count}, 进程相对系统={process_cpu_system_percent:.2f}%")
@@ -113,7 +122,9 @@ class ResourceMonitor:
                 },
                 'threads': threads,
                 'cpu_count': cpu_count,
-                'uptime': time.time() - process.create_time()
+                'uptime': time.time() - process.create_time(),
+                'fd': fd_info,
+                'inode': inode_info,
             }
         except ImportError:
             logger.warning("psutil not installed, resource monitoring disabled")
@@ -187,6 +198,28 @@ class ResourceMonitor:
             lag = usage['loop_lag'].get('avg_60s', 0)
             if lag > check_thresholds['loop_lag']:
                 alerts.append(f"事件循环阻塞60秒平均 ({lag:.2f}秒) 超过阈值 ({check_thresholds['loop_lag']}秒)")
+
+        # 进程文件描述符告警：percent 为 None 时跳过（Windows 或拿不到 rlimit 的场景）
+        if 'fd' in check_thresholds and usage.get('fd'):
+            fd_percent = usage['fd'].get('percent')
+            if fd_percent is not None and fd_percent > check_thresholds['fd']:
+                fd_current = usage['fd'].get('current', '?')
+                fd_soft = usage['fd'].get('soft', '?')
+                alerts.append(
+                    f"进程文件描述符使用率 ({fd_percent:.1f}%, {fd_current}/{fd_soft}) "
+                    f"超过阈值 ({check_thresholds['fd']}%)"
+                )
+
+        # inode 使用率告警：inode 为 None 时跳过（Windows）
+        if 'inode' in check_thresholds and usage.get('inode'):
+            inode_percent = usage['inode'].get('percent', 0)
+            if inode_percent > check_thresholds['inode']:
+                inode_used = usage['inode'].get('used', '?')
+                inode_total = usage['inode'].get('total', '?')
+                alerts.append(
+                    f"inode 使用率 ({inode_percent:.1f}%, {inode_used}/{inode_total}) "
+                    f"超过阈值 ({check_thresholds['inode']}%)"
+                )
 
         return alerts
     

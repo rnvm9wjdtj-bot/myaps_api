@@ -114,6 +114,16 @@ class HTTPMonitorWrapper:
             # 获取调用模块
             module = self._get_calling_module()
             
+            # 估算请求/响应体字节数（不阻塞主流程，为 0 时 collector 静默跳过）
+            try:
+                req_size = len(getattr(getattr(response, 'request', None), 'content', b'') or b'') if response else 0
+            except Exception:
+                req_size = 0
+            try:
+                resp_size = len(getattr(response, 'content', b'') or b'') if response else 0
+            except Exception:
+                resp_size = 0
+            
             # 记录请求信息
             self.collector.record_request_sync(
                 method=method,
@@ -127,6 +137,8 @@ class HTTPMonitorWrapper:
                 error_message=error_message,
                 module=module,
                 request_timestamp=start_time,
+                request_size=req_size,
+                response_size=resp_size,
             )
         
         return response
@@ -260,7 +272,17 @@ class HTTPMonitorWrapper:
                 method = 'UNKNOWN'
             if not url:
                 url = 'UNKNOWN'
-            
+
+            # 估算请求/响应体字节数
+            try:
+                req_size = len(getattr(getattr(response, 'request', None), 'content', b'') or b'') if response else 0
+            except Exception:
+                req_size = 0
+            try:
+                resp_size = len(getattr(response, 'content', b'') or b'') if response else 0
+            except Exception:
+                resp_size = 0
+
             # 记录请求信息
             self.collector.record_request_sync(
                 method=method,
@@ -274,6 +296,8 @@ class HTTPMonitorWrapper:
                 error_message=error_message,
                 module=module,
                 request_timestamp=start_time,
+                request_size=req_size,
+                response_size=resp_size,
             )
         
         return response
@@ -442,6 +466,16 @@ class HTTPAsyncMonitorWrapper:
             
             # 获取调用模块
             module = self._get_calling_module()
+
+            # 估算请求/响应体字节数
+            try:
+                req_size = len(getattr(getattr(response, 'request', None), 'content', b'') or b'') if response else 0
+            except Exception:
+                req_size = 0
+            try:
+                resp_size = len(getattr(response, 'content', b'') or b'') if response else 0
+            except Exception:
+                resp_size = 0
             
             # 异步记录请求信息，不阻塞主请求流程
             async def record_request_background():
@@ -458,6 +492,8 @@ class HTTPAsyncMonitorWrapper:
                         error_message=error_message,
                         module=module,
                         request_timestamp=start_time,
+                        request_size=req_size,
+                        response_size=resp_size,
                     )
                 except Exception as record_error:
                     # 记录异常，确保即使发生异常也不会影响主流程
@@ -625,6 +661,16 @@ class HTTPAsyncMonitorWrapper:
                 method = 'UNKNOWN'
             if not url:
                 url = 'UNKNOWN'
+
+            # 估算请求/响应体字节数
+            try:
+                req_size = len(getattr(getattr(response, 'request', None), 'content', b'') or b'') if response else 0
+            except Exception:
+                req_size = 0
+            try:
+                resp_size = len(getattr(response, 'content', b'') or b'') if response else 0
+            except Exception:
+                resp_size = 0
             
             # 异步记录请求信息，不阻塞主请求流程
             async def record_request_background():
@@ -641,6 +687,8 @@ class HTTPAsyncMonitorWrapper:
                         error_message=error_message,
                         module=module,
                         request_timestamp=start_time,
+                        request_size=req_size,
+                        response_size=resp_size,
                     )
                 except Exception as record_error:
                     # 记录异常，确保即使发生异常也不会影响主流程

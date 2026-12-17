@@ -87,6 +87,8 @@ class HTTPMetricsCollector:
             "total_errors": 0,
             "total_server_errors": 0,
             "total_slow_requests": 0,
+            "total_inbound_bytes": 0,
+            "total_outbound_bytes": 0,
             "path_stats": defaultdict(lambda: {
                 "count": 0,
                 "total_time": 0.0,
@@ -121,6 +123,8 @@ class HTTPMetricsCollector:
         response_body_full: str = None,
         query_params: str = None,
         request_id: str = None,
+        request_size: int = 0,
+        response_size: int = 0,
     ):
         """记录请求信息
         
@@ -166,6 +170,8 @@ class HTTPMetricsCollector:
                 self._stats["total_server_errors"] += 1
             if request_info["is_slow"]:
                 self._stats["total_slow_requests"] += 1
+            self._stats["total_inbound_bytes"] += max(0, request_size)
+            self._stats["total_outbound_bytes"] += max(0, response_size)
 
             # 路径统计
             path_key = f"{method} {path}"
@@ -228,6 +234,8 @@ class HTTPMetricsCollector:
                 "total_errors": self._stats["total_errors"],
                 "total_server_errors": self._stats["total_server_errors"],
                 "total_slow_requests": self._stats["total_slow_requests"],
+                "total_inbound_bytes": self._stats["total_inbound_bytes"],
+                "total_outbound_bytes": self._stats["total_outbound_bytes"],
                 "error_rate": round(
                     self._stats["total_errors"] / self._stats["total_requests"] * 100, 2
                 ) if self._stats["total_requests"] > 0 else 0,
@@ -305,6 +313,8 @@ class HTTPMetricsCollector:
             "total_errors": 0,
             "total_server_errors": 0,
             "total_slow_requests": 0,
+            "total_inbound_bytes": 0,
+            "total_outbound_bytes": 0,
             "path_stats": defaultdict(lambda: {
                 "count": 0,
                 "total_time": 0.0,
@@ -388,9 +398,11 @@ class HTTPMonitorMiddleware(BaseHTTPMiddleware):
         # 读取请求体
         request_body_full = None  # 完整版本，用于数据库
         request_body = None  # 截断版本，用于内存队列展示
+        request_bytes = 0    # 请求体原始字节数（流量统计）
         try:
             if request.method in ["POST", "PUT", "PATCH", "DELETE"]:
                 body = await request.body()
+                request_bytes = len(body) if body else 0
                 if body:
                     try:
                         import json
@@ -419,10 +431,12 @@ class HTTPMonitorMiddleware(BaseHTTPMiddleware):
             status_code = response.status_code
 
             # 读取响应体
+            response_bytes = 0
             try:
                 body = b""
                 async for chunk in response.body_iterator:
                     body += chunk
+                response_bytes = len(body)
 
                 # 创建异步迭代器
                 async def async_body_iterator():
@@ -496,6 +510,8 @@ class HTTPMonitorMiddleware(BaseHTTPMiddleware):
                     response_body_full=response_body_full,
                     query_params=query_params,
                     request_id=request_id,
+                    request_size=request_bytes,
+                    response_size=response_bytes,
                 )
             )
 

@@ -243,6 +243,8 @@ MONITOR_THRESHOLDS = {
         "load": None,     # 系统负载load5阈值（None=自动取CPU核心数×2）
         "swap": 50.0,     # Swap使用率阈值（百分比，少量swap占用属正常，达一半以上才视为内存压力）
         "loop_lag": 1.0,  # 事件循环阻塞阈值（秒，窗口内平均调度延迟，避免单次抖动粘连告警）
+        "fd": 70.0,       # 进程文件描述符使用率阈值（百分比，current / RLIMIT_NOFILE.soft）
+        "inode": 80.0,    # 应用根目录所在文件系统 inode 使用率阈值（百分比）
         "alert_cooldown": 1800,  # 同类资源告警冷却/提醒间隔（秒），冷却期内降级DEBUG不刷屏
     },
     

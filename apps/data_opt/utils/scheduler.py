@@ -1,4 +1,4 @@
-import os, asyncio, inspect, atexit, json, time
+import os, asyncio, inspect, atexit, json, time, threading
 from fastapi import FastAPI
 
 from typing import Dict, List, Callable, Any, Optional
@@ -134,6 +134,12 @@ class SchedulerManager:
         self._misfire_count = 0  # 任务错过执行（misfire）累计次数
         self._timeout_count = 0  # 任务执行超时被强制中止累计次数
         self._error_count = 0  # 任务执行异常累计次数
+        # 执行耗时累计（Wrapper 内打点，async/sync 两条路径都会调用）
+        self._execution_lock = threading.Lock()
+        self._total_executions = 0  # 执行总次数（含成功/失败/超时）
+        self._total_duration = 0.0  # 累计执行时长（秒）
+        self._MAX_DURATIONS = 200   # 滚动窗口长度，避免长期运行后 list 膨胀
+        self._execution_durations = []  # 最近 N 次耗时，取窗口平均
         
     def set_main_loop(self, loop: asyncio.AbstractEventLoop):
         self.main_loop = loop
@@ -274,6 +280,36 @@ class SchedulerManager:
         # 默认最大执行时间：5分钟
         return 300
 
+    def _record_execution(self, duration: float):
+        """记录一次定时任务执行（线程安全）
+
+        duration: 本次耗时（秒），成功/失败/超时都会调用。
+        """
+        if duration < 0:
+            return
+        with self._execution_lock:
+            self._total_executions += 1
+            self._total_duration += duration
+            durations = self._execution_durations
+            durations.append(duration)
+            if len(durations) > self._MAX_DURATIONS:
+                # 裁剪到窗口大小，避免长期运行 list 膨胀
+                del durations[: len(durations) - self._MAX_DURATIONS]
+
+    def _scheduler_stats_snapshot(self) -> Dict[str, Any]:
+        """返回执行统计快照（线程安全，只读）"""
+        with self._execution_lock:
+            total = self._total_executions
+            total_dur = self._total_duration
+            durations = list(self._execution_durations)
+        avg = round(total_dur / total, 3) if total else 0.0
+        window_avg = round(sum(durations) / len(durations), 3) if durations else 0.0
+        return {
+            "execution_total": total,
+            "avg_duration": avg,
+            "avg_duration_window": window_avg,
+        }
+
     def _create_safe_function(self, func: Callable) -> Callable:
         """创建安全的任务执行函数（包含异常处理、执行时间监控和超时控制）"""
         # 导入必要的模块
@@ -299,16 +335,19 @@ class SchedulerManager:
                     import asyncio
                     result = await asyncio.wait_for(func(), timeout=max_execution_time)
                     execution_time = time.time() - start_time
+                    self._record_execution(execution_time)
                     logger.success("异步任务执行", task_name, f"耗时: {execution_time:.2f} 秒")
                     return result
                 except asyncio.TimeoutError:
                     execution_time = time.time() - start_time
+                    self._record_execution(execution_time)
                     error_msg = f"执行超时，已强制中止，耗时: {execution_time:.2f} 秒"
                     logger.warning_msg("异步任务执行", task_name, error_msg)
                     # 重新抛出异常，让 APScheduler 触发 EVENT_JOB_ERROR 事件
                     raise
                 except Exception as e:
                     execution_time = time.time() - start_time
+                    self._record_execution(execution_time)
                     error_msg = f"耗时: {execution_time:.2f} 秒, 错误: {str(e)}"
                     logger.fail("异步任务执行", task_name, error_msg)
                     # 重新抛出异常，让 APScheduler 触发 EVENT_JOB_ERROR 事件
@@ -327,11 +366,13 @@ class SchedulerManager:
                     # 直接执行函数，确保异常能够传播
                     result = func()
                     execution_time = time.time() - start_time
+                    self._record_execution(execution_time)
                     logger.success("任务执行", task_name, f"耗时: {execution_time:.2f} 秒")
                     # 执行成功，事件监听器会处理执行记录的添加
                     return result
                 except Exception as e:
                     execution_time = time.time() - start_time
+                    self._record_execution(execution_time)
                     error_msg = f"耗时: {execution_time:.2f} 秒, 错误: {str(e)}"
                     logger.fail("任务执行", task_name, error_msg)
                     # 执行失败，事件监听器会处理执行记录的添加
@@ -452,7 +493,8 @@ class SchedulerManager:
             'timeout_count': self._timeout_count,
             'error_count': self._error_count,
             'timestamp': time.time(),
-            'jobs': jobs_info
+            'jobs': jobs_info,
+            'scheduler_stats': self._scheduler_stats_snapshot(),
         }
 
     def _write_status_to_redis(self, status: Dict):
@@ -672,7 +714,8 @@ def get_scheduler_status() -> Dict:
         'misfire_count': scheduler_manager._misfire_count,
         'timeout_count': scheduler_manager._timeout_count,
         'error_count': scheduler_manager._error_count,
-        'jobs': scheduler_manager.get_jobs_info()
+        'jobs': scheduler_manager.get_jobs_info(),
+        'scheduler_stats': scheduler_manager._scheduler_stats_snapshot(),
     }
     
     # 如果本地有调度器，异步同步到Redis（不阻塞事件循环）

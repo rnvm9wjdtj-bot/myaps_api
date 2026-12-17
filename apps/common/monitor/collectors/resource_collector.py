@@ -9,6 +9,10 @@ import platform
 import psutil
 from typing import Dict, Any, Optional
 from globalobjects import logger as log_config
+from apps.common.utils.proc_metrics import (
+    collect_fd_info as _collect_fd_info,
+    collect_inode_info as _collect_inode_info,
+)
 
 logger = log_config.get_logger(__name__)
 
@@ -21,6 +25,7 @@ def _get_loop_lag_snapshot():
         return snap if snap.get("running") else None
     except Exception:
         return None
+
 
 
 class ResourceCollector:
@@ -60,6 +65,8 @@ class ResourceCollector:
             disk = psutil.disk_usage(str(BASE_DIR))
             load1, load5, load15 = psutil.getloadavg()
             swap = psutil.swap_memory()
+            fd_info = _collect_fd_info(self._process)
+            inode_info = _collect_inode_info(str(BASE_DIR))
 
             return {
                 "timestamp": time.time(),
@@ -95,6 +102,8 @@ class ResourceCollector:
                 },
                 "threads": threads,
                 "uptime": round(time.time() - self._process.create_time(), 2),
+                "fd": fd_info,
+                "inode": inode_info,
             }
         except Exception as e:
             logger.error(f"采集资源指标失败: {e}")
@@ -123,6 +132,8 @@ class ResourceCollector:
             disk = psutil.disk_usage(str(BASE_DIR))
             load1, load5, load15 = psutil.getloadavg()
             swap = psutil.swap_memory()
+            fd_info = _collect_fd_info(self._process)
+            inode_info = _collect_inode_info(str(BASE_DIR))
 
             return {
                 "timestamp": time.time(),
@@ -158,6 +169,8 @@ class ResourceCollector:
                 },
                 "threads": threads,
                 "uptime": round(time.time() - self._process.create_time(), 2),
+                "fd": fd_info,
+                "inode": inode_info,
             }
         except Exception as e:
             logger.error(f"采集资源指标失败: {e}")
@@ -213,6 +226,8 @@ class ResourceCollector:
             "load": resource_thresholds.get('load') or (self._cpu_count * 2 if self._cpu_count else 4.0),
             "swap": resource_thresholds.get('swap', 50.0),
             "loop_lag": resource_thresholds.get('loop_lag', 1.0),
+            "fd": resource_thresholds.get('fd', 70.0),       # 进程 fd 占用软限制百分比阈值
+            "inode": resource_thresholds.get('inode', 80.0), # 应用所在挂载点 inode 使用率阈值
         }
         check_thresholds = thresholds or default_thresholds
         alerts = []
@@ -258,6 +273,28 @@ class ResourceCollector:
             threads = metrics.get("threads", 0)
             if threads > check_thresholds["threads"]:
                 alerts.append(f"线程数 ({threads}) 超过阈值 ({check_thresholds['threads']})")
+
+        # 进程文件描述符告警：percent 为 None 时跳过（Windows 或拿不到 rlimit 的场景）
+        if "fd" in check_thresholds and metrics.get("fd"):
+            fd_percent = metrics["fd"].get("percent")
+            if fd_percent is not None and fd_percent > check_thresholds["fd"]:
+                fd_current = metrics["fd"].get("current", "?")
+                fd_soft = metrics["fd"].get("soft", "?")
+                alerts.append(
+                    f"进程文件描述符使用率 ({fd_percent:.1f}%, {fd_current}/{fd_soft}) "
+                    f"超过阈值 ({check_thresholds['fd']}%)"
+                )
+
+        # inode 使用率告警：inode 为 None 时跳过（Windows）
+        if "inode" in check_thresholds and metrics.get("inode"):
+            inode_percent = metrics["inode"].get("percent", 0)
+            if inode_percent > check_thresholds["inode"]:
+                inode_used = metrics["inode"].get("used", "?")
+                inode_total = metrics["inode"].get("total", "?")
+                alerts.append(
+                    f"inode 使用率 ({inode_percent:.1f}%, {inode_used}/{inode_total}) "
+                    f"超过阈值 ({check_thresholds['inode']}%)"
+                )
 
         return alerts
 

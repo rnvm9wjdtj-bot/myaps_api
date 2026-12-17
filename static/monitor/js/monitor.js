@@ -999,6 +999,58 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
         lagBar.className = `progress-fill ${getProgressClass(lagPercent)}`;
     }
 
+    // 进程文件描述符（无软限制时隐藏 percent/进度条，仅展示 current）
+    const fd = data.fd;
+    if (fd) {
+        const fdUsageEl = getElement('fd-usage');
+        const fdPercentEl = getElement('fd-percent');
+        const fdBar = getElement('fd-bar');
+        fdUsageEl.textContent = `${fd.current ?? '--'}`;
+        if (fd.percent != null) {
+            fdPercentEl.textContent = `${fd.percent}%`;
+            fdPercentEl.style.display = '';
+            fdBar.style.display = '';
+            fdBar.style.width = `${Math.min(fd.percent, 100)}%`;
+            fdBar.className = `progress-fill ${getProgressClass(fd.percent)}`;
+        } else {
+            // Windows/容器拿不到 RLIMIT_NOFILE 的场景：隐藏 percent 和进度条
+            fdPercentEl.style.display = 'none';
+            fdBar.style.display = 'none';
+        }
+        fdUsageEl.title = typeof i18n !== 'undefined'
+            ? i18n.t('monitor.tip.fd', {
+                soft: fd.soft ?? '--',
+                hard: fd.hard ?? '--'
+            })
+            : `软限制: ${fd.soft ?? '--'} / 硬限制: ${fd.hard ?? '--'}`;
+    }
+
+    // inode 使用率（Windows 下 inode 为 None，隐藏 percent/进度条）
+    const inode = data.inode;
+    if (inode) {
+        const inodeUsageEl = getElement('inode-usage');
+        const inodePercentEl = getElement('inode-percent');
+        const inodeBar = getElement('inode-bar');
+        inodeUsageEl.textContent = `${inode.used ?? '--'}`;
+        inodePercentEl.textContent = `${inode.percent}%`;
+        inodePercentEl.style.display = '';
+        inodeBar.style.display = '';
+        inodeBar.style.width = `${Math.min(inode.percent, 100)}%`;
+        inodeBar.className = `progress-fill ${getProgressClass(inode.percent)}`;
+        inodeUsageEl.title = typeof i18n !== 'undefined'
+            ? i18n.t('monitor.tip.inode', {
+                free: inode.free ?? '--',
+                total: inode.total ?? '--'
+            })
+            : `剩余 inode: ${inode.free ?? '--'} / 总量: ${inode.total ?? '--'}`;
+    } else {
+        // Windows 或 statvfs 不可用：整个卡隐藏
+        ['inode-usage', 'inode-percent', 'inode-bar'].forEach(id => {
+            const el = getElement(id);
+            if (el) el.style.display = 'none';
+        });
+    }
+
     // 线程数
     getElement('threads-value').textContent = data.threads || '--';
 
@@ -1024,6 +1076,42 @@ function getProgressClass(value) {
 
 // 存储上一次的告警列表
 let previousAlerts = [];
+
+let unreadAlertsCount = 0;
+let alertsModalOpen = false;
+
+// 打开告警弹窗
+function openAlertsModal() {
+    const modal = document.getElementById('alerts-modal');
+    if (modal) {
+        modal.style.display = 'flex';
+        alertsModalOpen = true;
+        unreadAlertsCount = 0;
+        updateAlertsBadge();
+        fetchAlerts();
+    }
+}
+
+// 关闭告警弹窗
+function closeAlertsModal() {
+    const modal = document.getElementById('alerts-modal');
+    if (modal) {
+        modal.style.display = 'none';
+        alertsModalOpen = false;
+    }
+}
+
+// 更新 header 告警 badge（红点/计数）
+function updateAlertsBadge() {
+    const badge = document.getElementById('alerts-badge');
+    if (!badge) return;
+    if (unreadAlertsCount > 0) {
+        badge.textContent = unreadAlertsCount > 99 ? '99+' : String(unreadAlertsCount);
+        badge.style.display = '';
+    } else {
+        badge.style.display = 'none';
+    }
+}
 
 // 格式化运行时间
 function formatUptime(seconds) {
@@ -1201,11 +1289,6 @@ function updateDatabaseDisplay(data) {
     const summary = connections.summary || {};
     const mainDb = data.main_db;
 
-    // 更新汇总
-    getElement('db-total').textContent = summary.total || 0;
-    getElement('db-healthy').textContent = summary.healthy || 0;
-    getElement('db-unhealthy').textContent = summary.unhealthy || 0;
-
     // 更新徽章
     const badge = getElement('db-badge');
     if (summary.unhealthy === 0) {
@@ -1269,25 +1352,29 @@ async function fetchScheduler() {
 function updateSchedulerDisplay(data) {
     const scheduler = data.scheduler || {};
     const jobs = data.jobs || [];
+    const stats = data.scheduler_stats || {};
 
-    // 更新调度器状态
-    const statusEl = getElement('scheduler-status');
+    // 调度器运行状态 badge（卡片 header 仍保留运行/停止状态，便于快速感知）
     const badge = getElement('scheduler-badge');
-
     if (scheduler.running) {
-        statusEl.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.status.running') : '运行中';
-        statusEl.style.color = '#52c41a';
         badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.status.running') : '运行中';
         badge.className = 'badge healthy';
     } else {
-        statusEl.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.status.stopped') : '已停止';
-        statusEl.style.color = '#faad14';
         badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.status.stopped') : '已停止';
         badge.className = 'badge warning';
     }
 
     // 更新任务数量
     getElement('job-count').textContent = jobs.length;
+
+    // 更新执行统计：scheduler_stats 从 scheduler_manager 直接输出，含窗口平均
+    const totalEl = getElement('scheduler-execution-total');
+    const avgEl = getElement('scheduler-avg-duration');
+    if (totalEl) totalEl.textContent = stats.execution_total ?? '--';
+    if (avgEl) {
+        const avg = stats.avg_duration_window ?? stats.avg_duration;
+        avgEl.textContent = avg != null ? `${avg} s` : '--';
+    }
 
     // 更新任务列表（如果元素存在）
     const listEl = getElement('job-list');
@@ -1406,6 +1493,11 @@ function updateHTTPDisplay(data) {
     getElement('http-error-rate').textContent = (summary.error_rate || 0).toFixed(2) + '%';
     getElement('http-avg-time').textContent = ((summary.avg_response_time || 0) * 1000).toFixed(0) + 'ms';
     getElement('http-rpm').textContent = summary.requests_per_minute || 0;
+    // HTTP 总收发流量：取后端 summary 的累计值（summary 由后端接口直接返回，包含 total_inbound_bytes / total_outbound_bytes）
+    const inboundFromBackend = data.summary?.total_inbound_bytes ?? null;
+    const outboundFromBackend = data.summary?.total_outbound_bytes ?? null;
+    if (inboundFromBackend != null) getElement('http-total-inbound').textContent = formatBytes(inboundFromBackend);
+    if (outboundFromBackend != null) getElement('http-total-outbound').textContent = formatBytes(outboundFromBackend);
 
     // 更新徽章
     // 徽章口径与顶部系统状态一致，只看服务端错误率（5xx），
@@ -1562,8 +1654,25 @@ function updateAlertsDisplay(alerts) {
         }, 10000);
     });
 
-    // 更新上一次的告警列表
+    // 更新上一次的告警列表，并在弹窗关闭时累加未读数
+    if (!alertsModalOpen) {
+        const newCount = alerts.reduce((cnt, a) => {
+            // 去重键用 source + 归一化消息前缀（与后端 _add_alert 的 alert_type 思路一致）。
+            // 不能用 timestamp：后端对持续告警每次检查都会刷新 timestamp，会导致每轮轮询都被判为新告警。
+            const existed = previousAlerts.some(p =>
+                p.source === a.source &&
+                (p.message || '').split(':')[0] === (a.message || '').split(':')[0]
+            );
+            return existed ? cnt : cnt + 1;
+        }, 0);
+        if (newCount > 0) unreadAlertsCount += newCount;
+    } else {
+        unreadAlertsCount = 0;
+    }
+    updateAlertsBadge();
+
     previousAlerts = [...alerts];
+
 }
 
 // 统一的日期时间格式化函数
@@ -1713,7 +1822,12 @@ async function clearAlerts() {
     
     try {
         await fetch(`${API_BASE}/alerts/clear`, { method: 'POST' });
-        fetchAlerts();
+        previousAlerts = [];
+
+        unreadAlertsCount = 0;
+        updateAlertsBadge();
+        await fetchAlerts();
+        closeAlertsModal();
     } catch (error) {
         console.error('清空告警失败:', error);
     }
@@ -4876,6 +4990,8 @@ function updateOverviewOutboundSummary(summary) {
     const totalEl = document.getElementById('outbound-total');
     const errorRateEl = document.getElementById('outbound-error-rate');
     const avgEl = document.getElementById('outbound-avg');
+    const sentEl = document.getElementById('outbound-total-request');   // request_body 字节 → 应用发出去
+    const recvEl = document.getElementById('outbound-total-response');  // response_body 字节 → 外部返回
     
     if (totalEl) {
         totalEl.textContent = summary.total_requests || 0;
@@ -4890,6 +5006,12 @@ function updateOverviewOutboundSummary(summary) {
     }
     if (avgEl) {
         avgEl.textContent = (summary.avg_response_time * 1000).toFixed(0) + 'ms';
+    }
+    if (sentEl && summary.total_request_bytes != null) {
+        sentEl.textContent = formatBytes(summary.total_request_bytes);
+    }
+    if (recvEl && summary.total_response_bytes != null) {
+        recvEl.textContent = formatBytes(summary.total_response_bytes);
     }
 }
 
@@ -5569,6 +5691,7 @@ document.addEventListener('keydown', function(e) {
     }
     if (e.key === 'Escape') {
         hideRestartDialog();
+        closeAlertsModal();
     }
 });
 

@@ -57,6 +57,22 @@ class LoopLagMetrics(BaseModel):
     running: bool = Field(description="探针是否运行中")
 
 
+class FdMetrics(BaseModel):
+    """进程文件描述符指标"""
+    current: int = Field(description="当前进程持有的 fd 数量")
+    soft: Optional[int] = Field(None, description="RLIMIT_NOFILE 软限制（可能为 None/无穷）")
+    hard: Optional[int] = Field(None, description="RLIMIT_NOFILE 硬限制（可能为 None/无穷）")
+    percent: Optional[float] = Field(None, description="当前 fd / soft_limit 的百分比，无法获取限制时为 None")
+
+
+class InodeMetrics(BaseModel):
+    """应用根目录所在文件系统的 inode 指标"""
+    total: int = Field(description="文件系统总 inode 数")
+    free: int = Field(description="剩余 inode 数")
+    used: int = Field(description="已使用 inode 数")
+    percent: float = Field(description="已使用 inode 百分比")
+
+
 class ResourceMetrics(BaseModel):
     """资源使用指标"""
     timestamp: float = Field(description="时间戳")
@@ -66,6 +82,8 @@ class ResourceMetrics(BaseModel):
     load: Optional[LoadMetrics] = Field(None, description="系统负载指标")
     swap: Optional[SwapMetrics] = Field(None, description="Swap 指标")
     loop_lag: Optional[LoopLagMetrics] = Field(None, description="事件循环阻塞指标")
+    fd: Optional[FdMetrics] = Field(None, description="进程文件描述符指标")
+    inode: Optional[InodeMetrics] = Field(None, description="应用所在文件系统 inode 指标")
     threads: int = Field(description="线程数")
     uptime: float = Field(description="运行时间 (秒)")
     error: Optional[str] = Field(None, description="错误信息")
