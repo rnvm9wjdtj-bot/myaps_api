@@ -526,16 +526,8 @@ function handleWebSocketData(data) {
             updateLogsPageDisplay(data.logs);
         }
         
-        // 更新 API 请求数据
-        if (data.api_requests) {
-            updateAPIRequestsDisplay(data.api_requests);
-        }
-        
-        // 更新发送请求数据
-        if (data.outbound_requests) {
-            updateOutboundRequestsDisplay(data.outbound_requests);
-        }
-        
+        // API/发送请求列表改由 refreshAll 走 DB 分页接口刷新（24h 口径），此处不再用 WS 数据覆盖
+
         // 更新事件辅助模块数据
         if (data.event_helpers) {
             updateEventHelpersDisplay(data.event_helpers);
@@ -2955,9 +2947,9 @@ async function fetchAPIRequests() {
     }
     
     try {
-        const response = await fetch(`${API_BASE}/http`);
-        const data = await response.json();
-        updateAPIRequestsDisplay(data);
+        const response = await fetch(`${API_BASE}/http/requests/recent?hours=24&limit=200&offset=0&include_internal=${showAPIIntternalRequests}`);
+        const result = await response.json();
+        updateAPIRequestsDisplay({ recent_requests: result.requests || [] });
     } catch (error) {
         console.error('获取 API 请求失败:', error);
     }
@@ -4284,31 +4276,10 @@ async function fetchOutboundRequests() {
     }
     
     try {
-        const response = await fetch(`${API_BASE}/outbound-http/all`);
-        const data = await response.json();
-        
-        // 调试：打印API返回的数据
-        console.log('API返回的发送请求数据:', data);
-        
-        // 处理API响应数据，兼容不同的数据结构
-        const requests = Array.isArray(data) ? data : (data.value || []);
-        
-        // 计算24小时前的时间戳
-        const twentyFourHoursAgo = Date.now() / 1000 - (24 * 60 * 60);
-        
-        // 根据开关状态决定是否过滤本服务的请求，同时过滤最近24小时的请求
-        const filteredRequests = showInternalRequests ? 
-            requests.filter(request => request.timestamp >= twentyFourHoursAgo) : 
-            requests.filter(request => {
-                // 检查URL是否包含localhost或127.0.0.1，同时检查时间
-                return !request.url.includes('localhost') && !request.url.includes('127.0.0.1') && request.timestamp >= twentyFourHoursAgo;
-            });
-        
-        // 调试：打印过滤后的数据
-        console.log('过滤后的发送请求数据:', filteredRequests);
-        
-        // 按时间戳倒序排序，最新的排在前面
-        filteredRequests.sort((a, b) => b.timestamp - a.timestamp);
+        const response = await fetch(`${API_BASE}/outbound-http/requests/recent?hours=24&limit=200&offset=0&include_internal=${showInternalRequests}`);
+        const result = await response.json();
+        // DB 分页返回 { requests: [...] }；内部请求过滤与 24h 时间窗均由后端处理，此处仅按时间倒序（最新在前）
+        const filteredRequests = (result.requests || []).sort((a, b) => b.timestamp - a.timestamp);
         
         updateOutboundRequestsTable(filteredRequests);
         

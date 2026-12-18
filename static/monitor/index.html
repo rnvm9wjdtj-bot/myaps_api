@@ -207,7 +207,7 @@
                 <div class="card-header">
                     <div class="card-header-title">
                         <h2 data-i18n="monitor.card.api_requests">接收请求统计</h2>
-                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.http_card_in">本服务接收的入站 HTTP 请求统计：总请求数/错误率/平均响应为最近 24 小时聚合；请求体/响应体为进程启动以来累计收发字节。</span></span>
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.http_card_in">本服务接收的入站 HTTP 请求统计（排除内部请求 127.0.0.1/localhost/::1）：总请求数/错误率/平均响应为最近 24 小时聚合，QPS 为窗口平均值；请求体/响应体为进程启动以来累计收发字节。与“接收请求记录”列表默认口径一致（列表可切换显示内部请求，统计始终排除内部）。</span></span>
                     </div>
                     <span class="badge" id="http-badge" data-i18n="monitor.status.running">监控中</span>
                 </div>
@@ -246,7 +246,7 @@
                 <div class="card-header">
                     <div class="card-header-title">
                         <h2 data-i18n="monitor.card.outbound_requests">发送请求统计</h2>
-                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.http_card_out">本服务对外发起的 HTTP 请求统计（排除内部调用）：总请求数/错误率/平均响应为最近 24 小时聚合；请求体/响应体为进程启动以来累计收发字节。</span></span>
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.http_card_out">本服务对外发起的 HTTP 请求统计（排除内部调用）：总请求数/错误率/平均响应为最近 24 小时聚合，QPS 为窗口平均值；请求体/响应体为进程启动以来累计收发字节。与“发送请求记录”列表默认口径一致（列表可切换显示内部请求，统计始终排除内部）。</span></span>
                     </div>
                     <span class="badge" id="outbound-badge" data-i18n="monitor.status.running">监控中</span>
                 </div>

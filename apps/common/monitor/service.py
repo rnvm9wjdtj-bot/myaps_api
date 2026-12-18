@@ -974,29 +974,19 @@ class MonitorService:
                     utc_now = datetime.now(timezone.utc)
                     date_str = utc_now.strftime('%Y-%m-%d')
                     
-                    # 创建并行任务
+                    # 创建并行任务（API/发送请求列表改由前端走 DB 分页接口，WS 不再下发，减少 DB 压力）
                     overview_task = asyncio.create_task(self.get_overview())
                     logs_task = loop.run_in_executor(None, self.get_recent_logs, 100)
-                    api_task = asyncio.create_task(
-                        self.http_collector.get_requests_by_date(date_str)
-                    )
-                    outbound_task = asyncio.create_task(
-                        self.outbound_http_collector.get_requests_by_date(date_str)
-                    )
-                    
+
                     # 等待所有任务完成
                     overview = await overview_task
                     logs = await logs_task
-                    api_requests = await api_task
-                    outbound_requests = await outbound_task
-                    
+
                     data = {
                         "type": "monitor_data",
                         "data": {
                             **overview,
                             "logs": logs,
-                            "api_requests": api_requests,
-                            "outbound_requests": outbound_requests,
                             "event_helpers": self.get_event_helpers_metrics(),
                             "events": {"summary": self.get_event_metrics().get("summary", {})},
                             "redis": self.get_redis_metrics()

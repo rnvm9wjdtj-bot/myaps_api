@@ -40,6 +40,9 @@ class OutboundHTTPCollector:
             self._max_url_stats = max_url_stats
             self._max_module_stats = max_module_stats
             self._requests: deque = deque(maxlen=max_requests)
+            # 最近请求明细首屏缓存（offset=0，5 秒）
+            self._recent_cache = None
+            self._recent_cache_ts = 0
             self._stats = {
                 "total_requests": 0,
                 "total_errors": 0,
@@ -546,6 +549,41 @@ class OutboundHTTPCollector:
             "is_slow": req.is_slow,
             "is_internal": req.is_internal
         } for req in requests]
+
+    async def get_recent_requests(self, hours: int = 24, limit: int = 100, offset: int = 0, include_internal: bool = False) -> Dict[str, Any]:
+        """最近 N 小时对外请求明细（DB 分页）。include_internal=False 排除内部请求；首屏且排除内部时缓存 5 秒。"""
+        from ..storage import outbound_request_storage
+        now = time.time()
+        cacheable = offset == 0 and not include_internal
+        if (cacheable and self._recent_cache is not None and now - self._recent_cache_ts < 5
+                and self._recent_cache["hours"] == hours and self._recent_cache["limit"] == limit):
+            # 缓存命中需同时匹配时间窗与页大小，避免不同参数请求互相污染
+            return self._recent_cache
+        total, rows = await outbound_request_storage.get_recent_requests(hours, limit, offset, include_internal)
+        requests = [{
+            "id": r.id,
+            "timestamp": r.timestamp.timestamp(),
+            "request_timestamp": r.request_timestamp.timestamp() if r.request_timestamp else None,
+            "method": r.method,
+            "url": r.url,
+            "status_code": r.status_code,
+            "duration": r.duration,
+            "request_headers": r.request_headers,
+            "request_body": r.request_body,
+            "response_headers": r.response_headers,
+            "response_body": r.response_body,
+            "error_message": r.error_message,
+            "module": r.module,
+            "is_error": r.is_error,
+            "is_slow": r.is_slow,
+            "is_internal": r.is_internal,
+        } for r in rows]
+        data = {"requests": requests, "total": total, "count": len(requests),
+                "limit": limit, "offset": offset, "hours": hours, "include_internal": include_internal}
+        if cacheable:
+            self._recent_cache = data
+            self._recent_cache_ts = now
+        return data
 
     async def get_slow_requests_by_date(self, date: str, limit: int = 100) -> List[Dict[str, Any]]:
         """

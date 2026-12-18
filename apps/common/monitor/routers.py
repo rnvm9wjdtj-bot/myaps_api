@@ -301,6 +301,16 @@ async def get_requests_by_date(date: str, limit: int = 1000):
     return {"requests": requests, "count": len(requests), "date": date}
 
 
+@router.get("/http/requests/recent")
+async def get_recent_http_requests(hours: int = 24, limit: int = 100, offset: int = 0, include_internal: bool = False):
+    """接收请求：最近 N 小时明细（DB 分页；include_internal 控制是否包含内部请求；首屏短缓存）"""
+    # 参数边界校验（路由层信任边界）：hours 最多 30 天、limit 最多 500，防止超大查询
+    hours = max(1, min(hours, 720))
+    limit = max(1, min(limit, 500))
+    offset = max(0, offset)
+    return await monitor_service.http_collector.get_recent_requests(hours, limit, offset, include_internal)
+
+
 @router.get("/http/slow/date")
 async def get_slow_requests_by_date(date: str, limit: int = 100):
     """
@@ -358,6 +368,16 @@ async def get_outbound_requests_by_date(date: str, limit: int = 1000):
     """
     requests = await monitor_service.outbound_http_collector.get_requests_by_date(date, limit)
     return {"requests": requests, "count": len(requests), "date": date}
+
+
+@router.get("/outbound-http/requests/recent")
+async def get_recent_outbound_requests(hours: int = 24, limit: int = 100, offset: int = 0, include_internal: bool = False):
+    """发送请求：最近 N 小时明细（DB 分页；include_internal 控制是否包含内部请求；首屏短缓存）"""
+    # 参数边界校验（路由层信任边界）：hours 最多 30 天、limit 最多 500，防止超大查询
+    hours = max(1, min(hours, 720))
+    limit = max(1, min(limit, 500))
+    offset = max(0, offset)
+    return await monitor_service.outbound_http_collector.get_recent_requests(hours, limit, offset, include_internal)
 
 
 @router.get("/outbound-http/slow/date")

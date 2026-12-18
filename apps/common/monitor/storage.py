@@ -64,23 +64,28 @@ class RequestStorage:
             return []
 
     async def get_summary(self, hours: int = 24) -> Dict[str, Any]:
-        """按时间窗（默认最近 24 小时）聚合请求指标：总数/错误率/平均响应/QPS。"""
+        """按时间窗（默认最近 24 小时）聚合请求指标：总数/错误率/平均响应/QPS。
+        与“接收请求记录”列表默认口径一致：排除内部请求（client_ip 为 127.0.0.1/localhost/::1）。"""
         from tortoise.functions import Count, Avg
         end = datetime.now(timezone.utc)
         start = end - timedelta(hours=hours)
+        internal_ips = ["127.0.0.1", "localhost", "::1"]
+
+        def _base():
+            return APIRequest.filter(
+                timestamp__gte=start, timestamp__lte=end
+            ).filter(Q(client_ip__isnull=True) | ~Q(client_ip__in=internal_ips))
+
         try:
             rows = await (
-                APIRequest
-                .filter(timestamp__gte=start, timestamp__lte=end)
+                _base()
                 .annotate(total=Count("id"), avg_ms=Avg("response_time"))
                 .values("total", "avg_ms")
             )
             row = rows[0] if rows else {}
             total = int(row.get("total") or 0)
             avg_ms = row.get("avg_ms") or 0
-            error_count = await APIRequest.filter(
-                timestamp__gte=start, timestamp__lte=end, status_code__gte=400
-            ).count()
+            error_count = await _base().filter(status_code__gte=400).count()
             duration_seconds = max(int(hours * 3600), 1)
             return {
                 "window_hours": hours,
@@ -100,6 +105,19 @@ class RequestStorage:
                 "qps": 0,
                 "requests_per_minute": 0,
             }
+
+    async def get_recent_requests(self, hours: int = 24, limit: int = 100, offset: int = 0, include_internal: bool = False):
+        """最近 N 小时请求明细（DB 分页）。include_internal=False 时排除内部请求（client_ip 127.0.0.1/localhost/::1）。
+        返回 (total, rows)。"""
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(hours=hours)
+        base = APIRequest.filter(timestamp__gte=start, timestamp__lte=end)
+        if not include_internal:
+            internal_ips = ["127.0.0.1", "localhost", "::1"]
+            base = base.filter(Q(client_ip__isnull=True) | ~Q(client_ip__in=internal_ips))
+        total = await base.count()
+        rows = await base.order_by("-timestamp").offset(offset).limit(limit).all()
+        return total, rows
 
     async def get_requests_with_filters(
         self,
@@ -422,7 +440,18 @@ class OutboundRequestStorage:
                 "qps": 0,
                 "requests_per_minute": 0,
             }
-    
+
+    async def get_recent_requests(self, hours: int = 24, limit: int = 100, offset: int = 0, include_internal: bool = False):
+        """最近 N 小时对外请求明细（DB 分页）。include_internal=False 时排除内部请求（is_internal=False）。返回 (total, rows)。"""
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(hours=hours)
+        base = OutboundAPIRequest.filter(timestamp__gte=start, timestamp__lte=end)
+        if not include_internal:
+            base = base.filter(is_internal=False)
+        total = await base.count()
+        rows = await base.order_by("-timestamp").offset(offset).limit(limit).all()
+        return total, rows
+
     async def get_requests_with_filters(
         self,
         start_time: datetime,
