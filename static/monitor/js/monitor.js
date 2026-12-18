@@ -1036,56 +1036,61 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
         lagBar.className = `progress-fill ${getProgressClass(lagPercent)}`;
     }
 
-    // 进程文件描述符（无软限制时隐藏 percent/进度条，仅展示 current）
+    // 进程文件描述符(Linux) / 句柄数(Windows)（跨平台）
     const fd = data.fd;
-    if (fd) {
-        const fdUsageEl = getElement('fd-usage');
-        const fdPercentEl = getElement('fd-percent');
-        const fdBar = getElement('fd-bar');
+    const fdUsageEl = getElement('fd-usage');
+    const fdPercentEl = getElement('fd-percent');
+    const fdBar = getElement('fd-bar');
+    const fdLabelEl = getElement('fd-label');
+    if (fd && fdUsageEl) {
+        const isHandles = fd.kind === 'handles';
+        if (fdLabelEl) {
+            fdLabelEl.textContent = isHandles
+                ? (typeof i18n !== 'undefined' ? i18n.t('monitor.metric.handles') : '进程句柄数')
+                : (typeof i18n !== 'undefined' ? i18n.t('monitor.metric.fd') : '进程文件描述符');
+        }
         smoothSetText(fdUsageEl, `${fd.current ?? '--'}`);
-        if (fd.percent != null) {
+        if (!isHandles && fd.percent != null) {
             fdPercentEl.textContent = `${fd.percent}%`;
             fdPercentEl.style.display = '';
             fdBar.style.display = '';
             fdBar.style.width = `${Math.min(fd.percent, 100)}%`;
             fdBar.className = `progress-fill ${getProgressClass(fd.percent)}`;
         } else {
-            // Windows/容器拿不到 RLIMIT_NOFILE 的场景：隐藏 percent 和进度条
+            // Windows 句柄数无上限 / 无 rlimit：隐藏 percent 与进度条
             fdPercentEl.style.display = 'none';
             fdBar.style.display = 'none';
         }
-        fdUsageEl.title = typeof i18n !== 'undefined'
-            ? i18n.t('monitor.tip.fd', {
-                soft: fd.soft ?? '--',
-                hard: fd.hard ?? '--'
-            })
-            : `软限制: ${fd.soft ?? '--'} / 硬限制: ${fd.hard ?? '--'}`;
+        fdUsageEl.title = isHandles
+            ? (typeof i18n !== 'undefined' ? i18n.t('monitor.tip.handles') : 'Windows 进程句柄总数（无每进程软上限，观察趋势即可）')
+            : (typeof i18n !== 'undefined'
+                ? i18n.t('monitor.tip.fd', { soft: fd.soft ?? '--', hard: fd.hard ?? '--' })
+                : `软限制: ${fd.soft ?? '--'} / 硬限制: ${fd.hard ?? '--'}`);
+    } else if (fdUsageEl) {
+        // 极端降级：完全拿不到 fd/句柄指标时保持占位，隐藏 percent/进度条
+        smoothSetText(fdUsageEl, '--');
+        if (fdPercentEl) fdPercentEl.style.display = 'none';
+        if (fdBar) fdBar.style.display = 'none';
     }
 
-    // inode 使用率（Windows 下 inode 为 None，隐藏 percent/进度条）
-    const inode = data.inode;
-    if (inode) {
-        const inodeUsageEl = getElement('inode-usage');
-        const inodePercentEl = getElement('inode-percent');
-        const inodeBar = getElement('inode-bar');
-        smoothSetText(inodeUsageEl, `${inode.used ?? '--'}`);
-        inodePercentEl.textContent = `${inode.percent}%`;
-        inodePercentEl.style.display = '';
-        inodeBar.style.display = '';
-        inodeBar.style.width = `${Math.min(inode.percent, 100)}%`;
-        inodeBar.className = `progress-fill ${getProgressClass(inode.percent)}`;
-        inodeUsageEl.title = typeof i18n !== 'undefined'
-            ? i18n.t('monitor.tip.inode', {
-                free: inode.free ?? '--',
-                total: inode.total ?? '--'
-            })
-            : `剩余 inode: ${inode.free ?? '--'} / 总量: ${inode.total ?? '--'}`;
-    } else {
-        // Windows 或 statvfs 不可用：整个卡隐藏
-        ['inode-usage', 'inode-percent', 'inode-bar'].forEach(id => {
-            const el = getElement(id);
-            if (el) el.style.display = 'none';
-        });
+    // 磁盘 I/O 吞吐（读/写 每秒）+ 利用率（%util，跨平台 psutil.disk_io_counters）
+    const diskIO = data.disk_io;
+    const diskIOReadEl = getElement('disk-io-read');
+    const diskIOWriteEl = getElement('disk-io-write');
+    if (diskIOReadEl && diskIOWriteEl) {
+        const readBps = diskIO?.read_bps ?? 0;
+        const writeBps = diskIO?.write_bps ?? 0;
+        const utilPercent = diskIO?.util_percent ?? 0;
+        smoothSetText(diskIOReadEl, `R ${formatBytes(readBps)}/s`);
+        smoothSetText(diskIOWriteEl, `W ${formatBytes(writeBps)}/s`);
+        const ioTitle = `读: ${formatBytes(readBps)}/s · 写: ${formatBytes(writeBps)}/s · 利用率: ${utilPercent}%`;
+        diskIOReadEl.title = ioTitle;
+        diskIOWriteEl.title = ioTitle;
+        const diskIOBar = getElement('disk-io-bar');
+        if (diskIOBar) {
+            diskIOBar.style.width = `${Math.min(utilPercent, 100)}%`;
+            diskIOBar.className = `progress-fill ${getProgressClass(utilPercent)}`;
+        }
     }
 
     // 线程数（主值 + 峰值/变化副指标）
@@ -1119,9 +1124,10 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     uptimeBaseTs = Date.now();
     renderUptime();
 
-    // 更新图表（包含网络带宽，叠加进程内存RSS占比）
+    // 更新图表（包含网络带宽与磁盘利用率，叠加进程内存RSS占比）
     const procMemPercent = data.memory?.total > 0 ? (data.memory.rss / data.memory.total * 100) : 0;
-    updateResourceChart(cpuValue, memPercent, networkUpload, networkDownload, procMemPercent);
+    const diskUtilPercent = data.disk_io?.util_percent ?? 0;
+    updateResourceChart(cpuValue, memPercent, networkUpload, networkDownload, procMemPercent, diskUtilPercent);
 
     // 更新徽章（仅更新状态文本，保留内嵌的运行时长）
     const badge = getElement('resource-badge');
@@ -1253,7 +1259,7 @@ function initResourceChart() {
             labels: [],
             datasets: [
                 {
-                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.cpu') : '系统 CPU',
+                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.cpu') : '系统CPU利用率',
                     data: [],
                     borderColor: '#d39102ff',
                     backgroundColor: 'rgba(184, 134, 11, 0.1)',
@@ -1262,7 +1268,16 @@ function initResourceChart() {
                     yAxisID: 'y'
                 },
                 {
-                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.memory') : '系统内存',
+                    label: (typeof i18n !== 'undefined' && i18n.t('monitor.chart.disk_util')) || '磁盘I/O利用率',
+                    data: [],
+                    borderColor: '#ff69b4',
+                    backgroundColor: 'rgba(255, 105, 180, 0.1)',
+                    fill: false,
+                    tension: 0.4,
+                    yAxisID: 'y'
+                },
+                {
+                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.memory') : '系统内存利用率',
                     data: [],
                     borderColor: '#9932cc',
                     backgroundColor: 'rgba(153, 50, 204, 0.1)',
@@ -1271,7 +1286,7 @@ function initResourceChart() {
                     yAxisID: 'y'
                 },
                 {
-                    label: (typeof i18n !== 'undefined' && i18n.t('monitor.chart.process_memory')) || '进程内存',
+                    label: (typeof i18n !== 'undefined' && i18n.t('monitor.chart.process_memory')) || '进程内存利用率',
                     data: [],
                     borderColor: '#9932cc',
                     borderDash: [6, 4],
@@ -1280,7 +1295,7 @@ function initResourceChart() {
                     yAxisID: 'y'
                 },
                 {
-                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.upload') : '上传',
+                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.upload') : '网络上传速率',
                     data: [],
                     borderColor: '#87ceeb',
                     backgroundColor: 'rgba(135, 206, 235, 0.1)',
@@ -1289,7 +1304,7 @@ function initResourceChart() {
                     yAxisID: 'y1'
                 },
                 {
-                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.download') : '下载',
+                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.download') : '网络下载速率',
                     data: [],
                     borderColor: '#98fb98',
                     backgroundColor: 'rgba(152, 251, 152, 0.1)',
@@ -1378,7 +1393,7 @@ const RESOURCE_CHART_MAX_POINTS = 90;     // 90 点 × 10 秒 ≈ 15 分钟
 let resourceChartLastSlot = -1;           // 上次落点所在的 10 秒档位
 
 // 更新资源图表（按整 10 秒档位采样：每档只落一个点，label 取档起点，保证对齐整 10 秒）
-function updateResourceChart(cpu, memory, networkUpload = 0, networkDownload = 0, processMemory = 0) {
+function updateResourceChart(cpu, memory, networkUpload = 0, networkDownload = 0, processMemory = 0, diskUtil = 0) {
     const slot = Math.floor(Date.now() / RESOURCE_CHART_SAMPLE_MS);
     if (slot === resourceChartLastSlot) return;  // 本档已落点，跳过
     resourceChartLastSlot = slot;
@@ -1389,10 +1404,11 @@ function updateResourceChart(cpu, memory, networkUpload = 0, networkDownload = 0
 
     resourceChart.data.labels.push(timeLabel);
     resourceChart.data.datasets[0].data.push(cpu);
-    resourceChart.data.datasets[1].data.push(memory);
-    resourceChart.data.datasets[2].data.push(processMemory);
-    resourceChart.data.datasets[3].data.push(networkUpload);
-    resourceChart.data.datasets[4].data.push(networkDownload);
+    resourceChart.data.datasets[1].data.push(diskUtil);
+    resourceChart.data.datasets[2].data.push(memory);
+    resourceChart.data.datasets[3].data.push(processMemory);
+    resourceChart.data.datasets[4].data.push(networkUpload);
+    resourceChart.data.datasets[5].data.push(networkDownload);
 
     // 保持最多 RESOURCE_CHART_MAX_POINTS 个数据点（约 15 分钟）
     if (resourceChart.data.labels.length > RESOURCE_CHART_MAX_POINTS) {

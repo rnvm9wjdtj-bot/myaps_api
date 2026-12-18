@@ -58,19 +58,24 @@ class LoopLagMetrics(BaseModel):
 
 
 class FdMetrics(BaseModel):
-    """进程文件描述符指标"""
-    current: int = Field(description="当前进程持有的 fd 数量")
-    soft: Optional[int] = Field(None, description="RLIMIT_NOFILE 软限制（可能为 None/无穷）")
-    hard: Optional[int] = Field(None, description="RLIMIT_NOFILE 硬限制（可能为 None/无穷）")
-    percent: Optional[float] = Field(None, description="当前 fd / soft_limit 的百分比，无法获取限制时为 None")
+    """进程句柄/文件描述符指标（跨平台）"""
+    current: int = Field(description="当前进程持有的 fd 数（Linux）或句柄数（Windows）")
+    soft: Optional[int] = Field(None, description="RLIMIT_NOFILE 软限制（仅 Linux，可能为 None/无穷）")
+    hard: Optional[int] = Field(None, description="RLIMIT_NOFILE 硬限制（仅 Linux，可能为 None/无穷）")
+    percent: Optional[float] = Field(None, description="当前 fd / soft_limit 的百分比（仅 Linux；Windows 无上限为 None）")
+    kind: str = Field('fd', description="指标类型：fd（Linux 文件描述符）/ handles（Windows 句柄）")
 
 
-class InodeMetrics(BaseModel):
-    """应用根目录所在文件系统的 inode 指标"""
-    total: int = Field(description="文件系统总 inode 数")
-    free: int = Field(description="剩余 inode 数")
-    used: int = Field(description="已使用 inode 数")
-    percent: float = Field(description="已使用 inode 百分比")
+class DiskIOMetrics(BaseModel):
+    """磁盘 I/O 吞吐指标（跨平台，Windows/Linux 通用）"""
+    read_bps: float = Field(description="磁盘读取吞吐（字节/秒）")
+    write_bps: float = Field(description="磁盘写入吞吐（字节/秒）")
+    read_bytes: float = Field(description="累计读取字节数")
+    write_bytes: float = Field(description="累计写入字节数")
+    read_time_ms: float = Field(description="累计读取耗时（毫秒）")
+    write_time_ms: float = Field(description="累计写入耗时（毫秒）")
+    util_percent: float = Field(description="磁盘利用率（%），近似 iostat %util，已 clamp 0~100")
+    interval: float = Field(description="本次采样间隔（秒）")
 
 
 class ResourceMetrics(BaseModel):
@@ -83,7 +88,7 @@ class ResourceMetrics(BaseModel):
     swap: Optional[SwapMetrics] = Field(None, description="Swap 指标")
     loop_lag: Optional[LoopLagMetrics] = Field(None, description="事件循环阻塞指标")
     fd: Optional[FdMetrics] = Field(None, description="进程文件描述符指标")
-    inode: Optional[InodeMetrics] = Field(None, description="应用所在文件系统 inode 指标")
+    disk_io: Optional[DiskIOMetrics] = Field(None, description="磁盘 I/O 吞吐指标")
     threads: int = Field(description="线程数")
     threads_peak: Optional[int] = Field(None, description="线程数峰值（自启动以来）")
     threads_delta: Optional[int] = Field(None, description="线程数相对上次采样的变化")

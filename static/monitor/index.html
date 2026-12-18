@@ -71,25 +71,36 @@
                         </div>
                     </div>
                     <div class="metric-item">
-                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_memory">系统物理内存占用率；过高时可能频繁换页，导致响应变慢。</span></span>
-                        <div class="metric-label" data-i18n="monitor.metric.memory">系统内存使用</div>
-                        <div class="metric-value" id="memory-value">
-                            <span id="memory-usage">-- MB</span>
-                            <span id="memory-percent" class="memory-percent">--%</span>
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_disk_io">应用所在磁盘的读写吞吐；反映数据导入、清洗、导出等 I/O 压力。进度条为磁盘利用率（%util，近似 iostat，Windows/Linux 通用）。</span></span>
+                        <div class="metric-label" data-i18n="monitor.metric.disk_io">磁盘 I/O</div>
+                        <div class="metric-value" id="disk-io-value">
+                            <span id="disk-io-read">--</span>
+                            <span id="disk-io-write" class="memory-percent">--</span>
                         </div>
                         <div class="progress-bar">
-                            <div class="progress-fill" id="memory-bar"></div>
+                            <div class="progress-fill" id="disk-io-bar"></div>
                         </div>
                     </div>
                     <div class="metric-item">
                         <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_disk">应用所在分区（部署目录）的磁盘空间使用率；接近满会导致写入失败。</span></span>
-                        <div class="metric-label" data-i18n="monitor.metric.disk">磁盘使用率</div>
+                        <div class="metric-label" data-i18n="monitor.metric.disk">磁盘用量</div>
                         <div class="metric-value" id="disk-value">
                             <span id="disk-usage">-- GB</span>
                             <span id="disk-percent" class="memory-percent">--%</span>
                         </div>
                         <div class="progress-bar">
                             <div class="progress-fill" id="disk-bar"></div>
+                        </div>
+                    </div>
+                    <div class="metric-item">
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_memory">系统物理内存占用率；过高时可能频繁换页，导致响应变慢。</span></span>
+                        <div class="metric-label" data-i18n="monitor.metric.memory">系统内存用量</div>
+                        <div class="metric-value" id="memory-value">
+                            <span id="memory-usage">-- MB</span>
+                            <span id="memory-percent" class="memory-percent">--%</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="memory-bar"></div>
                         </div>
                     </div>
                     <div class="metric-item">
@@ -104,36 +115,14 @@
                         </div>
                     </div>
                     <div class="metric-item">
-                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_loop_lag">事件循环调度延迟，衡量异步任务被阻塞的程度；数值越高说明主循环被同步操作阻塞越严重。</span></span>
-                        <div class="metric-label" data-i18n="monitor.metric.loop_lag">事件循环阻塞</div>
-                        <div class="metric-value" id="loop-lag-value">
-                            <span id="loop-lag-avg">-- ms</span>
-                            <span id="loop-lag-last" class="memory-percent">--</span>
-                        </div>
-                        <div class="progress-bar">
-                            <div class="progress-fill" id="loop-lag-bar"></div>
-                        </div>
-                    </div>
-                    <div class="metric-item">
                         <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_fd">进程已打开的文件描述符数量及其占系统软限制的比例；接近上限将无法新建连接或打开文件。</span></span>
-                        <div class="metric-label" data-i18n="monitor.metric.fd">进程文件描述符</div>
+                        <div class="metric-label" id="fd-label" data-i18n="monitor.metric.fd">进程文件描述符</div>
                         <div class="metric-value" id="fd-value">
                             <span id="fd-usage">--</span>
                             <span id="fd-percent" class="memory-percent">--%</span>
                         </div>
                         <div class="progress-bar">
                             <div class="progress-fill" id="fd-bar"></div>
-                        </div>
-                    </div>
-                    <div class="metric-item">
-                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_inode">文件系统 inode（索引节点）使用率；inode 耗尽时即使有磁盘空间也无法创建新文件。</span></span>
-                        <div class="metric-label" data-i18n="monitor.metric.inode">inode 使用率</div>
-                        <div class="metric-value" id="inode-value">
-                            <span id="inode-usage">--</span>
-                            <span id="inode-percent" class="memory-percent">--%</span>
-                        </div>
-                        <div class="progress-bar">
-                            <div class="progress-fill" id="inode-bar"></div>
                         </div>
                     </div>
                     <div class="metric-item">
@@ -145,6 +134,17 @@
                         </div>
                         <div class="progress-bar">
                             <div class="progress-fill" id="threads-bar"></div>
+                        </div>
+                    </div>
+                    <div class="metric-item">
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_loop_lag">事件循环调度延迟，衡量异步任务被阻塞的程度；数值越高说明主循环被同步操作阻塞越严重。</span></span>
+                        <div class="metric-label" data-i18n="monitor.metric.loop_lag">事件循环阻塞</div>
+                        <div class="metric-value" id="loop-lag-value">
+                            <span id="loop-lag-avg">-- ms</span>
+                            <span id="loop-lag-last" class="memory-percent">--</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="loop-lag-bar"></div>
                         </div>
                     </div>
                     <div class="chart-container">
