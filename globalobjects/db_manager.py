@@ -3295,6 +3295,25 @@ def get_db_managers():
             _db_managers[db] = DbManager(db)
     return _db_managers
 
+
+async def measure_db_latency(manager, timeout: int = 3, outer_timeout: float = 8.0):
+    """测量一次数据库连接健康探测的响应时间（秒）。
+
+    统一探测参数（check_connection_health(timeout, fast_mode=True)）与外层超时保护，
+    供监控采集与后台连接检查复用，保证“响应延迟”口径一致。
+
+    Returns:
+        (is_healthy: bool, response_seconds: float)
+    """
+
+    start = time.time()
+    is_healthy = await asyncio.wait_for(
+        manager.check_connection_health(timeout=timeout, fast_mode=True),
+        timeout=outer_timeout,
+    )
+    return is_healthy, time.time() - start
+
+
 # 为了保持向后兼容，提供一个模块级别的变量
 # 但在实际使用中，建议使用 get_db_managers() 函数来获取
 def db_managers():

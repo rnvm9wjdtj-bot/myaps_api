@@ -966,13 +966,9 @@ async def check_db_connections():
         db_managers = get_db_managers()
         for db_name, manager in db_managers.items():
             try:
-                # 检查连接健康状态（添加超时控制）
-                start_time = time.time()
-                is_healthy = await asyncio.wait_for(
-                    manager.check_connection_health(timeout=3, fast_mode=True),
-                    timeout=8
-                )
-                response_time = time.time() - start_time
+                # 检查连接健康状态（复用统一的延迟检测逻辑）
+                from globalobjects.db_manager import measure_db_latency
+                is_healthy, response_time = await measure_db_latency(manager)
                 
                 # 记录响应时间，超过1秒时预警
                 if response_time > 1.0:

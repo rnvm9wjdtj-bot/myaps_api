@@ -98,6 +98,31 @@ function getElement(id) {
     return domCache[id];
 }
 
+// 平滑滚动数字（里程表式过渡）：仅当旧/新文本“数值+单位后缀”一致时插值，否则直接设置
+function smoothSetText(el, newText, duration = 500) {
+    if (!el) return;
+    const parse = (t) => {
+        const m = String(t).match(/^(-?\d+(?:\.\d+)?)(\s*.*)$/s);
+        return m ? { num: parseFloat(m[1]), suffix: m[2], decimals: (m[1].split('.')[1] || '').length } : null;
+    };
+    const from = parse(el.textContent);
+    const to = parse(newText);
+    if (!from || !to || from.suffix !== to.suffix || from.num === to.num) {
+        el.textContent = newText;
+        return;
+    }
+    const start = performance.now();
+    const step = (now) => {
+        const p = Math.min((now - start) / duration, 1);
+        const eased = 1 - Math.pow(1 - p, 3);
+        const val = from.num + (to.num - from.num) * eased;
+        el.textContent = `${val.toFixed(to.decimals)}${to.suffix}`;
+        if (p < 1) requestAnimationFrame(step);
+        else el.textContent = newText;
+    };
+    requestAnimationFrame(step);
+}
+
 // 从localStorage加载已确认的错误状态
 function loadBadgeConfirmedHasError() {
     try {
@@ -936,7 +961,7 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
 
     // CPU
     const cpuValue = data.cpu?.system || 0;
-    getElement('cpu-usage').textContent = `${Math.round(cpuValue)}%`;
+    smoothSetText(getElement('cpu-usage'), `${Math.round(cpuValue)}%`);
     const cpuBar = getElement('cpu-bar');
     cpuBar.style.width = `${Math.min(cpuValue, 100)}%`;
     cpuBar.className = `progress-fill ${getProgressClass(cpuValue)}`;
@@ -945,7 +970,7 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     const memValue = data.memory?.used || 0;
     const memPercent = data.memory?.percent || 0;
     const memUsageEl = getElement('memory-usage');
-    memUsageEl.textContent = `${memValue} M`;
+    smoothSetText(memUsageEl, `${memValue} M`);
     memUsageEl.title = `进程RSS: ${data.memory?.rss ?? '--'} M / 总内存: ${data.memory?.total ?? '--'} M`;
     getElement('memory-percent').textContent = `${memPercent}%`;
     const memBar = getElement('memory-bar');
@@ -956,7 +981,7 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     const diskValue = data.disk?.used || 0;
     const diskPercent = data.disk?.percent || 0;
     const diskUsageEl = getElement('disk-usage');
-    diskUsageEl.textContent = `${diskValue} GB`;
+    smoothSetText(diskUsageEl, `${diskValue} GB`);
     diskUsageEl.title = typeof i18n !== 'undefined'
         ? i18n.t('monitor.tip.disk', { free: data.disk?.free ?? '--', total: data.disk?.total ?? '--' })
         : `剩余: ${data.disk?.free ?? '--'} GB / 总量: ${data.disk?.total ?? '--'} GB`;
@@ -984,7 +1009,7 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     const swapValue = data.swap?.used || 0;
     const swapPercent = data.swap?.percent || 0;
     const swapUsageEl = getElement('swap-usage');
-    swapUsageEl.textContent = `${swapValue} M`;
+    smoothSetText(swapUsageEl, `${swapValue} M`);
     swapUsageEl.title = typeof i18n !== 'undefined'
         ? i18n.t('monitor.tip.swap', { total: data.swap?.total ?? '--' })
         : `Swap 总量: ${data.swap?.total ?? '--'} M`;
@@ -1000,7 +1025,7 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
         const lagMaxMs = Math.round((loopLag.max_60s || 0) * 1000);
         const lagLastMs = Math.round((loopLag.last || 0) * 1000);
         const lagAvgEl = getElement('loop-lag-avg');
-        lagAvgEl.textContent = `${lagAvgMs} ms`;
+        smoothSetText(lagAvgEl, `${lagAvgMs} ms`);
         lagAvgEl.title = typeof i18n !== 'undefined'
             ? i18n.t('monitor.tip.loop_lag', { last: lagLastMs, max: lagMaxMs })
             : `最近: ${lagLastMs} ms / 窗口最大: ${lagMaxMs} ms`;
@@ -1017,7 +1042,7 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
         const fdUsageEl = getElement('fd-usage');
         const fdPercentEl = getElement('fd-percent');
         const fdBar = getElement('fd-bar');
-        fdUsageEl.textContent = `${fd.current ?? '--'}`;
+        smoothSetText(fdUsageEl, `${fd.current ?? '--'}`);
         if (fd.percent != null) {
             fdPercentEl.textContent = `${fd.percent}%`;
             fdPercentEl.style.display = '';
@@ -1043,7 +1068,7 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
         const inodeUsageEl = getElement('inode-usage');
         const inodePercentEl = getElement('inode-percent');
         const inodeBar = getElement('inode-bar');
-        inodeUsageEl.textContent = `${inode.used ?? '--'}`;
+        smoothSetText(inodeUsageEl, `${inode.used ?? '--'}`);
         inodePercentEl.textContent = `${inode.percent}%`;
         inodePercentEl.style.display = '';
         inodeBar.style.display = '';
@@ -1065,7 +1090,7 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
 
     // 线程数（主值 + 峰值/变化副指标）
     const threadsCountEl = getElement('threads-count');
-    if (threadsCountEl) threadsCountEl.textContent = data.threads ?? '--';
+    if (threadsCountEl) smoothSetText(threadsCountEl, data.threads ?? '--');
     const threadsSubEl = getElement('threads-sub');
     if (threadsSubEl) {
         const peak = data.threads_peak;
@@ -1434,7 +1459,7 @@ function updateDatabaseDisplay(data) {
             <span class="db-name">${name === mainDb ? 'Ⓜ️ ' + name : name}</span>
             <span class="db-status">
                 <span class="status-dot ${status.healthy ? 'healthy' : 'error'}"></span>
-                ${status.healthy ? (typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '正常') : (status.error || (typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常'))}
+                ${status.healthy ? (status.response_time_ms != null ? `${status.response_time_ms} ms` : '--') : (status.error || (typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常'))}
             </span>
         `;
         fragment.appendChild(dbItem);

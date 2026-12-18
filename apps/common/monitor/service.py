@@ -119,7 +119,23 @@ class MonitorService:
         
         # 缓存过期，重新采集
         metrics = await self.db_collector.get_all_metrics()
-        
+
+        # 响应缓慢告警（复用统一延迟口径：>1s 触发）
+        _conns = ((metrics.get("connections") or {}).get("connections") or {})
+        for _db_name, _conn in _conns.items():
+            if not isinstance(_conn, dict):
+                continue
+            _rt = _conn.get("response_time_ms")
+            if _rt is not None and _rt > 1000:
+                # 告警去重 key = source + 归一化消息（归一化只取冒号前标题且剔除数字，库名中的
+                # 数字如 aps1 会被削掉），故将库名放进 source 区分：多库同时缓慢各自独立告警、
+                # 同库持续缓慢时顶替不堆积；前端 getAlertType 同样用 source 组合 key，自动一致
+                self._add_alert(
+                    "warning",
+                    f"数据库 {_db_name} 响应缓慢: {_rt / 1000:.3f}秒",
+                    f"database_{_db_name}",
+                )
+
         # 设置缓存
         self._set_cache_data("database", metrics)
         return metrics

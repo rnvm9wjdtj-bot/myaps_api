@@ -8,7 +8,7 @@ import time
 import asyncio
 from typing import Dict, Any, List, Optional
 from globalobjects import logger as log_config, RemindType, remind_manager
-from globalobjects.db_manager import get_db_managers
+from globalobjects.db_manager import get_db_managers, measure_db_latency
 from core.settings import MYAPS_MAIN_DB
 
 
@@ -66,10 +66,12 @@ class DatabaseCollector:
             for db_name in sorted_db_names:
                 manager = self._db_managers[db_name]
                 try:
-                    is_healthy = await manager.check_connection_health()
+                    is_healthy, response_seconds = await measure_db_latency(manager)
+                    response_ms = round(response_seconds * 1000, 1)
                     status["connections"][db_name] = {
                         "healthy": is_healthy,
                         "last_check": time.time(),
+                        "response_time_ms": response_ms if is_healthy else None,
                     }
                     status["summary"]["total"] += 1
                     if is_healthy:
@@ -80,6 +82,7 @@ class DatabaseCollector:
                     status["connections"][db_name] = {
                         "healthy": False,
                         "error": str(e),
+                        "response_time_ms": None,
                     }
                     status["summary"]["total"] += 1
                     status["summary"]["unhealthy"] += 1

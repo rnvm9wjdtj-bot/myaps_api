@@ -231,32 +231,46 @@ body {
     border-radius: 4px;
     font-size: 12px;
     font-weight: 500;
+    animation: badge-breathe 2.4s ease-in-out infinite;
 }
 
+@keyframes badge-breathe {
+    0%, 100% { box-shadow: 0 0 3px 0 var(--badge-glow, transparent); }
+    50%      { box-shadow: 0 0 9px 1px var(--badge-glow, transparent); }
+}
 
+@media (prefers-reduced-motion: reduce) {
+    .badge {
+        animation: none;
+    }
+}
 
 .badge.healthy {
     background: #f6ffed;
     color: var(--success-color);
     border: 1px solid #b7eb8f;
+    --badge-glow: rgba(82, 196, 26, 0.4);
 }
 
 .badge.warning {
     background: #fffbe6;
     color: var(--warning-color);
     border: 1px solid #ffe58f;
+    --badge-glow: rgba(250, 173, 20, 0.4);
 }
 
 .badge.error {
     background: #fff1f0;
     color: var(--error-color);
     border: 1px solid #ffa39e;
+    --badge-glow: rgba(245, 34, 45, 0.4);
 }
 
 .badge.disabled {
     background: #f5f5f5;
     color: #bbb;
     border: 1px solid #e8e8e8;
+    animation: none;
 }
 
 /* 资源使用卡片 badge：内嵌运行状态 + 运行时长 */
