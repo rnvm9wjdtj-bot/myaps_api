@@ -506,9 +506,7 @@ body {
 #db-latency-chart {
     display: block;
     width: 100%;
-    flex: 1 1 auto;
-    height: 0;   /* 关键：让 flex 决定高度，canvas 能被压缩到比内容小 */
-    min-height: 120px;
+    min-height: 100px;
 }
 
 /* 右列：账套状态 + 定时任务 纵向堆叠，填充资源卡右侧空间，避免留白 */
@@ -517,15 +515,20 @@ body {
     flex-direction: column;
     gap: 16px;
     min-width: 0;
+    /* 跨 overview grid 的 row 1 + row 2，高度 = 资源卡行 + 任务卡行 + gap，
+       这样右列能覆盖整个 page-overview 的可视高度，两张卡都有足够空间 */
+    grid-row: span 2;
 }
 
-/* 定时任务卡片保持自然高度 */
-.overview-right-col > section.card:last-child {
+/* 账套状态卡：按账套数量自然高度（JS 动态设 canvas min-height） */
+.overview-right-col > #db-status-card {
+    display: flex;
+    flex-direction: column;
     flex: 0 0 auto;
 }
 
-/* 账套状态卡片弹性扩展，填充右列剩余高度；内部列表随卡片高度滚动 */
-.overview-right-col > #db-status-card {
+/* 收发请求统计卡：弹性填满右列剩余空间 */
+.overview-right-col > #http-io-stats {
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
@@ -538,6 +541,13 @@ body {
     flex: 1 1 auto;
     min-height: 0;
     padding: 0.5rem 0.75rem;
+}
+
+.overview-right-col > #http-io-stats > .card-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
 }
 
 .status-dot {
@@ -557,7 +567,7 @@ body {
 /* 定时任务 */
 .scheduler-info {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 16px;
     margin-bottom: 16px;
     padding-bottom: 16px;
@@ -693,6 +703,57 @@ body {
 .http-summary .summary-item {
     flex: 1;
     text-align: center;
+}
+
+/* 收发请求统计 —— 合并表格（入站/出站两行）*/
+.http-io-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+}
+
+.http-io-table th,
+.http-io-table td {
+    padding: 10px 12px;
+    text-align: right;
+    border-bottom: 1px solid var(--border-color);
+    white-space: nowrap;
+}
+
+.http-io-table th {
+    font-weight: 500;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+    text-align: right;
+}
+
+.http-io-table th:first-child,
+.http-io-table td:first-child {
+    text-align: left;
+    font-weight: 500;
+}
+
+.http-io-table tbody tr:hover {
+    background: var(--bg-hover);
+}
+
+.http-io-table td.error,
+.http-io-table .error {
+    color: var(--error-color) !important;
+}
+
+/* HTTP I/O 24h 趋势图容器：弹性填充 table 下方剩余空间 */
+.http-io-chart-wrap {
+    margin-top: 24px;
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+}
+
+.http-io-chart-wrap canvas {
+    width: 100% !important;
+    height: 100% !important;
 }
 
 /* 事件处理统计卡片 */

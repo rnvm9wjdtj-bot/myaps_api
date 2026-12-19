@@ -142,78 +142,21 @@ class ResourceMonitor:
             }
     
     def check_thresholds(self, usage=None, thresholds=None):
-        """检查资源使用是否超过阈值
-        
+        """检查资源使用是否超过阈值（委托给 apps.common.monitor.collectors.resource_collector.check_resource_thresholds 统一实现）
+
         Args:
             usage: 资源使用情况，如果为None则自动获取
             thresholds: 自定义阈值
-            
+
         Returns:
             list: 告警信息列表
         """
+        from apps.common.monitor.collectors.resource_collector import check_resource_thresholds
         if usage is None:
             usage = self.get_resource_usage()
-        alerts = []
-        
-        check_thresholds = thresholds or self._thresholds
-        
-        # 检查系统CPU使用率（系统紧张程度，与 resource_collector 口径一致）
-        if 'cpu' in check_thresholds:
-            if isinstance(usage.get('cpu'), dict):
-                system_cpu_percent = usage['cpu'].get('system', 0)
-                if system_cpu_percent > check_thresholds['cpu']:
-                    alerts.append(f"系统CPU使用率 ({system_cpu_percent:.1f}%) 超过阈值 ({check_thresholds['cpu']}%)")
-            else:
-                if usage.get('cpu', 0) > check_thresholds['cpu']:
-                    alerts.append(f"系统CPU使用率 ({usage.get('cpu', 0)}%) 超过阈值 ({check_thresholds['cpu']}%)")
-        
-        if 'memory' in check_thresholds:
-            memory_info = usage.get('memory', {})
-            if isinstance(memory_info, dict) and memory_info.get('percent') is not None:
-                memory_percent = memory_info['percent']
-            else:
-                import psutil
-                _vm = psutil.virtual_memory()
-                memory_percent = round(_vm.used / _vm.total * 100, 2) if _vm.total else 0
-            if memory_percent > check_thresholds['memory']:
-                alerts.append(f"系统内存使用率 ({memory_percent:.2f}%) 超过阈值 ({check_thresholds['memory']}%)")
-        
-        if 'threads' in check_thresholds and usage.get('threads', 0) > check_thresholds['threads']:
-            alerts.append(f"线程数 ({usage['threads']}) 超过阈值 ({check_thresholds['threads']})")
-
-        if 'disk' in check_thresholds and 'disk' in usage:
-            disk_percent = usage['disk'].get('percent', 0)
-            if disk_percent > check_thresholds['disk']:
-                alerts.append(f"磁盘空间使用率 ({disk_percent:.2f}%) 超过阈值 ({check_thresholds['disk']}%)")
-
-        if 'load' in check_thresholds and 'load' in usage:
-            load5 = usage['load'].get('load5', 0)
-            if load5 > check_thresholds['load']:
-                alerts.append(f"系统负载 load5 ({load5}) 超过阈值 ({check_thresholds['load']})")
-
-        if 'swap' in check_thresholds and 'swap' in usage:
-            swap_percent = usage['swap'].get('percent', 0)
-            if swap_percent > check_thresholds['swap']:
-                alerts.append(f"Swap使用率 ({swap_percent:.2f}%) 超过阈值 ({check_thresholds['swap']}%)")
-
-        if 'loop_lag' in check_thresholds and usage.get('loop_lag'):
-            lag = usage['loop_lag'].get('avg_60s', 0)
-            if lag > check_thresholds['loop_lag']:
-                alerts.append(f"事件循环阻塞60秒平均 ({lag:.2f}秒) 超过阈值 ({check_thresholds['loop_lag']}秒)")
-
-        # 进程文件描述符告警：percent 为 None 时跳过（Windows 或拿不到 rlimit 的场景）
-        if 'fd' in check_thresholds and usage.get('fd'):
-            fd_percent = usage['fd'].get('percent')
-            if fd_percent is not None and fd_percent > check_thresholds['fd']:
-                fd_current = usage['fd'].get('current', '?')
-                fd_soft = usage['fd'].get('soft', '?')
-                alerts.append(
-                    f"进程文件描述符使用率 ({fd_percent:.1f}%, {fd_current}/{fd_soft}) "
-                    f"超过阈值 ({check_thresholds['fd']}%)"
-                )
-
-
-        return alerts
+        # ResourceMonitor 的 get_resource_usage() 已用长 interval 对 CPU 做过平滑采样，
+        # 直接交给统一函数判断即可，无需额外重采样 CPU
+        return check_resource_thresholds(usage, thresholds or self._thresholds)
     
     def start_monitoring(self, interval=60):
         """开始资源监控
@@ -283,14 +226,16 @@ class ResourceMonitor:
                     alert_key = _normalize_alert_message(alert)
                     current_alert_keys.add(alert_key)
                     if check_cooldown(self._alert_last_ts, alert_key, self._alert_cooldown):
-                        logger.warning(f"资源告警: {alert}")
+                        # 资源超阈值不再写 WARNING 流——统一由 MonitorService._add_alert 进入「最近告警」，
+                        # 实时日志流只承载代码逻辑层面的异常与错误，避免同一事件双路重复
+                        logger.debug(f"资源告警（MonitorService 已接收）: {alert}")
                     else:
                         logger.debug(f"资源告警(冷却中，抑制输出): {alert}")
 
                 # 记录恢复的告警（之前超阈值、本轮已回到正常范围），并清除冷却以便下次立即告警
                 for alert_key in list(self._alert_last_ts.keys()):
                     if alert_key not in current_alert_keys:
-                        logger.info(f"资源告警恢复: {alert_key} 已回到正常范围")
+                        logger.debug(f"资源告警恢复: {alert_key} 已回到正常范围")
                         del self._alert_last_ts[alert_key]
                 
                 # 检查是否需要进行资源清理

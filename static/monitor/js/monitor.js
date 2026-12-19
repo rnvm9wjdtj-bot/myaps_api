@@ -5,6 +5,9 @@
 const API_BASE = '/monitor/api';
 let resourceChart = null;
 let dbLatencyChart = null;
+let httpIoTrendChart = null;
+let _inboundHourlyCache = null;
+let _outboundHourlyCache = null;
 let refreshInterval = null;
 let originalTitle = document.title;
 let titleAlertInterval = null;
@@ -23,7 +26,11 @@ window.addEventListener('langchange', () => {
         dbLatencyChart = null;
     }
     initDbLatencyChart();
-    // Redis 图表
+    // HTTP I/O 24h 趋势图
+    if (httpIoTrendChart) {
+        httpIoTrendChart.destroy();
+    }
+    initHttpIoTrendChart();
     if (redisConnectionsChart) {
         redisConnectionsChart.destroy();
         redisConnectionsChart = null;
@@ -250,6 +257,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     loadBadgeConfirmedHasError();
     initRedisCharts();
     initDbLatencyChart();
+    initHttpIoTrendChart();
     fetchEnvironment();
     // 无论当前在哪个页面，都获取一次日志数据来检查未读状态
     await fetchLogsPage();
@@ -1332,8 +1340,10 @@ function updateDbLatencyChart(connections, mainDb) {
         dbLatencyChart.data.datasets.forEach(ds => { ds.data = []; ds.backgroundColor = []; });
         dbLatencyChart.options.scales.x.min = -500;
         dbLatencyChart.options.scales.x.max = 500;
-        // 空态：恢复默认 barThickness，让 chart 按容器弹性高度重排
+        // 空态：恢复默认 barThickness 和 canvas 高度
         for (const ds of dbLatencyChart.data.datasets) ds.barThickness = 14;
+        const canvas = document.getElementById('db-latency-chart');
+        if (canvas) canvas.style.height = '100px';
         dbLatencyChart.resize();
         dbLatencyChart.update('none');
         return;
@@ -1400,7 +1410,13 @@ function updateDbLatencyChart(connections, mainDb) {
         if (ds.barThickness !== thickness) ds.barThickness = thickness;
     }
 
-    // 让 Chart.js 重新读取容器（flex 已计算完成）的尺寸
+    // 动态 canvas 高度：账套少时矮、多则高
+    // 公式：60 + n * 32，clamp 到 [100, 300]
+    const canvasHeight = Math.min(300, Math.max(100, 60 + n * 32));
+    const canvas = document.getElementById('db-latency-chart');
+    if (canvas) canvas.style.height = canvasHeight + 'px';
+
+    // 让 Chart.js 重新读取容器尺寸
     dbLatencyChart.resize();
     dbLatencyChart.update('active');
 }
@@ -1939,33 +1955,25 @@ function updateHTTPDisplay(data) {
         qps: 0
     };
 
-    // 更新汇总数据
+    // 24h hourly trend：从后端 summary_24h 拿（storage.get_summary 已扩展 hourly 字段）
+    _inboundHourlyCache = (s24 && s24.hourly) || null;
+    updateHttpIoTrendChart(_inboundHourlyCache, _outboundHourlyCache);
+
+    // 更新汇总数据（收发请求已合并为一张表，入站行使用以下 id；出站行由 updateOverviewOutboundSummary 写入）
     getElement('http-total').textContent = summary.total_requests || 0;
-    getElement('http-error-rate').textContent = (summary.error_rate || 0).toFixed(2) + '%';
     getElement('http-avg-time').textContent = ((summary.avg_response_time || 0) * 1000).toFixed(0) + 'ms';
-    getElement('http-qps').textContent = Number(summary.qps || 0).toFixed(2);
     // HTTP 总收发流量：取后端 summary 的累计值（summary 由后端接口直接返回，包含 total_inbound_bytes / total_outbound_bytes）
     const inboundFromBackend = data.summary?.total_inbound_bytes ?? null;
     const outboundFromBackend = data.summary?.total_outbound_bytes ?? null;
     if (inboundFromBackend != null) getElement('http-total-inbound').textContent = formatBytes(inboundFromBackend);
     if (outboundFromBackend != null) getElement('http-total-outbound').textContent = formatBytes(outboundFromBackend);
 
-    // 更新徽章
-    // 徽章口径与顶部系统状态一致，只看服务端错误率（5xx），
-    // 4xx（如 422 数据校验失败）属调用方问题，不触发徽章变黄/变红。
-    // 注意：取后端 summary.server_error_rate（进程启动以来的累计口径），
-    // 不能用下方本地重算的 summary——它由 recent_requests 重算而来，无此字段
-    const badge = getElement('http-badge');
-    const errorRateValue = data.summary?.server_error_rate ?? 0;
-    if (errorRateValue < 1) {
-        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '正常';
+    // 收发请求统一徽章：只要网络组件正常即显示"运行中"，不再按错误率分级
+    // （错误率高低已在表格错误率列直接体现）
+    const badge = getElement('http-io-badge');
+    if (badge) {
         badge.className = 'badge healthy';
-    } else if (errorRateValue < 5) {
-        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.alert.warning') : '警告';
-        badge.className = 'badge warning';
-    } else {
-        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常';
-        badge.className = 'badge error';
+        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.status.running') : '运行中';
     }
     
     // 更新接收请求页签的红点角标（仅在异常状态发生变化时显示）
@@ -5327,13 +5335,6 @@ async function fetchOverviewOutboundRequests() {
                 };
                 updateOverviewOutboundSummary(defaultSummary);
                 updateOverviewOutboundList([]);
-                
-                // 更新状态徽章
-                const badge = document.getElementById('outbound-badge');
-                if (badge) {
-                    badge.className = 'badge warning';
-                    badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.status.rate_limited') : '限流';
-                }
                 return;
             }
             throw new Error(`HTTP error! status: ${response.status}`);
@@ -5386,6 +5387,9 @@ async function fetchOverviewOutboundRequests() {
                     summary.total_requests = m24.total_requests;
                     summary.error_rate = m24.error_rate;
                     summary.avg_response_time = m24.avg_response_time;
+                    // 24h hourly trend：供 HTTP I/O 图表使用
+                    _outboundHourlyCache = m24.hourly || null;
+                    updateHttpIoTrendChart(_inboundHourlyCache, _outboundHourlyCache);
                 }
             } catch (metricsError) {
                 console.warn('解析发送请求流量统计失败:', metricsError);
@@ -5398,18 +5402,6 @@ async function fetchOverviewOutboundRequests() {
         // 更新overview页面的请求列表（显示最近5条）
         const recentRequests = filteredRequests.slice(0, 5);
         updateOverviewOutboundList(recentRequests);
-        
-        // 更新状态徽章
-        const badge = document.getElementById('outbound-badge');
-        if (badge) {
-            if (summary.error_rate > 0) {
-                badge.className = 'badge error';
-                badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常';
-            } else {
-                badge.className = 'badge healthy';
-                badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '正常';
-            }
-        }
         
         // 更新发送请求页签的红点角标（仅在异常状态发生变化时显示）
         const outboundRequestsBadge = document.getElementById('outbound-requests-badge');
@@ -5441,33 +5433,18 @@ async function fetchOverviewOutboundRequests() {
         updateOverviewOutboundSummary(defaultSummary);
         updateOverviewOutboundList([]);
         
-        // 更新状态徽章
-        const badge = document.getElementById('outbound-badge');
-        if (badge) {
-            badge.className = 'badge error';
-            badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.failed') : '错误';
-        }
     }
 }
 
 // 更新overview页面的发送请求统计
 function updateOverviewOutboundSummary(summary) {
     const totalEl = document.getElementById('outbound-total');
-    const errorRateEl = document.getElementById('outbound-error-rate');
     const avgEl = document.getElementById('outbound-avg');
     const sentEl = document.getElementById('outbound-total-request');   // request_body 字节 → 应用发出去
     const recvEl = document.getElementById('outbound-total-response');  // response_body 字节 → 外部返回
     
     if (totalEl) {
         totalEl.textContent = summary.total_requests || 0;
-    }
-    if (errorRateEl) {
-        errorRateEl.textContent = (summary.error_rate || 0).toFixed(2) + '%';
-        if (summary.error_rate > 0) {
-            errorRateEl.classList.add('error');
-        } else {
-            errorRateEl.classList.remove('error');
-        }
     }
     if (avgEl) {
         avgEl.textContent = (summary.avg_response_time * 1000).toFixed(0) + 'ms';
@@ -5478,6 +5455,119 @@ function updateOverviewOutboundSummary(summary) {
     if (recvEl && summary.total_response_bytes != null) {
         recvEl.textContent = formatBytes(summary.total_response_bytes);
     }
+}
+
+// ========= HTTP I/O 24h 趋势图 =========
+
+function initHttpIoTrendChart() {
+    const ctx = document.getElementById('http-io-trend-chart');
+    if (!ctx) return;
+    // labels 从后端 hourly[i].hour 直接取（由 updateHttpIoTrendChart 首次刷新时写入），
+    // 避免前端本地时区与后端 UTC 窗口起点双重错位。此处用占位 "00" 待首次数据到达后替换。
+    const labels = new Array(24).fill('00');
+    // i18n 辅助
+    const t = (key, fallback) => (typeof i18n !== 'undefined' ? i18n.t(key) : fallback);
+    httpIoTrendChart = new Chart(ctx.getContext('2d'), {
+        type: 'bar',
+        data: {
+            labels,
+            // 4 个 dataset，每组两个堆叠（正常在下 + 错误在上），两组并排（入站 vs 出站）
+            datasets: [
+                {
+                    label: t('monitor.metric.direction_inbound', '入站') + ' ' + t('monitor.metric.normal_requests', '正常'),
+                    stack: 'inbound',
+                    data: new Array(24).fill(0),
+                    backgroundColor: 'rgba(66, 133, 244, 0.75)',
+                    borderColor: 'rgba(66, 133, 244, 1)',
+                    borderWidth: 1,
+                    borderRadius: 2,
+                    maxBarThickness: 14,
+                },
+                {
+                    label: t('monitor.metric.direction_inbound', '入站') + ' ' + t('monitor.alert.error', '错误'),
+                    stack: 'inbound',
+                    data: new Array(24).fill(0),
+                    backgroundColor: 'rgba(219, 68, 55, 0.85)',
+                    borderColor: 'rgba(219, 68, 55, 1)',
+                    borderWidth: 1,
+                    borderRadius: 2,
+                    maxBarThickness: 14,
+                },
+                {
+                    label: t('monitor.metric.direction_outbound', '出站') + ' ' + t('monitor.metric.normal_requests', '正常'),
+                    stack: 'outbound',
+                    data: new Array(24).fill(0),
+                    backgroundColor: 'rgba(52, 168, 83, 0.75)',
+                    borderColor: 'rgba(52, 168, 83, 1)',
+                    borderWidth: 1,
+                    borderRadius: 2,
+                    maxBarThickness: 14,
+                },
+                {
+                    label: t('monitor.metric.direction_outbound', '出站') + ' ' + t('monitor.alert.error', '错误'),
+                    stack: 'outbound',
+                    data: new Array(24).fill(0),
+                    backgroundColor: 'rgba(251, 188, 4, 0.85)',
+                    borderColor: 'rgba(251, 188, 4, 1)',
+                    borderWidth: 1,
+                    borderRadius: 2,
+                    maxBarThickness: 14,
+                },
+            ],
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: { duration: 400, easing: 'easeOutQuart' },
+            plugins: {
+                legend: {
+                    position: 'top',
+                    align: 'center',
+                    labels: { boxWidth: 10, font: { size: 11 } },
+                },
+                tooltip: {
+                    callbacks: {
+                        label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y}`,
+                    },
+                },
+            },
+            scales: {
+                x: {
+                    stacked: false,
+                    grid: { display: false },
+                    ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 12, font: { size: 10 } },
+                },
+                y: {
+                    stacked: true,
+                    beginAtZero: true,
+                    grid: { color: 'rgba(0,0,0,0.05)' },
+                    ticks: { precision: 0, font: { size: 10 } },
+                },
+            },
+        },
+    });
+}
+
+/**
+ * 更新 HTTP I/O 24h 趋势图（4 dataset：入站正常/错误 stacked + 出站正常/错误 stacked，两组并排）
+ * @param {Array} inboundHourly  - 入站 hourly（24 bucket），null/undefined 安全兜底
+ * @param {Array} outboundHourly - 出站 hourly（24 bucket），null/undefined 安全兜底
+ */
+function updateHttpIoTrendChart(inboundHourly, outboundHourly) {
+    if (!httpIoTrendChart) return;
+    const pad = (arr) => (arr && arr.length === 24 ? arr : new Array(24).fill(null));
+    const inbound = pad(inboundHourly);
+    const outbound = pad(outboundHourly);
+    // labels 从 hourly 数组直接提取，确保与数据数组索引一致（后端按 UTC 窗口起点生成，
+    // 前端不再用本地时区自行计算，避免双重错位）
+    const labels = inbound.map((h) => (h && h.hour) ? h.hour : '');
+    httpIoTrendChart.data.labels = labels;
+    // dataset 0/2 = 正常请求（总 - 错误），1/3 = 错误
+    httpIoTrendChart.data.datasets[0].data = inbound.map((h) => (h ? Math.max(0, h.requests - h.errors) : 0));
+    httpIoTrendChart.data.datasets[1].data = inbound.map((h) => (h ? h.errors : 0));
+    httpIoTrendChart.data.datasets[2].data = outbound.map((h) => (h ? Math.max(0, h.requests - h.errors) : 0));
+    httpIoTrendChart.data.datasets[3].data = outbound.map((h) => (h ? h.errors : 0));
+    httpIoTrendChart.update('active');
 }
 
 // 更新overview页面的发送请求列表

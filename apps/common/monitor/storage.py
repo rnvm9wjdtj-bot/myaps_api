@@ -1,7 +1,7 @@
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone, timedelta
 from tortoise.expressions import Q
-from core.settings import MONITOR_RETENTION_DAYS, LOG_LEVEL
+from core.settings import MONITOR_RETENTION_DAYS, LOG_LEVEL, SQLITE_DB_PATH
 from .models import APIRequest, OutboundAPIRequest, SystemLog
 from globalobjects import logger as log_config
 
@@ -32,6 +32,79 @@ def should_record_to_db(required_level: str) -> bool:
     """
     required_priority = LOG_LEVEL_PRIORITY.get(required_level.upper(), 20)
     return CURRENT_LOG_LEVEL_PRIORITY <= required_priority
+
+
+def _hourly_sqlite(
+    table_name: str,
+    start: datetime,
+    end: datetime,
+    hours: int,
+    extra_where: str = "",
+    extra_params: Optional[List[Any]] = None,
+) -> List[Dict[str, Any]]:
+    """SQLite 原生 GROUP BY hour 聚合：DB 返回 O(24) 行而非 O(N)。
+
+    用 sqlite3 直连（不走 Tortoise 连接池，避免绕过 Tortoise 的事务管理），只读查询，
+    不持有长连接。extra_where / extra_params 用于 IN 过滤（如排除 internal_ip / is_internal=0）。
+
+    Args:
+        table_name: SQLite 表名（如 "api_requests" / "outbound_api_requests"）
+        start / end: 时间窗起止
+        hours: bucket 数量（默认 24）
+        extra_where: 额外 WHERE 片段（如 "AND client_ip NOT IN (?, ?, ?)"），可为空字符串
+        extra_params: 与 extra_where 的 ? 占位符一一对应的参数列表
+
+    Returns:
+        24 个 bucket（与 hours 一致），每个 {"hour": "HH:00", "requests": int, "errors": int}
+        无数据的 bucket 补齐为 0，保持时间序列连续。
+    """
+    import sqlite3
+
+    # SQL：DB 侧完成小时分桶 + 计数，只返回 24 行
+    # timestamp 是 ISO 字符串（Tortoise DatetimeField 在 SQLite backend 默认值），
+    # SQLite 的 strftime 直接对 ISO 格式生效；BETWEEN 比较字符串即可
+    sql = (
+        f"SELECT strftime('%H:00', timestamp) AS hour, "
+        f"COUNT(*) AS requests, "
+        f"SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS errors "
+        f"FROM {table_name} "
+        f"WHERE timestamp >= ? AND timestamp <= ? {extra_where} "
+        f"GROUP BY hour ORDER BY hour"
+    )
+    params: List[Any] = [start.isoformat(), end.isoformat()] + (extra_params or [])
+
+    try:
+        # sqlite3 直连，立即关闭，不持有长连接；SQLite 读锁不与 VACUUM 写锁冲突（WAL 模式）
+        conn = sqlite3.connect(str(SQLITE_DB_PATH))
+        try:
+            conn.row_factory = sqlite3.Row
+            cur = conn.execute(sql, params)
+            raw_rows = cur.fetchall()
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.error(f"hourly SQLite 聚合失败 ({table_name}): {e}")
+        raw_rows = []
+
+    # 补齐缺失 bucket（保持 24 条连续时间序列，即使某些小时无请求）
+    rows_map: Dict[str, int] = {}
+    for r in raw_rows:
+        rows_map[r["hour"]] = {"requests": r["requests"], "errors": int(r["errors"] or 0)}
+
+    return [
+        {"hour": (start + timedelta(hours=i)).strftime("%H:00"),
+         "requests": rows_map.get((start + timedelta(hours=i)).strftime("%H:00"), {}).get("requests", 0),
+         "errors": rows_map.get((start + timedelta(hours=i)).strftime("%H:00"), {}).get("errors", 0)}
+        for i in range(hours)
+    ]
+
+
+def _empty_hourly(hours: int, start: datetime) -> List[Dict[str, Any]]:
+    """空数据场景下的 hourly 占位（与 _hourly_sqlite 返回结构一致）"""
+    return [
+        {"hour": (start + timedelta(hours=i)).strftime("%H:00"), "requests": 0, "errors": 0}
+        for i in range(hours)
+    ]
 
 
 class RequestStorage:
@@ -87,6 +160,12 @@ class RequestStorage:
             avg_ms = row.get("avg_ms") or 0
             error_count = await _base().filter(status_code__gte=400).count()
             duration_seconds = max(int(hours * 3600), 1)
+            # 按小时聚合 hourly trend —— 原生 SQLite GROUP BY，DB 侧完成分桶
+            hourly = _hourly_sqlite(
+                "api_requests", start, end, hours,
+                extra_where="AND (client_ip IS NULL OR client_ip NOT IN (?, ?, ?))",
+                extra_params=["127.0.0.1", "localhost", "::1"],
+            )
             return {
                 "window_hours": hours,
                 "total_requests": total,
@@ -94,6 +173,7 @@ class RequestStorage:
                 "avg_response_time": round(avg_ms / 1000, 3),  # 毫秒->秒
                 "qps": round(total / duration_seconds, 4),
                 "requests_per_minute": round(total / (hours * 60), 2),
+                "hourly": hourly,
             }
         except Exception as e:
             logger.error(f"聚合请求指标失败: {e}")
@@ -104,6 +184,7 @@ class RequestStorage:
                 "avg_response_time": 0,
                 "qps": 0,
                 "requests_per_minute": 0,
+                "hourly": _empty_hourly(hours, start),
             }
 
     async def get_recent_requests(self, hours: int = 24, limit: int = 100, offset: int = 0, include_internal: bool = False):
@@ -410,18 +491,22 @@ class OutboundRequestStorage:
         end = datetime.now(timezone.utc)
         start = end - timedelta(hours=hours)
         try:
+            base = OutboundAPIRequest.filter(
+                timestamp__gte=start, timestamp__lte=end, is_internal=False
+            )
             rows = await (
-                OutboundAPIRequest
-                .filter(timestamp__gte=start, timestamp__lte=end, is_internal=False)
-                .annotate(total=Count("id"), avg_sec=Avg("duration"))
+                base.annotate(total=Count("id"), avg_sec=Avg("duration"))
                 .values("total", "avg_sec")
             )
             row = rows[0] if rows else {}
             total = int(row.get("total") or 0)
             avg_sec = row.get("avg_sec") or 0
-            error_count = await OutboundAPIRequest.filter(
-                timestamp__gte=start, timestamp__lte=end, is_internal=False, status_code__gte=400
-            ).count()
+            error_count = await base.filter(status_code__gte=400).count()
+            # hourly trend —— 原生 SQLite GROUP BY，DB 侧完成分桶
+            hourly = _hourly_sqlite(
+                "outbound_api_requests", start, end, hours,
+                extra_where="AND is_internal = 0",
+            )
             return {
                 "window_hours": hours,
                 "total_requests": total,
@@ -429,6 +514,7 @@ class OutboundRequestStorage:
                 "avg_response_time": round(avg_sec, 3),  # 秒
                 "qps": round(total / max(int(hours * 3600), 1), 4),
                 "requests_per_minute": round(total / (hours * 60), 2),
+                "hourly": hourly,
             }
         except Exception as e:
             logger.error(f"聚合对外请求指标失败: {e}")
@@ -439,6 +525,7 @@ class OutboundRequestStorage:
                 "avg_response_time": 0,
                 "qps": 0,
                 "requests_per_minute": 0,
+                "hourly": _empty_hourly(hours, start),
             }
 
     async def get_recent_requests(self, hours: int = 24, limit: int = 100, offset: int = 0, include_internal: bool = False):

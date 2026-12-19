@@ -67,6 +67,18 @@ class MonitorService:
         # 数据库连接检查缓存（优化：增加连接检查缓存）
         self._db_connection_cache = {}
         self._db_connection_cache_expiry = 60  # 60秒
+
+        # 数据库响应缓慢告警的"连续失败计数"防抖：per-db 跟踪，连续 DB_LATENCY_FAIL_CONSECUTIVE 次超阈值才告警一次
+        # （之后每次超时会继续顶替告警内容，避免误报）。任何一次未超阈值或账套消失则清零。
+        self._db_latency_fail_count: Dict[str, int] = {}
+        self._db_latency_fail_consecutive = 3   # 连续次数阈值
+        self._db_latency_threshold_ms = 1000    # 单次延迟阈值（毫秒）
+
+        # 资源告警（CPU/内存/磁盘/load/swap/loop_lag/threads/fd）通用连续失败防抖：
+        # per-alert-key 跟踪，连续 RESOURCE_FAIL_CONSECUTIVE 次才 _add_alert；任何一次不超阈值或告警消失则清零。
+        # 使用 alert_normalize 归一化 key（与 _add_alert 内口径一致），避免数值抖动导致的 key 漂移。
+        self._resource_fail_count: Dict[str, int] = {}
+        self._resource_fail_consecutive = 3
         # 数据库健康状态（优化：实现智能检查策略）
         self._db_health_status = {}
         # 对外请求 24 小时聚合缓存
@@ -101,10 +113,25 @@ class MonitorService:
         
         # 缓存过期，重新采集
         metrics = self.resource_collector.get_current_metrics()
-        alerts = self.resource_collector.check_thresholds(metrics)
+        raw_alerts = self.resource_collector.check_thresholds(metrics)
 
-        for alert in alerts:
-            self._add_alert("warning", alert, "resource")
+        # 连续 N 次超阈值才告警，屏蔽单次尖峰抖动
+        # key 归一化复用 _add_alert 内部 alert_type 的前半段（source_归一化消息），
+        # 保证 key 稳定、数值抖动不漂移
+        current_keys = set()
+        for alert in raw_alerts:
+            key = _normalize_alert_message(alert)
+            current_keys.add(key)
+            prev = self._resource_fail_count.get(key, 0)
+            cur = prev + 1
+            self._resource_fail_count[key] = cur
+            if cur >= self._resource_fail_consecutive:
+                self._add_alert("warning", alert, "resource")
+
+        # 本轮未出现的告警类型 → 清零连续计数（抖动被打断 / 已恢复正常）
+        for stale in list(self._resource_fail_count.keys()):
+            if stale not in current_keys:
+                self._resource_fail_count.pop(stale, None)
 
         # 设置缓存
         self._set_cache_data("resource", metrics)
@@ -120,21 +147,35 @@ class MonitorService:
         # 缓存过期，重新采集
         metrics = await self.db_collector.get_all_metrics()
 
-        # 响应缓慢告警（复用统一延迟口径：>1s 触发）
+        # 响应缓慢告警（连续 DB_LATENCY_FAIL_CONSECUTIVE 次超阈值才告警，避免单次尖峰误报）
+        # 口径：单次 response_time_ms > _db_latency_threshold_ms 记一次，连续计数达到阈值才 _add_alert；
+        # 未超阈值或账套消失则计数器清零。告警触发后，后续持续超阈值每次都会顶替内容更新。
         _conns = ((metrics.get("connections") or {}).get("connections") or {})
+        _seen_dbs = set()
         for _db_name, _conn in _conns.items():
             if not isinstance(_conn, dict):
                 continue
+            _seen_dbs.add(_db_name)
             _rt = _conn.get("response_time_ms")
-            if _rt is not None and _rt > 1000:
-                # 告警去重 key = source + 归一化消息（归一化只取冒号前标题且剔除数字，库名中的
-                # 数字如 aps1 会被削掉），故将库名放进 source 区分：多库同时缓慢各自独立告警、
-                # 同库持续缓慢时顶替不堆积；前端 getAlertType 同样用 source 组合 key，自动一致
-                self._add_alert(
-                    "warning",
-                    f"数据库 {_db_name} 响应缓慢: {_rt / 1000:.3f}秒",
-                    f"database_{_db_name}",
-                )
+            if _rt is not None and _rt > self._db_latency_threshold_ms:
+                _prev = self._db_latency_fail_count.get(_db_name, 0)
+                _cur = _prev + 1
+                self._db_latency_fail_count[_db_name] = _cur
+                if _cur >= self._db_latency_fail_consecutive:
+                    self._add_alert(
+                        "warning",
+                        f"数据库 {_db_name} 响应缓慢: {_rt / 1000:.3f}秒",
+                        f"database_{_db_name}",
+                    )
+            else:
+                # 未超阈值 → 清零连续计数（抖动被打断，重新累计）
+                if self._db_latency_fail_count.get(_db_name):
+                    self._db_latency_fail_count.pop(_db_name, None)
+
+        # 清理本轮未出现的账套计数（账套被移除时）
+        for _stale in list(self._db_latency_fail_count.keys()):
+            if _stale not in _seen_dbs:
+                self._db_latency_fail_count.pop(_stale, None)
 
         # 设置缓存
         self._set_cache_data("database", metrics)

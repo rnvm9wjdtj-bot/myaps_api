@@ -153,7 +153,7 @@
                 </div>
             </section>
 
-            <!-- 右列：账套状态 + 定时任务（纵向合并，填充资源卡右侧空间，避免留白） -->
+            <!-- 右列：账套状态 + 收发请求统计（纵向合并，填充资源卡右侧空间，避免留白） -->
             <div class="overview-right-col">
                 <section class="card" id="db-status-card">
                     <div class="card-header">
@@ -164,111 +164,73 @@
                         <canvas id="db-latency-chart"></canvas>
                     </div>
                 </section>
-                <section class="card">
+                <section class="card" id="http-io-stats">
                     <div class="card-header">
-                        <h2 data-i18n="monitor.card.scheduler">定时任务</h2>
-                        <span class="badge" id="scheduler-badge" data-i18n="monitor.status.checking">检查中</span>
+                        <div class="card-header-title">
+                            <h2 data-i18n="monitor.card.http_io_stats">收发请求统计</h2>
+                            <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.http_card_both">HTTP 请求收发统计：总请求数/错误率/平均响应为最近 24 小时聚合；请求体/响应体为进程启动以来累计收发字节。入站=本服务接收的外部请求（排除 127.0.0.1/localhost/::1）；出站=本服务对外发起的 HTTP 请求（排除内部调用）。</span></span>
+                        </div>
+                        <span class="badge healthy" id="http-io-badge" data-i18n="monitor.status.running">运行中</span>
                     </div>
                     <div class="card-body">
-                        <div class="scheduler-info" id="scheduler-info">
-                            <div class="info-item">
-                                <span class="info-label" data-i18n="monitor.metric.job_count">任务数量</span>
-                                <span class="info-value" id="job-count">--</span>
-                            </div>
-                            <div class="info-item">
-                                <span class="info-label" data-i18n="monitor.metric.scheduler_execution_total">执行总次数</span>
-                                <span class="info-value" id="scheduler-execution-total">--</span>
-                            </div>
-                            <div class="info-item">
-                                <span class="info-label" data-i18n="monitor.metric.scheduler_avg_duration">平均执行时长</span>
-                                <span class="info-value" id="scheduler-avg-duration">--</span>
-                            </div>
-                            <div class="info-item">
-                                <span class="info-label" data-i18n="monitor.metric.misfire_count">错过执行</span>
-                                <span class="info-value" id="misfire-count">--</span>
-                            </div>
-                            <div class="info-item">
-                                <span class="info-label" data-i18n="monitor.metric.timeout_count">超时中止</span>
-                                <span class="info-value warning" id="timeout-count">--</span>
-                            </div>
-                            <div class="info-item">
-                                <span class="info-label" data-i18n="monitor.metric.error_count">执行异常</span>
-                                <span class="info-value error" id="error-count">--</span>
-                            </div>
+                        <table class="http-io-table" id="http-io-table">
+                            <thead>
+                                <tr>
+                                    <th data-i18n="monitor.metric.direction">方向</th>
+                                    <th data-i18n="monitor.metric.requests_total">总请求数</th>
+                                    <th data-i18n="monitor.metric.avg_time">平均响应</th>
+                                    <th data-i18n="monitor.metric.request_body">请求体</th>
+                                    <th data-i18n="monitor.metric.response_body">响应体</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td data-i18n="monitor.metric.direction_inbound">入站</td>
+                                    <td id="http-total">--</td>
+                                    <td id="http-avg-time">--ms</td>
+                                    <td id="http-total-inbound">--</td>
+                                    <td id="http-total-outbound">--</td>
+                                </tr>
+                                <tr>
+                                    <td data-i18n="monitor.metric.direction_outbound">出站</td>
+                                    <td id="outbound-total">--</td>
+                                    <td id="outbound-avg">--ms</td>
+                                    <td id="outbound-total-request">--</td>
+                                    <td id="outbound-total-response">--</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <!-- 24 小时请求趋势柱状图：每小时总请求数 + 错误数，入站+出站各一组 -->
+                        <div class="http-io-chart-wrap">
+                            <canvas id="http-io-trend-chart"></canvas>
                         </div>
                     </div>
                 </section>
             </div>
 
-            <!-- 接收请求卡片 -->
+            <!-- 定时任务调度器卡片（从右列移出，与收发请求统计互换位置） -->
             <section class="card">
                 <div class="card-header">
-                    <div class="card-header-title">
-                        <h2 data-i18n="monitor.card.api_requests">接收请求统计</h2>
-                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.http_card_in">本服务接收的入站 HTTP 请求统计（排除内部请求 127.0.0.1/localhost/::1）：总请求数/错误率/平均响应为最近 24 小时聚合，QPS 为窗口平均值；请求体/响应体为进程启动以来累计收发字节。与“接收请求记录”列表默认口径一致（列表可切换显示内部请求，统计始终排除内部）。</span></span>
-                    </div>
-                    <span class="badge" id="http-badge" data-i18n="monitor.status.running">监控中</span>
+                    <h2 data-i18n="monitor.card.scheduler">定时任务</h2>
+                    <span class="badge" id="scheduler-badge" data-i18n="monitor.status.checking">检查中</span>
                 </div>
                 <div class="card-body">
-                    <div class="http-summary" id="http-summary">
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.requests_total">总请求数</span>
-                            <span class="summary-value" id="http-total">--</span>
+                    <div class="scheduler-info" id="scheduler-info">
+                        <div class="info-item">
+                            <span class="info-label" data-i18n="monitor.metric.job_count">任务数量</span>
+                            <span class="info-value" id="job-count">--</span>
                         </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.error_rate">错误率</span>
-                            <span class="summary-value" id="http-error-rate">--%</span>
+                        <div class="info-item">
+                            <span class="info-label" data-i18n="monitor.metric.scheduler_execution_total">执行总次数</span>
+                            <span class="info-value" id="scheduler-execution-total">--</span>
                         </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.avg_time">平均响应</span>
-                            <span class="summary-value" id="http-avg-time">--ms</span>
+                        <div class="info-item">
+                            <span class="info-label" data-i18n="monitor.metric.scheduler_avg_duration">平均执行时长</span>
+                            <span class="info-value" id="scheduler-avg-duration">--</span>
                         </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.qps">QPS</span>
-                            <span class="summary-value" id="http-qps">--</span>
-                        </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.request_body">请求体</span>
-                            <span class="summary-value" id="http-total-inbound">--</span>
-                        </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.response_body">响应体</span>
-                            <span class="summary-value" id="http-total-outbound">--</span>
-                        </div>
-                    </div>
-                </div>
-            </section>
-
-            <!-- 发送请求卡片 -->
-            <section class="card">
-                <div class="card-header">
-                    <div class="card-header-title">
-                        <h2 data-i18n="monitor.card.outbound_requests">发送请求统计</h2>
-                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.http_card_out">本服务对外发起的 HTTP 请求统计（排除内部调用）：总请求数/错误率/平均响应为最近 24 小时聚合，QPS 为窗口平均值；请求体/响应体为进程启动以来累计收发字节。与“发送请求记录”列表默认口径一致（列表可切换显示内部请求，统计始终排除内部）。</span></span>
-                    </div>
-                    <span class="badge" id="outbound-badge" data-i18n="monitor.status.running">监控中</span>
-                </div>
-                <div class="card-body">
-                    <div class="outbound-summary" id="outbound-summary">
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.requests_total">总请求数</span>
-                            <span class="summary-value" id="outbound-total">--</span>
-                        </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.error_rate">错误率</span>
-                            <span class="summary-value" id="outbound-error-rate">--%</span>
-                        </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.avg_time">平均响应</span>
-                            <span class="summary-value" id="outbound-avg">--ms</span>
-                        </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.request_body">请求体</span>
-                            <span class="summary-value" id="outbound-total-request">--</span>
-                        </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.response_body">响应体</span>
-                            <span class="summary-value" id="outbound-total-response">--</span>
+                        <div class="info-item">
+                            <span class="info-label" data-i18n="monitor.metric.error_count">异常</span>
+                            <span class="info-value error" id="error-count">--</span>
                         </div>
                     </div>
                 </div>
@@ -298,7 +260,7 @@
                 </div>
             </section>
 
-            <!-- 定时任务卡片已并入 overview 右列（与账套状态纵向堆叠） -->
+            <!-- 收发请求统计卡片已并入 overview 右列（与账套状态纵向堆叠）；定时任务独立成行 -->
         </main>
 
         <!-- 数据库页面 -->
