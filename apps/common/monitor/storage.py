@@ -7,6 +7,10 @@ from globalobjects import logger as log_config
 
 logger = log_config.get_logger(__name__)
 
+# HTTP I/O 趋势图默认时间跨度（小时）—— 前后端共用的单一事实来源。
+# 若后续需要调整，仅改此处即可。约束：值须为正整数；超过 24 时小时标签自然跨日（后端已处理）。
+HTTP_HOURLY_WINDOW_HOURS = 12
+
 # 日志级别优先级映射
 LOG_LEVEL_PRIORITY = {
     'DEBUG': 10,
@@ -118,16 +122,19 @@ def _hourly_sqlite(
     核心优化：已完成小时档位的数据不会再变（请求只追加不改），只查当前进行中的小时档；
     其余从内存缓存直接取，DB 扫描量从"全窗口 GROUP BY 聚合"降到"单档 WHERE 查询"。
 
-    档位构建：基于当前 UTC 整点 floor，向前推 hours 个整点作为窗口 —— 这是"最近 N 小时"趋势图
-    的语义（滑动窗口右端锚定"此刻"）。传入的 start/end 参数仅为调用方签名兼容而保留，
-    **不参与查询窗口计算**。若未来有"查指定时间段 hourly"的需求，应在此处改为用 start 对齐整点。
+    档位构建：窗口右端锚定**当前 UTC 整点 floor**，左端向前推 hours-1 小时 —— 跨度固定 hours-1，
+    循环 range(hours) 刚好覆盖到 window_end_utc，保证"当前小时档刷新"分支命中、当前进行中小时
+    永远在结果里。这与 get_summary 传的 start/end 在语义上一致（summary 滑窗右端是当前时刻，
+    floor 后即 window_end_utc；左端现在 - hours 向前延伸到 window_start_utc 或稍早 —— summary
+    能覆盖的请求 hourly 一定能覆盖）。
 
     bucket_key 带完整 ISO 日期，避免跨日 strftime('%H:00') 同小时号冲突。
 
     Args:
         table_name: SQLite 表名（如 "api_requests" / "outbound_api_requests"）
-        start / end: 签名兼容占位，内部基于当前整点 + hours 构建窗口，调用方传入值会被忽略
-        hours: bucket 数量（默认 24）
+        start: 调用方 summary 窗口左端（语义参考，hourly 窗口始终以"当前 UTC 整点"为右端）
+        end: 调用方 summary 窗口右端（语义参考）
+        hours: bucket 数量（由 HTTP_HOURLY_WINDOW_HOURS 常量统一管理）
         extra_where: 额外 WHERE 片段（如 "AND client_ip NOT IN (?, ?, ?)"），可为空字符串
         extra_params: 与 extra_where 的 ? 占位符一一对应的参数列表
 
@@ -136,18 +143,20 @@ def _hourly_sqlite(
         hour 为两位十进制小时（已按 TIMEZONE_OFFSET 转当地时区），不带 ":00" 后缀。
         无数据的 bucket 补齐为 0，保持时间序列连续。
     """
-    # 基于当前 UTC 整点构建窗口，确保所有 hour_start 都是整点，且 bucket_key 带完整 ISO 日期
-    # （避免旧实现用 strftime('%H:00') 跨日同小时号冲突的 bug）
-    # hour_str 按服务器配置时区格式化（TIMEZONE_OFFSET 分钟偏移），保证前端看到的是当地小时
-    from core.settings import TIMEZONE_OFFSET
-    tz_offset = timedelta(minutes=TIMEZONE_OFFSET)
-
-    now = datetime.now(timezone.utc)
-    current_hour_start_utc = now.replace(minute=0, second=0, microsecond=0)
-    window_start_utc = current_hour_start_utc - timedelta(hours=hours - 1)
+    # 窗口构建（跨度固定 hours-1 小时，hours 个整点桶，右端永远是当前 UTC 整点）：
+    #   window_end_utc   = now.floor(UTC)            ← 当前进行中小时的整点
+    #   window_start_utc = window_end_utc - (hours-1)h
+    #   循环 i=0..hours-1 → hour_start = window_start + i*1h
+    #   → 最后一轮 hour_start == window_end_utc，刷新分支命中 ✅
+    now_utc = datetime.now(timezone.utc)
+    window_end_utc = now_utc.replace(minute=0, second=0, microsecond=0)
+    window_start_utc = window_end_utc - timedelta(hours=hours - 1)
 
     # 预先触发一次缓存上限检查（仅当即将写入新条目时才可能需要）
     _evict_old_bucket_cache()
+
+    from core.settings import TIMEZONE_OFFSET
+    tz_offset = timedelta(minutes=TIMEZONE_OFFSET)
 
     result = []
     for i in range(hours):
@@ -156,8 +165,8 @@ def _hourly_sqlite(
         hour_str = hour_start_local.strftime("%H")
         bucket_key = f"{table_name}|{hour_start_utc.isoformat()}"
 
-        if hour_start_utc == current_hour_start_utc:
-            # 当前进行中小时（UTC 判定）：每次都查库刷新
+        if hour_start_utc == window_end_utc:
+            # 最后一个小时档（通常是当前进行中小时的整点）：每次都查库刷新
             bucket = _query_single_hour_bucket(table_name, hour_start_utc, extra_where, extra_params)
             _hourly_bucket_cache[bucket_key] = bucket
         elif bucket_key in _hourly_bucket_cache:

@@ -16,7 +16,7 @@ from .collectors.event_collector import EventCollector
 from .collectors.redis_collector import redis_collector
 from apps.common.utils.event_helpers import get_callback_tracker, get_dead_letter_queue, get_event_deduplicator
 from apps.common.utils.alert_normalize import normalize_alert_message as _normalize_alert_message
-from .storage import outbound_request_storage
+from .storage import outbound_request_storage, HTTP_HOURLY_WINDOW_HOURS
 from globalobjects import logger as log_config
 
 logger = log_config.get_logger(__name__)
@@ -285,7 +285,7 @@ class MonitorService:
             interval = self._outbound_summary_24h_fail_ttl
         if now - self._outbound_summary_24h_ts >= interval:
             try:
-                self._outbound_summary_24h = await outbound_request_storage.get_summary(24)
+                self._outbound_summary_24h = await outbound_request_storage.get_summary(HTTP_HOURLY_WINDOW_HOURS)
             except Exception as e:
                 logger.error(f"聚合 24 小时对外请求指标失败: {e}")
             self._outbound_summary_24h_ts = now

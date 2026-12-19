@@ -277,13 +277,18 @@ body {
 #resource-badge {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 24px;
 }
 
 #resource-badge .header-uptime {
     font-size: 12px;
     color: inherit;
     gap: 3px;
+}
+
+#resource-badge-text {
+    font-family: var(--mono-font);
+    font-size: 12px;
 }
 
 #resource-badge .header-uptime .header-uptime-icon {

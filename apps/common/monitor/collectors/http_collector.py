@@ -8,7 +8,7 @@ import time
 from typing import Dict, Any, List
 from globalobjects import RemindType, remind_manager, logger
 from ..middleware import http_metrics_collector
-from ..storage import request_storage
+from ..storage import request_storage, HTTP_HOURLY_WINDOW_HOURS
 
 
 class HTTPCollector:
@@ -42,7 +42,7 @@ class HTTPCollector:
             interval = self._summary_24h_fail_ttl
         if now - self._summary_24h_ts >= interval:
             try:
-                self._summary_24h = await request_storage.get_summary(24)
+                self._summary_24h = await request_storage.get_summary(HTTP_HOURLY_WINDOW_HOURS)
             except Exception as e:
                 logger.error(f"聚合 24 小时请求指标失败: {e}")
             self._summary_24h_ts = now
