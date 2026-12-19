@@ -575,8 +575,12 @@ function handleWebSocketData(data) {
         }
         
         // 更新事件处理概览
-        if (data.events) {
-            updateEventOverviewDisplay(data.events);
+        if (data.events || data.binlog_listener) {
+            // binlogAvailable：后端正常时 binlog_listener 至少带 running/pending_events 等字段；
+            // 异常时 service.get_binlog_listener_status() 返回 error 包，WS 广播取 .get("binlog_listener", {}) 为空 dict
+            const wsBinlogAvailable = !!(data.binlog_listener &&
+                (data.binlog_listener.running !== undefined || data.binlog_listener.pending_events !== undefined));
+            updateEventOverviewDisplay(data.events, data.binlog_listener || {}, wsBinlogAvailable);
         }
         
         // 更新 Redis 指标
@@ -1747,16 +1751,28 @@ async function fetchScheduler() {
 }
 
 
-// 获取事件处理概览指标（活跃事件类型数/已接收/已处理）——作为 WebSocket 之外的轮询兜底
+// 获取事件处理概览指标（事件聚合器 + binlog listener）——作为 WebSocket 之外的轮询兜底
 async function fetchEventOverview() {
     try {
-        const response = await fetch(`${API_BASE}/events`);
-        if (!response.ok) {
+        const [eventsResp, binlogResp] = await Promise.all([
+            fetch(`${API_BASE}/events`),
+            fetch(`${API_BASE}/binlog-listener`),
+        ]);
+        if (!eventsResp.ok) {
             setEventOverviewBadge('failed');
             return;
         }
-        const data = await response.json();
-        updateEventOverviewDisplay(data);
+        const eventsData = await eventsResp.json();
+        let binlogData = {};
+        let binlogAvailable = false;
+        if (binlogResp.ok) {
+            const binlogWrapped = await binlogResp.json();
+            // 后端 binlog_listener 出错时返回带 error 的包（无 binlog_listener key），
+            // 此时 binlogWrapped.binlog_listener 为 undefined，|| {} 兜底后仍是空 dict
+            binlogData = binlogWrapped.binlog_listener || {};
+            binlogAvailable = !!(binlogWrapped.binlog_listener);
+        }
+        updateEventOverviewDisplay(eventsData, binlogData, binlogAvailable);
     } catch (error) {
         console.error('获取事件处理指标失败:', error);
         setEventOverviewBadge('failed');
@@ -1779,18 +1795,52 @@ function setEventOverviewBadge(state) {
     }
 }
 
-function updateEventOverviewDisplay(data) {
-    const summary = (data && data.summary) || {};
-    const activeEl = getElement('event-active-types');
-    const recvEl = getElement('event-received');
+function updateEventOverviewDisplay(eventsData, binlogData, binlogAvailable = true) {
+    const summary = (eventsData && eventsData.summary) || {};
+    const listener = binlogData || {};
+
+    // 积压队列 —— binlog 监听器原始队列水位
+    const pendingCount = listener.pending_events ?? '--';
+    const pendingEl = getElement('event-pending');
+    if (pendingEl) {
+        pendingEl.textContent = pendingCount;
+        // 根据背压阈值判定着色
+        if (typeof pendingCount === 'number') {
+            const threshold = listener.backpressure_threshold || 10000;
+            const percent = threshold > 0 ? pendingCount / threshold : 0;
+            if (percent >= 0.8) pendingEl.className = 'info-value error';
+            else if (percent >= 0.3) pendingEl.className = 'info-value warning';
+            else pendingEl.className = 'info-value';
+        }
+    }
+
+    // 背压状态 —— normal / warning / critical
+    const bpState = listener.backpressure?.state || null;
+    const bpEl = getElement('event-backpressure');
+    if (bpEl) {
+        if (bpState) {
+            const normal = (typeof i18n !== 'undefined' && i18n.t) ? i18n.t('monitor.alert.normal', '正常') : '正常';
+            const warning = (typeof i18n !== 'undefined' && i18n.t) ? i18n.t('monitor.alert.warning', '警告') : '警告';
+            const critical = (typeof i18n !== 'undefined' && i18n.t) ? i18n.t('monitor.alert.critical', '严重') : '严重';
+            const labelMap = { normal, warning, critical };
+            bpEl.textContent = labelMap[bpState] || bpState;
+            const stateClassMap = { normal: 'info-value success', warning: 'info-value warning', critical: 'info-value error' };
+            bpEl.className = stateClassMap[bpState] || 'info-value';
+        } else {
+            bpEl.textContent = '--';
+            bpEl.className = 'info-value';
+        }
+    }
+
+    // 已处理 —— 事件聚合器维度的累计已处理数
     const procEl = getElement('event-processed');
-    if (activeEl) activeEl.textContent = summary.active_event_types ?? '--';
-    if (recvEl) recvEl.textContent = summary.total_received ?? '--';
     if (procEl) procEl.textContent = summary.total_processed ?? '--';
 
-    if (data && data.error) {
+    // 卡片 header badge 判定
+    if (eventsData && eventsData.error) {
         setEventOverviewBadge('failed');
-    } else if ((summary.total_failed || 0) > 0) {
+    } else if (!binlogAvailable || bpState === 'critical' || (summary.total_failed || 0) > 0) {
+        // binlog 数据不可用（HTTP 失败或后端返回空包）、背压严重、或事件处理有失败 → unhealthy
         setEventOverviewBadge('unhealthy');
     } else {
         setEventOverviewBadge('healthy');
@@ -1822,7 +1872,7 @@ function updateSchedulerDisplay(data) {
     if (totalEl) totalEl.textContent = stats.execution_total ?? '--';
     if (avgEl) {
         const avg = stats.avg_duration_window ?? stats.avg_duration;
-        avgEl.textContent = avg != null ? `${avg} s` : '--';
+        avgEl.textContent = avg != null ? `${Math.round(avg * 1000)} ms` : '--';
     }
 
     // 任务执行统计（错过执行/超时中止/执行异常，进程内累计）
@@ -1832,7 +1882,11 @@ function updateSchedulerDisplay(data) {
     const timeoutEl = getElement('timeout-count');
     if (timeoutEl) timeoutEl.textContent = taskStats.timeout_count ?? 0;
     const errorEl = getElement('error-count');
-    if (errorEl) errorEl.textContent = taskStats.error_count ?? 0;
+    if (errorEl) {
+        const errVal = taskStats.error_count ?? 0;
+        errorEl.textContent = errVal;
+        errorEl.className = errVal > 0 ? 'info-value error' : 'info-value';
+    }
 
     // 更新任务列表（如果元素存在）
     const listEl = getElement('job-list');
@@ -2370,17 +2424,26 @@ function updateRedisDisplay(data) {
     // 更新状态指示器
     const statusIndicator = document.getElementById('redis-status');
     const redisBadge = document.getElementById('redis-badge');
+    const eventRedisStatus = getElement('event-redis-status');
     
     if (data.healthy) {
         statusIndicator.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '健康';
         statusIndicator.className = 'status healthy';
         redisBadge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '正常';
         redisBadge.className = 'badge healthy';
+        if (eventRedisStatus) {
+            eventRedisStatus.textContent = statusIndicator.textContent;
+            eventRedisStatus.className = 'info-value';
+        }
     } else {
         statusIndicator.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常';
         statusIndicator.className = 'status error';
         redisBadge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常';
         redisBadge.className = 'badge error';
+        if (eventRedisStatus) {
+            eventRedisStatus.textContent = statusIndicator.textContent;
+            eventRedisStatus.className = 'info-value error';
+        }
     }
     
     // 更新主机信息
@@ -5477,8 +5540,8 @@ function initHttpIoTrendChart() {
                     label: t('monitor.metric.direction_inbound', '入站') + ' ' + t('monitor.metric.normal_requests', '正常'),
                     stack: 'inbound',
                     data: new Array(24).fill(0),
-                    backgroundColor: 'rgba(66, 133, 244, 0.75)',
-                    borderColor: 'rgba(66, 133, 244, 1)',
+                    backgroundColor: 'rgba(152, 251, 152, 0.75)',
+                    borderColor: 'rgba(152, 251, 152, 1)',
                     borderWidth: 1,
                     borderRadius: 2,
                     maxBarThickness: 14,
@@ -5497,8 +5560,8 @@ function initHttpIoTrendChart() {
                     label: t('monitor.metric.direction_outbound', '出站') + ' ' + t('monitor.metric.normal_requests', '正常'),
                     stack: 'outbound',
                     data: new Array(24).fill(0),
-                    backgroundColor: 'rgba(52, 168, 83, 0.75)',
-                    borderColor: 'rgba(52, 168, 83, 1)',
+                    backgroundColor: 'rgba(135, 206, 235, 0.75)',
+                    borderColor: 'rgba(135, 206, 235, 1)',
                     borderWidth: 1,
                     borderRadius: 2,
                     maxBarThickness: 14,
@@ -5535,7 +5598,7 @@ function initHttpIoTrendChart() {
                 x: {
                     stacked: false,
                     grid: { display: false },
-                    ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 12, font: { size: 10 } },
+                    ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 24, includeBounds: true, font: { size: 10 } },
                 },
                 y: {
                     stacked: true,

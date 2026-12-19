@@ -34,6 +34,77 @@ def should_record_to_db(required_level: str) -> bool:
     return CURRENT_LOG_LEVEL_PRIORITY <= required_priority
 
 
+def _empty_hourly(hours: int, start: datetime) -> List[Dict[str, Any]]:
+    """空数据场景下的 hourly 占位（与 _hourly_sqlite 返回结构一致）"""
+    return [
+        {"hour": (start + timedelta(hours=i)).strftime("%H"), "requests": 0, "errors": 0}
+        for i in range(hours)
+    ]
+
+
+def _sqlite_timestamp(dt: datetime) -> str:
+    """把 datetime 转成 Tortoise ORM 在 SQLite backend 实际写入的字符串格式。
+
+    Tortoise DatetimeField 在 SQLite 里用 str(datetime) 序列化 —— 空格分隔、
+    不带 'T'、带时区后缀（如 '2026-12-19 01:46:32.774778+00:00'）。
+    直接用 .isoformat() 会生成 '2026-12-19T01:46:32.774778+00:00'，
+    字母 'T' 的 ASCII 码大于空格，SQLite 字符串比较会导致边界 timestamp 漏匹配。
+    """
+    return str(dt)
+
+
+# 档位级缓存：key = "{table_name}|{hour_start_iso}"（UTC 小时起点，精度到小时），value = {"requests": int, "errors": int}
+# 已完成小时档位的数据不会再变，缓存永久复用；当前小时档位每次都查库刷新
+_hourly_bucket_cache: Dict[str, Dict[str, int]] = {}
+
+# 缓存上限：避免进程长期运行时 key 无限累积（每天约 48 个 key）
+# 超过上限时丢弃最老的 25% 条目
+_HOURLY_BUCKET_CACHE_MAX_SIZE = 2000
+
+
+def _evict_old_bucket_cache() -> None:
+    """超过缓存上限时丢弃最老的 25% 条目（基于 dict 插入序）。"""
+    if len(_hourly_bucket_cache) <= _HOURLY_BUCKET_CACHE_MAX_SIZE:
+        return
+    keys = list(_hourly_bucket_cache.keys())
+    drop_count = len(keys) // 4
+    for k in keys[:drop_count]:
+        del _hourly_bucket_cache[k]
+
+
+def _query_single_hour_bucket(
+    table_name: str,
+    hour_start: datetime,
+    extra_where: str = "",
+    extra_params: Optional[List[Any]] = None,
+) -> Dict[str, int]:
+    """查询单个小时档位的请求数/错误数（无 GROUP BY，O(1) 查询）。"""
+    import sqlite3
+
+    hour_end = hour_start + timedelta(hours=1)
+    sql = (
+        f"SELECT COUNT(*) AS requests, "
+        f"SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS errors "
+        f"FROM {table_name} "
+        f"WHERE timestamp >= ? AND timestamp < ? {extra_where}"
+    )
+    # 用 _sqlite_timestamp 确保与 Tortoise 实际存储格式（空格分隔）一致
+    params: List[Any] = [_sqlite_timestamp(hour_start), _sqlite_timestamp(hour_end)] + (extra_params or [])
+
+    try:
+        conn = sqlite3.connect(str(SQLITE_DB_PATH))
+        try:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(sql, params).fetchone()
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.error(f"hourly single-bucket 查询失败 ({table_name}): {e}")
+        return {"requests": 0, "errors": 0}
+
+    return {"requests": row["requests"], "errors": int(row["errors"] or 0)}
+
+
 def _hourly_sqlite(
     table_name: str,
     start: datetime,
@@ -42,69 +113,64 @@ def _hourly_sqlite(
     extra_where: str = "",
     extra_params: Optional[List[Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """SQLite 原生 GROUP BY hour 聚合：DB 返回 O(24) 行而非 O(N)。
+    """SQLite 原生小时档位聚合 —— 档位级缓存优化版。
 
-    用 sqlite3 直连（不走 Tortoise 连接池，避免绕过 Tortoise 的事务管理），只读查询，
-    不持有长连接。extra_where / extra_params 用于 IN 过滤（如排除 internal_ip / is_internal=0）。
+    核心优化：已完成小时档位的数据不会再变（请求只追加不改），只查当前进行中的小时档；
+    其余从内存缓存直接取，DB 扫描量从"全窗口 GROUP BY 聚合"降到"单档 WHERE 查询"。
+
+    档位构建：基于当前 UTC 整点 floor，向前推 hours 个整点作为窗口 —— 这是"最近 N 小时"趋势图
+    的语义（滑动窗口右端锚定"此刻"）。传入的 start/end 参数仅为调用方签名兼容而保留，
+    **不参与查询窗口计算**。若未来有"查指定时间段 hourly"的需求，应在此处改为用 start 对齐整点。
+
+    bucket_key 带完整 ISO 日期，避免跨日 strftime('%H:00') 同小时号冲突。
 
     Args:
         table_name: SQLite 表名（如 "api_requests" / "outbound_api_requests"）
-        start / end: 时间窗起止
+        start / end: 签名兼容占位，内部基于当前整点 + hours 构建窗口，调用方传入值会被忽略
         hours: bucket 数量（默认 24）
         extra_where: 额外 WHERE 片段（如 "AND client_ip NOT IN (?, ?, ?)"），可为空字符串
         extra_params: 与 extra_where 的 ? 占位符一一对应的参数列表
 
     Returns:
-        24 个 bucket（与 hours 一致），每个 {"hour": "HH:00", "requests": int, "errors": int}
+        hours 个 bucket，每个 {"hour": "HH", "requests": int, "errors": int} ——
+        hour 为两位十进制小时（已按 TIMEZONE_OFFSET 转当地时区），不带 ":00" 后缀。
         无数据的 bucket 补齐为 0，保持时间序列连续。
     """
-    import sqlite3
+    # 基于当前 UTC 整点构建窗口，确保所有 hour_start 都是整点，且 bucket_key 带完整 ISO 日期
+    # （避免旧实现用 strftime('%H:00') 跨日同小时号冲突的 bug）
+    # hour_str 按服务器配置时区格式化（TIMEZONE_OFFSET 分钟偏移），保证前端看到的是当地小时
+    from core.settings import TIMEZONE_OFFSET
+    tz_offset = timedelta(minutes=TIMEZONE_OFFSET)
 
-    # SQL：DB 侧完成小时分桶 + 计数，只返回 24 行
-    # timestamp 是 ISO 字符串（Tortoise DatetimeField 在 SQLite backend 默认值），
-    # SQLite 的 strftime 直接对 ISO 格式生效；BETWEEN 比较字符串即可
-    sql = (
-        f"SELECT strftime('%H:00', timestamp) AS hour, "
-        f"COUNT(*) AS requests, "
-        f"SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS errors "
-        f"FROM {table_name} "
-        f"WHERE timestamp >= ? AND timestamp <= ? {extra_where} "
-        f"GROUP BY hour ORDER BY hour"
-    )
-    params: List[Any] = [start.isoformat(), end.isoformat()] + (extra_params or [])
+    now = datetime.now(timezone.utc)
+    current_hour_start_utc = now.replace(minute=0, second=0, microsecond=0)
+    window_start_utc = current_hour_start_utc - timedelta(hours=hours - 1)
 
-    try:
-        # sqlite3 直连，立即关闭，不持有长连接；SQLite 读锁不与 VACUUM 写锁冲突（WAL 模式）
-        conn = sqlite3.connect(str(SQLITE_DB_PATH))
-        try:
-            conn.row_factory = sqlite3.Row
-            cur = conn.execute(sql, params)
-            raw_rows = cur.fetchall()
-        finally:
-            conn.close()
-    except Exception as e:
-        logger.error(f"hourly SQLite 聚合失败 ({table_name}): {e}")
-        raw_rows = []
+    # 预先触发一次缓存上限检查（仅当即将写入新条目时才可能需要）
+    _evict_old_bucket_cache()
 
-    # 补齐缺失 bucket（保持 24 条连续时间序列，即使某些小时无请求）
-    rows_map: Dict[str, int] = {}
-    for r in raw_rows:
-        rows_map[r["hour"]] = {"requests": r["requests"], "errors": int(r["errors"] or 0)}
+    result = []
+    for i in range(hours):
+        hour_start_utc = window_start_utc + timedelta(hours=i)
+        hour_start_local = hour_start_utc + tz_offset
+        hour_str = hour_start_local.strftime("%H")
+        bucket_key = f"{table_name}|{hour_start_utc.isoformat()}"
 
-    return [
-        {"hour": (start + timedelta(hours=i)).strftime("%H:00"),
-         "requests": rows_map.get((start + timedelta(hours=i)).strftime("%H:00"), {}).get("requests", 0),
-         "errors": rows_map.get((start + timedelta(hours=i)).strftime("%H:00"), {}).get("errors", 0)}
-        for i in range(hours)
-    ]
+        if hour_start_utc == current_hour_start_utc:
+            # 当前进行中小时（UTC 判定）：每次都查库刷新
+            bucket = _query_single_hour_bucket(table_name, hour_start_utc, extra_where, extra_params)
+            _hourly_bucket_cache[bucket_key] = bucket
+        elif bucket_key in _hourly_bucket_cache:
+            # 已完成小时 + 缓存命中：直接用
+            bucket = _hourly_bucket_cache[bucket_key]
+        else:
+            # 已完成小时 + 缓存 miss（首次运行或进程重启）：查库一次后写入缓存
+            bucket = _query_single_hour_bucket(table_name, hour_start_utc, extra_where, extra_params)
+            _hourly_bucket_cache[bucket_key] = bucket
 
+        result.append({"hour": hour_str, "requests": bucket["requests"], "errors": bucket["errors"]})
 
-def _empty_hourly(hours: int, start: datetime) -> List[Dict[str, Any]]:
-    """空数据场景下的 hourly 占位（与 _hourly_sqlite 返回结构一致）"""
-    return [
-        {"hour": (start + timedelta(hours=i)).strftime("%H:00"), "requests": 0, "errors": 0}
-        for i in range(hours)
-    ]
+    return result
 
 
 class RequestStorage:

@@ -148,7 +148,7 @@ window.__i18n_en_US__ = {
     'monitor.metric.job_count': 'Job Count',
     'monitor.metric.scheduler_execution_total': 'Total Executions',
     'monitor.metric.scheduler_avg_duration': 'Avg Duration',
-    'monitor.card.event_overview': 'Event Processing',
+    'monitor.card.event_overview': 'Event Listener',
     'monitor.metric.active_event_types': 'Active Event Types',
     'monitor.metric.events_received': 'Received',
     'monitor.metric.events_processed': 'Processed',

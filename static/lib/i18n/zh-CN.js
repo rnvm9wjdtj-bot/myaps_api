@@ -149,7 +149,7 @@ window.__i18n_zh_CN__ = {
     'monitor.metric.job_count': '任务数量',
     'monitor.metric.scheduler_execution_total': '执行总次数',
     'monitor.metric.scheduler_avg_duration': '平均执行时长',
-    'monitor.card.event_overview': '事件处理',
+    'monitor.card.event_overview': '事件处理监听器',
     'monitor.metric.active_event_types': '活跃事件类型',
     'monitor.metric.events_received': '已接收',
     'monitor.metric.events_processed': '已处理',

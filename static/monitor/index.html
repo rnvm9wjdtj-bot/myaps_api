@@ -34,7 +34,7 @@
                 </select>
                 <button id="alerts-btn" class="btn btn-alerts" onclick="openAlertsModal()" title="打开告警面板">
                     <span class="alerts-icon">🔔</span>
-                    <span data-i18n="monitor.card.recent_alerts">最近告警</span>
+                    <span data-i18n="monitor.card.system_alerts">系统告警</span>
                     <span id="alerts-badge" class="nav-badge" style="display:none;">0</span>
                 </button>
                 <span id="status-indicator" class="status healthy" data-i18n="monitor.status.healthy">● 系统正常</span>
@@ -166,10 +166,7 @@
                 </section>
                 <section class="card" id="http-io-stats">
                     <div class="card-header">
-                        <div class="card-header-title">
-                            <h2 data-i18n="monitor.card.http_io_stats">收发请求统计</h2>
-                            <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.http_card_both">HTTP 请求收发统计：总请求数/错误率/平均响应为最近 24 小时聚合；请求体/响应体为进程启动以来累计收发字节。入站=本服务接收的外部请求（排除 127.0.0.1/localhost/::1）；出站=本服务对外发起的 HTTP 请求（排除内部调用）。</span></span>
-                        </div>
+                        <h2 data-i18n="monitor.card.http_io_stats">收发请求统计</h2>
                         <span class="badge healthy" id="http-io-badge" data-i18n="monitor.status.running">运行中</span>
                     </div>
                     <div class="card-body">
@@ -230,7 +227,7 @@
                         </div>
                         <div class="info-item">
                             <span class="info-label" data-i18n="monitor.metric.error_count">异常</span>
-                            <span class="info-value error" id="error-count">--</span>
+                            <span class="info-value" id="error-count">--</span>
                         </div>
                     </div>
                 </div>
@@ -239,22 +236,26 @@
             <!-- 事件处理统计卡片 -->
             <section class="card" id="event-overview-card">
                 <div class="card-header">
-                    <h2 data-i18n="monitor.card.event_overview">事件处理</h2>
+                    <h2 data-i18n="monitor.card.event_overview">事件处理监听器</h2>
                     <span class="badge" id="event-overview-badge" data-i18n="monitor.status.checking">检查中</span>
                 </div>
                 <div class="card-body">
-                    <div class="event-summary" id="event-overview-summary">
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.active_event_types">活跃事件类型</span>
-                            <span class="summary-value" id="event-active-types">--</span>
+                    <div class="event-summary scheduler-info" id="event-overview-summary">
+                        <div class="info-item">
+                            <span class="info-label" data-i18n="monitor.card.redis">Redis</span>
+                            <span class="info-value" id="event-redis-status">--</span>
                         </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.events_received">已接收</span>
-                            <span class="summary-value" id="event-received">--</span>
+                        <div class="info-item">
+                            <span class="info-label" data-i18n="monitor.metric.pending_events">积压队列</span>
+                            <span class="info-value" id="event-pending">--</span>
                         </div>
-                        <div class="summary-item">
-                            <span class="summary-label" data-i18n="monitor.metric.events_processed">已处理</span>
-                            <span class="summary-value" id="event-processed">--</span>
+                        <div class="info-item">
+                            <span class="info-label" data-i18n="monitor.metric.backpressure_status">背压状态</span>
+                            <span class="info-value" id="event-backpressure">--</span>
+                        </div>
+                        <div class="info-item">
+                            <span class="info-label" data-i18n="monitor.metric.events_processed">已处理</span>
+                            <span class="info-value" id="event-processed">--</span>
                         </div>
                     </div>
                 </div>

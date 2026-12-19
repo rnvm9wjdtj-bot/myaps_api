@@ -1046,7 +1046,8 @@ class MonitorService:
                             "logs": logs,
                             "event_helpers": self.get_event_helpers_metrics(),
                             "events": {"summary": self.get_event_metrics().get("summary", {})},
-                            "redis": self.get_redis_metrics()
+                            "redis": self.get_redis_metrics(),
+                            "binlog_listener": self.get_binlog_listener_status().get("binlog_listener", {}),
                         }
                     }
                     # 广播数据

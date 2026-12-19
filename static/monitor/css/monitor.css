@@ -371,26 +371,6 @@ body {
     opacity: 1;
 }
 
-/* 卡片标题旁的 info 图标（仿 metric-info，改为行内定位、气泡相对图标展开） */
-.card-header-title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-}
-
-.card-header-title .metric-info {
-    position: relative;
-    top: auto;
-    right: auto;
-    flex: 0 0 auto;
-}
-
-.card-header-title .metric-info .metric-info-tip {
-    left: 0;
-    right: auto;
-}
-
 .metric-label {
     font-size: 12px;
     color: var(--text-secondary);
@@ -564,7 +544,7 @@ body {
     background: var(--error-color);
 }
 
-/* 定时任务 */
+/* 定时任务 & 事件处理 —— 共用 Grid 布局 */
 .scheduler-info {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -590,6 +570,18 @@ body {
     font-size: 14px;
     font-weight: 500;
     color: var(--text-primary);
+}
+
+.info-value.error {
+    color: var(--error-color);
+}
+
+.info-value.warning {
+    color: var(--warning-color);
+}
+
+.info-value.success {
+    color: var(--success-color);
 }
 
 /* 任务列表 */
@@ -754,18 +746,6 @@ body {
 .http-io-chart-wrap canvas {
     width: 100% !important;
     height: 100% !important;
-}
-
-/* 事件处理统计卡片 */
-.event-summary {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-}
-
-.event-summary .summary-item {
-    flex: 1;
-    text-align: center;
 }
 
 .http-status-codes {
