@@ -4,6 +4,7 @@
 
 const API_BASE = '/monitor/api';
 let resourceChart = null;
+let dbLatencyChart = null;
 let refreshInterval = null;
 let originalTitle = document.title;
 let titleAlertInterval = null;
@@ -16,6 +17,12 @@ window.addEventListener('langchange', () => {
         resourceChart = null;
     }
     initResourceChart();
+    // 账套延迟横向条形图
+    if (dbLatencyChart) {
+        dbLatencyChart.destroy();
+        dbLatencyChart = null;
+    }
+    initDbLatencyChart();
     // Redis 图表
     if (redisConnectionsChart) {
         redisConnectionsChart.destroy();
@@ -242,6 +249,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 加载已确认的错误状态
     loadBadgeConfirmedHasError();
     initRedisCharts();
+    initDbLatencyChart();
     fetchEnvironment();
     // 无论当前在哪个页面，都获取一次日志数据来检查未读状态
     await fetchLogsPage();
@@ -1148,6 +1156,255 @@ function getProgressClass(value) {
     return '';
 }
 
+// 账套延迟条形图的颜色（Chart.js 可直接用的十六进制）
+const DB_LATENCY_COLORS = {
+    ok: '#52c41a',        // ≤100ms 绿
+    warning: '#faad14',   // 100-500ms 黄
+    error: '#f5222d',     // ≥500ms 红 / 不健康
+    unknown: '#d1d5db',   // 无数据 灰
+};
+
+// 延迟阈值颜色（ms）：返回 Chart.js 颜色
+function getDbLatencyColor(ms, isHealthy = true) {
+    if (!isHealthy || ms == null || isNaN(ms)) return DB_LATENCY_COLORS.unknown;
+    if (ms >= 500) return DB_LATENCY_COLORS.error;
+    if (ms >= 100) return DB_LATENCY_COLORS.warning;
+    return DB_LATENCY_COLORS.ok;
+}
+
+// 每个账套维护的历史采样窗口长度（用于计算 max / avg）
+const DB_LATENCY_HISTORY_MAX = 20;
+const DB_LATENCY_HISTORY = new Map(); // { dbName: [ms, ms, ...] }
+
+// 把本轮采样推入历史窗口，滑动保留最近 N 个
+function updateDbLatencyHistory(connections) {
+    // 清理已消失的账套
+    for (const name of DB_LATENCY_HISTORY.keys()) {
+        if (!(name in connections)) DB_LATENCY_HISTORY.delete(name);
+    }
+    for (const [name, status] of Object.entries(connections || {})) {
+        if (!status.healthy || status.response_time_ms == null) continue;
+        let arr = DB_LATENCY_HISTORY.get(name);
+        if (!arr) { arr = []; DB_LATENCY_HISTORY.set(name, arr); }
+        arr.push(Math.round(status.response_time_ms));
+        if (arr.length > DB_LATENCY_HISTORY_MAX) arr.shift();
+    }
+}
+
+// 从历史数组中算 avg；不足 2 个样本时返回 null
+function getDbLatencyAvg(name) {
+    const arr = DB_LATENCY_HISTORY.get(name);
+    if (!arr || arr.length < 2) return null;
+    let sum = 0;
+    for (const v of arr) sum += v;
+    return Math.round(sum / arr.length);
+}
+
+// 初始化账套延迟双向条形图（蝴蝶图：左=历史平均延迟 / 右=瞬时延迟）
+function initDbLatencyChart() {
+    const canvas = document.getElementById('db-latency-chart');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    dbLatencyChart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+            labels: [],
+            datasets: [
+                {
+                    // 左向：历史平均延迟 → floating bar [-avg, 0]，中性灰
+                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.card.db_status_latency_avg') : '平均延迟',
+                    data: [],
+                    backgroundColor: [],
+                    borderWidth: 0,
+                    borderRadius: 3,
+                    barThickness: 14,
+                },
+                {
+                    // 右向：瞬时延迟（本轮采样） → floating bar [0, current]，按阈值染色
+                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.card.db_status_latency_instant') : '瞬时延迟',
+                    data: [],
+                    backgroundColor: [],
+                    borderWidth: 0,
+                    borderRadius: 3,
+                    barThickness: 14,
+                },
+            ],
+        },
+        options: {
+            indexAxis: 'y',
+            responsive: true,
+            maintainAspectRatio: false,
+            // 背靠背：禁用 grouped，两个 dataset 完全重叠在同一行，
+            // floating bar [-avg, 0] 向左 / [0, inst] 向右，在中心 0 处背靠背
+            datasets: { bar: { grouped: false } },
+            plugins: {
+                legend: { display: false },
+                title: {
+                    display: true,
+                    text: typeof i18n !== 'undefined' ? i18n.t('monitor.card.db_status_latency_title') : '连接响应延迟（ms）',
+                    align: 'start',
+                    padding: { bottom: 12 },
+                    font: { size: 13, weight: 'normal' },
+                },
+                tooltip: {
+                    callbacks: {
+                        title: (items) => items[0].label,
+                        label: (item) => {
+                            const raw = item.raw;
+                            if (raw == null) {
+                                return item.dataset.label + ': ' + (typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常');
+                            }
+                            if (Array.isArray(raw)) {
+                                const v = Math.abs(raw[0]) + Math.abs(raw[1]);
+                                return `${item.dataset.label}: ${Math.round(v)} ms`;
+                            }
+                            return `${item.dataset.label}: ${Math.abs(raw)} ms`;
+                        },
+                    },
+                },
+            },
+            scales: {
+                x: {
+                    beginAtZero: false,
+                    min: -500,
+                    max: 500,
+                    ticks: {
+                        callback: (v) => Math.abs(v),
+                    },
+                    grid: {
+                        color: 'rgba(0,0,0,0.06)',
+                    },
+                },
+                y: {
+                    grid: { display: false },
+                    ticks: {
+                        font: { size: 12 },
+                    },
+                },
+            },
+            animation: {
+                duration: 400,
+                easing: 'easeOutQuart',
+            },
+            // bar 端点数值标注（Chart.js 原生不支持，用 afterDatasetsDraw 钩子自绘）
+            plugins: [{
+                id: 'dbLatencyDataLabels',
+                afterDatasetsDraw(chart) {
+                    const ctx = chart.ctx;
+                    const meta0 = chart.getDatasetMeta(0); // 左向：历史平均
+                    const meta1 = chart.getDatasetMeta(1); // 右向：瞬时
+                    const fontSize = Math.max(10, Math.min(12, (meta0.data[0]?.height || 14) * 0.75));
+                    ctx.font = `${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                    ctx.textBaseline = 'middle';
+                    ctx.textAlign = 'right';
+                    ctx.fillStyle = '#555';
+                    drawDatasetLabels(ctx, meta0.data, true);
+                    ctx.textAlign = 'left';
+                    ctx.fillStyle = '#222';
+                    drawDatasetLabels(ctx, meta1.data, false);
+                },
+            }],
+        },
+    });
+}
+
+// 在横向 floating bar 的"开口端"标注数值
+// isLeft: true = bar 向左延伸（[-v, 0]），数值画在左端点；false = 向右延伸，画在右端点
+function drawDatasetLabels(ctx, elements, isLeft) {
+    if (!elements) return;
+    for (const bar of elements) {
+        if (!bar || !bar.raw) continue;
+        const v = Array.isArray(bar.raw) ? Math.round(Math.abs(bar.raw[0]) + Math.abs(bar.raw[1])) : Math.round(Math.abs(bar.raw));
+        if (!v) continue;
+        const padding = 4;
+        const x = isLeft ? bar.x - padding : bar.x + bar.width + padding;
+        const y = bar.y;
+        ctx.fillText(String(v), x, y);
+    }
+}
+
+// 更新账套延迟双向条形图（蝴蝶图）
+function updateDbLatencyChart(connections, mainDb) {
+    if (!dbLatencyChart) return;
+    const entries = Object.entries(connections || {});
+    if (entries.length === 0) {
+        dbLatencyChart.data.labels = [];
+        dbLatencyChart.data.datasets.forEach(ds => { ds.data = []; ds.backgroundColor = []; });
+        dbLatencyChart.options.scales.x.min = -500;
+        dbLatencyChart.options.scales.x.max = 500;
+        // 空态：恢复默认 barThickness，让 chart 按容器弹性高度重排
+        for (const ds of dbLatencyChart.data.datasets) ds.barThickness = 14;
+        dbLatencyChart.resize();
+        dbLatencyChart.update('none');
+        return;
+    }
+
+    // 更新历史窗口
+    updateDbLatencyHistory(connections);
+
+    // 按主账套置顶、其余按瞬时延迟降序排列
+    entries.sort((a, b) => {
+        if (a[0] === mainDb) return -1;
+        if (b[0] === mainDb) return 1;
+        const va = (a[1].healthy && a[1].response_time_ms != null) ? a[1].response_time_ms : -1;
+        const vb = (b[1].healthy && b[1].response_time_ms != null) ? b[1].response_time_ms : -1;
+        return vb - va;
+    });
+
+    const labels = entries.map(([name]) => name === mainDb ? 'Ⓜ️ ' + name : name);
+    // floating bar 格式：[start, end]
+    const avgData = [];       // 左向：[-avg, 0]
+    const avgColors = [];
+    const instData = [];      // 右向：[0, current]
+    const instColors = [];
+    let peakAbs = 500;
+    for (const [name, status] of entries) {
+        const avg = getDbLatencyAvg(name);
+        const inst = (status.healthy && status.response_time_ms != null)
+            ? Math.round(status.response_time_ms)
+            : null;
+        // 左向：历史平均，灰色；无历史时长度 0
+        if (avg != null) {
+            avgData.push([-avg, 0]);
+            avgColors.push('#8c8c8c');
+            if (avg > peakAbs) peakAbs = avg;
+        } else {
+            avgData.push([0, 0]);
+            avgColors.push(DB_LATENCY_COLORS.unknown);
+        }
+        // 右向：瞬时延迟，按阈值染色
+        if (inst != null) {
+            instData.push([0, inst]);
+            instColors.push(getDbLatencyColor(inst, true));
+            if (inst > peakAbs) peakAbs = inst;
+        } else {
+            instData.push([0, 0]);
+            instColors.push(DB_LATENCY_COLORS.unknown);
+        }
+    }
+
+    // x 轴对称范围：ceil 到百位，至少 ±500
+    const xAbs = Math.max(500, Math.ceil(peakAbs * 1.1 / 100) * 100);
+    dbLatencyChart.data.labels = labels;
+    dbLatencyChart.data.datasets[0].data = avgData;
+    dbLatencyChart.data.datasets[0].backgroundColor = avgColors;
+    dbLatencyChart.data.datasets[1].data = instData;
+    dbLatencyChart.data.datasets[1].backgroundColor = instColors;
+    dbLatencyChart.options.scales.x.min = -xAbs;
+    dbLatencyChart.options.scales.x.max = xAbs;
+
+    // 动态 barThickness：账套少时 bar 粗，多则 bar 细
+    const n = entries.length;
+    const thickness = Math.max(10, 22 - Math.max(0, n - 3) * 2);
+    for (const ds of dbLatencyChart.data.datasets) {
+        if (ds.barThickness !== thickness) ds.barThickness = thickness;
+    }
+
+    // 让 Chart.js 重新读取容器（flex 已计算完成）的尺寸
+    dbLatencyChart.resize();
+    dbLatencyChart.update('active');
+}
+
 // 存储上一次的告警列表
 let previousAlerts = [];
 
@@ -1455,38 +1712,9 @@ function updateDatabaseDisplay(data) {
         databaseBadge.style.display = summary.unhealthy > 0 ? 'inline-block' : 'none';
     }
 
-    // 更新连接列表
-    const listEl = getElement('db-list');
+    // 更新延迟横向条形图
     const dbConnections = connections.connections || {};
-
-    if (Object.keys(dbConnections).length === 0) {
-        listEl.classList.remove('two-col');
-        listEl.innerHTML = '<div class="empty-state">' + (typeof i18n !== 'undefined' ? i18n.t('monitor.status.no_db_connections') : '暂无数据库连接') + '</div>';
-        checkAlertConditions();
-        return;
-    }
-
-    // 连接数 >5 时切换两列布局：缩减 db-item 宽度、一行容纳两个，变相扩充槽位
-    listEl.classList.toggle('two-col', Object.keys(dbConnections).length > 5);
-
-    // 使用文档片段进行批量DOM操作
-    const fragment = document.createDocumentFragment();
-    Object.entries(dbConnections).forEach(([name, status]) => {
-        const dbItem = document.createElement('div');
-        dbItem.className = 'db-item';
-        dbItem.innerHTML = `
-            <span class="db-name">${name === mainDb ? 'Ⓜ️ ' + name : name}</span>
-            <span class="db-status">
-                <span class="status-dot ${status.healthy ? 'healthy' : 'error'}"></span>
-                ${status.healthy ? (status.response_time_ms != null ? `${status.response_time_ms} ms` : '--') : (status.error || (typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常'))}
-            </span>
-        `;
-        fragment.appendChild(dbItem);
-    });
-    
-    // 清空并添加新内容
-    listEl.innerHTML = '';
-    listEl.appendChild(fragment);
+    updateDbLatencyChart(dbConnections, mainDb);
     
     checkAlertConditions();
 }

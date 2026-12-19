@@ -494,17 +494,21 @@ body {
     color: var(--warning-color);
 }
 
-/* 数据库列表 */
-.db-list {
+/* 数据库延迟横向条形图容器 —— chart 弹性填满 card-body 剩余高度 */
+#db-status-card > .card-body {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 0.5rem 0.75rem;
 }
 
-/* 账套数 >5 时两列布局：缩减每项宽度，一行容纳两个（变相扩充槽位、降低高度） */
-.db-list.two-col {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+#db-latency-chart {
+    display: block;
+    width: 100%;
+    flex: 1 1 auto;
+    height: 0;   /* 关键：让 flex 决定高度，canvas 能被压缩到比内容小 */
+    min-height: 120px;
 }
 
 /* 右列：账套状态 + 定时任务 纵向堆叠，填充资源卡右侧空间，避免留白 */
@@ -533,33 +537,7 @@ body {
     flex-direction: column;
     flex: 1 1 auto;
     min-height: 0;
-}
-
-.overview-right-col > #db-status-card .db-list {
-    flex: 1 1 auto;
-    min-height: 0;
-    max-height: none;
-    overflow-y: auto;
-}
-
-.db-item {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 12px 16px;
-    background: var(--bg-color);
-    border-radius: 6px;
-}
-
-.db-name {
-    font-weight: 500;
-}
-
-.db-status {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
+    padding: 0.5rem 0.75rem;
 }
 
 .status-dot {
