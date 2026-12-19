@@ -305,6 +305,15 @@ body {
     gap: 16px;
 }
 
+.resource-card-body .metric-value {
+    text-align: right;
+}
+
+.resource-card-body .metric-value > .memory-percent,
+.resource-card-body .metric-value > span.memory-percent {
+    text-align: right;
+}
+
 .resource-card-body .chart-container {
     grid-column: 1 / -1;
     height: 200px;

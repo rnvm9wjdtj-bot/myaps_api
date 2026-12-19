@@ -71,11 +71,11 @@
                         </div>
                     </div>
                     <div class="metric-item">
-                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_disk_io">应用所在磁盘的读写吞吐；反映数据导入、清洗、导出等 I/O 压力。进度条为磁盘利用率（%util，近似 iostat，Windows/Linux 通用）。</span></span>
+                        <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_disk_io">主值左为写入(Input) IOPS、右为读取(Output) IOPS，小字为平均 I/O 延迟（await），进度条为磁盘利用率（%util）；读写吞吐在悬浮提示查看。反映数据导入、清洗、导出等 I/O 压力（Windows/Linux 通用）。</span></span>
                         <div class="metric-label" data-i18n="monitor.metric.disk_io">磁盘 I/O</div>
                         <div class="metric-value" id="disk-io-value">
-                            <span id="disk-io-read">--</span>
-                            <span id="disk-io-write" class="memory-percent">--</span>
+                            <span id="disk-io-iops">--</span>
+                            <span id="disk-io-await" class="memory-percent">--</span>
                         </div>
                         <div class="progress-bar">
                             <div class="progress-fill" id="disk-io-bar"></div>
@@ -85,7 +85,7 @@
                         <span class="metric-info" tabindex="0">ℹ️<span class="metric-info-tip" data-i18n="monitor.tip.metric_disk">应用所在分区（部署目录）的磁盘空间使用率；接近满会导致写入失败。</span></span>
                         <div class="metric-label" data-i18n="monitor.metric.disk">磁盘用量</div>
                         <div class="metric-value" id="disk-value">
-                            <span id="disk-usage">-- GB</span>
+                            <span id="disk-usage">-- G</span>
                             <span id="disk-percent" class="memory-percent">--%</span>
                         </div>
                         <div class="progress-bar">

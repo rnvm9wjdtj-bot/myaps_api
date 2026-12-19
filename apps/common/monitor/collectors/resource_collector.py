@@ -42,7 +42,6 @@ class ResourceCollector:
     
     # 类级别的静态变量，用于网络带宽计算（跨实例共享）
     _class_last_network_stats = None
-    _class_last_network_total = None
     _class_last_network_timestamp = None
 
     # "变化"副指标的时间窗长度（秒）
@@ -51,10 +50,6 @@ class ResourceCollector:
     def __init__(self):
         self._process = psutil.Process()
         self._cpu_count = psutil.cpu_count()
-        # 实例级别变量（CPU/内存等）
-        self._last_network_stats = None
-        self._last_network_total = None
-        self._last_network_timestamp = None
         # 磁盘 I/O 吞吐采样器（跨平台，基于两次 disk_io_counters 差值）
         self._disk_io_sampler = DiskIOSampler()
         # 线程峰值与窗口基线（用于"峰值 / 变化"副指标）
@@ -383,13 +378,11 @@ class ResourceCollector:
             Dict: 包含各网络接口的上传/下载带宽
         """
         current_stats = psutil.net_io_counters(pernic=True)
-        current_total = psutil.net_io_counters()
         current_time = time.time()
 
         # 使用类级别的静态变量（跨请求共享）
-        if ResourceCollector._class_last_network_stats is None or ResourceCollector._class_last_network_total is None:
+        if ResourceCollector._class_last_network_stats is None:
             ResourceCollector._class_last_network_stats = current_stats
-            ResourceCollector._class_last_network_total = current_total
             ResourceCollector._class_last_network_timestamp = current_time
             return {"message": "首次采样，等待下一次"}
 
@@ -398,34 +391,45 @@ class ResourceCollector:
         if time_diff < 0.1:
             return {"message": "采样间隔过短"}
 
+        def _is_virtual(name: str) -> bool:
+            return name.startswith('Loopback') or name.startswith('veth') or name.startswith('蓝牙')
+
         bandwidth = {}
+        # total 改为"过滤后、且上次也存在的接口"差值累加：
+        # 避免全量聚合把 docker/veth 等虚拟网卡计入，及其 up/down/重建造成的计数回退
+        total_sent = total_recv = total_psent = total_precv = 0.0
         for interface, counters in current_stats.items():
-            # 过滤掉虚拟接口和回环接口（Windows）
-            if interface.startswith('Loopback') or interface.startswith('veth') or interface.startswith('蓝牙'):
+            # 过滤掉虚拟接口和回环接口
+            if _is_virtual(interface):
                 continue
-
-            if interface not in ResourceCollector._class_last_network_stats:
+            last = ResourceCollector._class_last_network_stats.get(interface)
+            if last is None:
                 continue
-
-            last = ResourceCollector._class_last_network_stats[interface]
+            # 差值取 max(0)：累计计数回退/重置（网卡重启、接口重建、计数回绕）时归零，杜绝负速率
+            d_sent = max(counters.bytes_sent - last.bytes_sent, 0)
+            d_recv = max(counters.bytes_recv - last.bytes_recv, 0)
+            d_psent = max(counters.packets_sent - last.packets_sent, 0)
+            d_precv = max(counters.packets_recv - last.packets_recv, 0)
             bandwidth[interface] = {
-                "bps_sent": round((counters.bytes_sent - last.bytes_sent) / time_diff, 2),
-                "bps_recv": round((counters.bytes_recv - last.bytes_recv) / time_diff, 2),
-                "pps_sent": round((counters.packets_sent - last.packets_sent) / time_diff, 2),
-                "pps_recv": round((counters.packets_recv - last.packets_recv) / time_diff, 2),
+                "bps_sent": round(d_sent / time_diff, 2),
+                "bps_recv": round(d_recv / time_diff, 2),
+                "pps_sent": round(d_psent / time_diff, 2),
+                "pps_recv": round(d_precv / time_diff, 2),
             }
+            total_sent += d_sent
+            total_recv += d_recv
+            total_psent += d_psent
+            total_precv += d_precv
 
-        # 计算总带宽（使用正确的上次总计统计）
         total_bandwidth = {
-            "bps_sent": round((current_total.bytes_sent - ResourceCollector._class_last_network_total.bytes_sent) / time_diff, 2),
-            "bps_recv": round((current_total.bytes_recv - ResourceCollector._class_last_network_total.bytes_recv) / time_diff, 2),
-            "pps_sent": round((current_total.packets_sent - ResourceCollector._class_last_network_total.packets_sent) / time_diff, 2),
-            "pps_recv": round((current_total.packets_recv - ResourceCollector._class_last_network_total.packets_recv) / time_diff, 2),
+            "bps_sent": round(total_sent / time_diff, 2),
+            "bps_recv": round(total_recv / time_diff, 2),
+            "pps_sent": round(total_psent / time_diff, 2),
+            "pps_recv": round(total_precv / time_diff, 2),
         }
 
         # 更新类级别的缓存
         ResourceCollector._class_last_network_stats = current_stats
-        ResourceCollector._class_last_network_total = current_total
         ResourceCollector._class_last_network_timestamp = current_time
 
         return {

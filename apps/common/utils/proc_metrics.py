@@ -55,7 +55,7 @@ class DiskIOSampler:
     """
 
     def __init__(self) -> None:
-        self._last = None  # (read_bytes, write_bytes, timestamp)
+        self._last = None  # (read_bytes, write_bytes, read_count, write_count, read_time, write_time, timestamp)
 
     def sample(self) -> Optional[Dict[str, Any]]:
         try:
@@ -66,25 +66,40 @@ class DiskIOSampler:
             now = time.time()
             read_time = getattr(counters, "read_time", 0) or 0
             write_time = getattr(counters, "write_time", 0) or 0
+            read_count = getattr(counters, "read_count", 0) or 0
+            write_count = getattr(counters, "write_count", 0) or 0
             if self._last is None:
-                self._last = (counters.read_bytes, counters.write_bytes, read_time, write_time, now)
+                self._last = (counters.read_bytes, counters.write_bytes, read_count, write_count,
+                              read_time, write_time, now)
                 return {"read_bps": 0.0, "write_bps": 0.0,
                         "read_bytes": counters.read_bytes, "write_bytes": counters.write_bytes,
+                        "read_iops": 0.0, "write_iops": 0.0, "await_ms": 0.0,
                         "read_time_ms": read_time, "write_time_ms": write_time,
                         "util_percent": 0.0, "interval": 0.0}
-            last_read, last_write, last_read_time, last_write_time, last_ts = self._last
+            last_read, last_write, last_read_count, last_write_count, last_read_time, last_write_time, last_ts = self._last
             elapsed = now - last_ts
             if elapsed <= 0:
                 elapsed = 0.001
             read_bps = max((counters.read_bytes - last_read) / elapsed, 0.0)
             write_bps = max((counters.write_bytes - last_write) / elapsed, 0.0)
+            # IOPS：读写完成次数增量 / 采样间隔（跨平台，psutil read_count/write_count）
+            delta_read_count = max(read_count - last_read_count, 0)
+            delta_write_count = max(write_count - last_write_count, 0)
+            read_iops = delta_read_count / elapsed
+            write_iops = delta_write_count / elapsed
+            # 平均 I/O 延迟 await(ms) = 读写耗时增量 / 操作数增量；无操作时为 0
+            total_ops = delta_read_count + delta_write_count
+            busy_ms = max(read_time - last_read_time, 0) + max(write_time - last_write_time, 0)
+            await_ms = busy_ms / total_ops if total_ops > 0 else 0.0
             # 磁盘利用率（%util）：读写耗时增量 / 采样间隔，近似 iostat %util；并发/多队列可能 >100%，clamp 到 100
             elapsed_ms = elapsed * 1000.0
-            busy_ms = max(read_time - last_read_time, 0) + max(write_time - last_write_time, 0)
             util_percent = max(0.0, min(busy_ms / elapsed_ms * 100.0, 100.0)) if elapsed_ms > 0 else 0.0
-            self._last = (counters.read_bytes, counters.write_bytes, read_time, write_time, now)
+            self._last = (counters.read_bytes, counters.write_bytes, read_count, write_count,
+                          read_time, write_time, now)
             return {"read_bps": round(read_bps, 2), "write_bps": round(write_bps, 2),
                     "read_bytes": counters.read_bytes, "write_bytes": counters.write_bytes,
+                    "read_iops": round(read_iops, 2), "write_iops": round(write_iops, 2),
+                    "await_ms": round(await_ms, 2),
                     "read_time_ms": read_time, "write_time_ms": write_time,
                     "util_percent": round(util_percent, 2), "interval": round(elapsed, 3)}
         except Exception:

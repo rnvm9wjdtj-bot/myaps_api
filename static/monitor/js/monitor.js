@@ -970,9 +970,9 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     const memValue = data.memory?.used || 0;
     const memPercent = data.memory?.percent || 0;
     const memUsageEl = getElement('memory-usage');
-    smoothSetText(memUsageEl, `${memValue} M`);
+    smoothSetText(memUsageEl, `${pad2(memValue)} M`);
     memUsageEl.title = `进程RSS: ${data.memory?.rss ?? '--'} M / 总内存: ${data.memory?.total ?? '--'} M`;
-    getElement('memory-percent').textContent = `${memPercent}%`;
+    getElement('memory-percent').textContent = `${pad2(memPercent)}%`;
     const memBar = getElement('memory-bar');
     memBar.style.width = `${Math.min(memPercent, 100)}%`;
     memBar.className = `progress-fill ${getProgressClass(memPercent)}`;
@@ -981,11 +981,11 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     const diskValue = data.disk?.used || 0;
     const diskPercent = data.disk?.percent || 0;
     const diskUsageEl = getElement('disk-usage');
-    smoothSetText(diskUsageEl, `${diskValue} GB`);
+    smoothSetText(diskUsageEl, `${pad2(diskValue)} G`);
     diskUsageEl.title = typeof i18n !== 'undefined'
         ? i18n.t('monitor.tip.disk', { free: data.disk?.free ?? '--', total: data.disk?.total ?? '--' })
         : `剩余: ${data.disk?.free ?? '--'} GB / 总量: ${data.disk?.total ?? '--'} GB`;
-    getElement('disk-percent').textContent = `${diskPercent}%`;
+    getElement('disk-percent').textContent = `${pad2(diskPercent)}%`;
     const diskBar = getElement('disk-bar');
     diskBar.style.width = `${Math.min(diskPercent, 100)}%`;
     diskBar.className = `progress-fill ${getProgressClass(diskPercent)}`;
@@ -1009,11 +1009,11 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     const swapValue = data.swap?.used || 0;
     const swapPercent = data.swap?.percent || 0;
     const swapUsageEl = getElement('swap-usage');
-    smoothSetText(swapUsageEl, `${swapValue} M`);
+    smoothSetText(swapUsageEl, `${pad2(swapValue)} M`);
     swapUsageEl.title = typeof i18n !== 'undefined'
         ? i18n.t('monitor.tip.swap', { total: data.swap?.total ?? '--' })
         : `Swap 总量: ${data.swap?.total ?? '--'} M`;
-    getElement('swap-percent').textContent = `${swapPercent}%`;
+    getElement('swap-percent').textContent = `${pad2(swapPercent)}%`;
     const swapBar = getElement('swap-bar');
     swapBar.style.width = `${Math.min(swapPercent, 100)}%`;
     swapBar.className = `progress-fill ${getProgressClass(swapPercent)}`;
@@ -1051,7 +1051,7 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
         }
         smoothSetText(fdUsageEl, `${fd.current ?? '--'}`);
         if (!isHandles && fd.percent != null) {
-            fdPercentEl.textContent = `${fd.percent}%`;
+            fdPercentEl.textContent = `${pad2(fd.percent)}%`;
             fdPercentEl.style.display = '';
             fdBar.style.display = '';
             fdBar.style.width = `${Math.min(fd.percent, 100)}%`;
@@ -1073,19 +1073,22 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
         if (fdBar) fdBar.style.display = 'none';
     }
 
-    // 磁盘 I/O 吞吐（读/写 每秒）+ 利用率（%util，跨平台 psutil.disk_io_counters）
+    // 磁盘 I/O：主值=写(Input)·读(Output) IOPS，小字=平均 I/O 延迟 await，进度条=利用率（跨平台 psutil.disk_io_counters）
     const diskIO = data.disk_io;
-    const diskIOReadEl = getElement('disk-io-read');
-    const diskIOWriteEl = getElement('disk-io-write');
-    if (diskIOReadEl && diskIOWriteEl) {
+    const diskIOIopsEl = getElement('disk-io-iops');
+    const diskIOAwaitEl = getElement('disk-io-await');
+    if (diskIOIopsEl && diskIOAwaitEl) {
+        const readIops = diskIO?.read_iops ?? 0;
+        const writeIops = diskIO?.write_iops ?? 0;
+        const awaitMs = diskIO?.await_ms ?? 0;
+        const utilPercent = diskIO?.util_percent ?? 0;
         const readBps = diskIO?.read_bps ?? 0;
         const writeBps = diskIO?.write_bps ?? 0;
-        const utilPercent = diskIO?.util_percent ?? 0;
-        smoothSetText(diskIOReadEl, `R ${formatBytes(readBps)}/s`);
-        smoothSetText(diskIOWriteEl, `W ${formatBytes(writeBps)}/s`);
-        const ioTitle = `读: ${formatBytes(readBps)}/s · 写: ${formatBytes(writeBps)}/s · 利用率: ${utilPercent}%`;
-        diskIOReadEl.title = ioTitle;
-        diskIOWriteEl.title = ioTitle;
+        smoothSetText(diskIOIopsEl, `${pad2(writeIops)} · ${pad2(readIops)}`);
+        smoothSetText(diskIOAwaitEl, `${pad2(awaitMs)} ms`);
+        const ioTitle = `写入(Input): ${writeIops} IOPS · 读取(Output): ${readIops} IOPS · 平均延迟: ${awaitMs} ms · 读吞吐: ${formatBytes(readBps)}/s · 写吞吐: ${formatBytes(writeBps)}/s · 利用率: ${utilPercent}%`;
+        diskIOIopsEl.title = ioTitle;
+        diskIOAwaitEl.title = ioTitle;
         const diskIOBar = getElement('disk-io-bar');
         if (diskIOBar) {
             diskIOBar.style.width = `${Math.min(utilPercent, 100)}%`;
@@ -2198,13 +2201,20 @@ function updateRedisCharts(data) {
     }
 }
 
-// 格式化字节大小
+// 格式化字节大小（单位省略 B，补零 2 位小数）
 function formatBytes(bytes) {
-    if (bytes === 0) return '0 B';
+    if (bytes === 0) return '0';
     const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
+    const sizes = ['', 'K', 'M', 'G'];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    const num = (bytes / Math.pow(k, i)).toFixed(2);
+    return num + (sizes[i] ? ' ' + sizes[i] : '');
+}
+
+// 数值补零到 2 位小数（整数补 .00，小数位数不足补零）
+function pad2(n) {
+    if (n == null || isNaN(n)) return '--';
+    return Number(n).toFixed(2);
 }
 
 // 获取日志

@@ -76,7 +76,7 @@ window.__i18n_en_US__ = {
     'monitor.metric.handles': 'Process handles',
     'monitor.tip.handles': 'Total Windows process handles (no per-process soft limit; watch the trend)',
     'monitor.metric.disk_io': 'Disk I/O',
-    'monitor.tip.metric_disk_io': 'Disk read/write throughput of the app directory; reflects I/O pressure from data import, cleaning and export. The progress bar shows disk utilization (%util, iostat-like). (Windows/Linux)',
+    'monitor.tip.metric_disk_io': 'Main value: left = write (Input) IOPS, right = read (Output) IOPS; small text = average I/O latency (await); progress bar = disk utilization (%util); throughput in the tooltip. Reflects I/O pressure from data import, cleaning and export (Windows/Linux).',
     'monitor.tip.fd': 'Soft limit: {soft} / Hard limit: {hard}',
     'monitor.metric.threads': 'Threads',
     'monitor.metric.uptime': 'Uptime',

@@ -77,7 +77,7 @@ window.__i18n_zh_CN__ = {
     'monitor.metric.handles': '进程句柄数',
     'monitor.tip.handles': 'Windows 进程句柄总数（无每进程软上限，观察趋势即可）',
     'monitor.metric.disk_io': '磁盘 I/O',
-    'monitor.tip.metric_disk_io': '应用所在磁盘的读写吞吐；反映数据导入、清洗、导出等 I/O 压力。进度条为磁盘利用率（%util，近似 iostat，Windows/Linux 通用）。',
+    'monitor.tip.metric_disk_io': '主值左为写入(Input) IOPS、右为读取(Output) IOPS，小字为平均 I/O 延迟（await），进度条为磁盘利用率（%util）；读写吞吐在悬浮提示查看。反映数据导入、清洗、导出等 I/O 压力（Windows/Linux 通用）。',
     'monitor.tip.fd': '软限制: {soft} / 硬限制: {hard}',
     'monitor.metric.threads': '线程数',
     'monitor.metric.uptime': '运行时长',

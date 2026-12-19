@@ -74,6 +74,9 @@ class DiskIOMetrics(BaseModel):
     write_bytes: float = Field(description="累计写入字节数")
     read_time_ms: float = Field(description="累计读取耗时（毫秒）")
     write_time_ms: float = Field(description="累计写入耗时（毫秒）")
+    read_iops: float = Field(description="磁盘读 IOPS（次/秒）")
+    write_iops: float = Field(description="磁盘写 IOPS（次/秒）")
+    await_ms: float = Field(description="平均 I/O 延迟（毫秒）= (Δ读写耗时)/Δ操作数")
     util_percent: float = Field(description="磁盘利用率（%），近似 iostat %util，已 clamp 0~100")
     interval: float = Field(description="本次采样间隔（秒）")
 
