@@ -740,9 +740,98 @@ body {
     color: var(--error-color) !important;
 }
 
-/* HTTP I/O 24h 趋势图容器：弹性填充 table 下方剩余空间 */
+/* HTTP I/O 24h 趋势图图例：固定两行，每行 4 项 */
+.http-io-legend {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px 8px;
+    margin-top: 16px;
+}
+
+.http-io-legend-item {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 3px;
+    min-width: 0;
+    padding: 3px 2px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: #595959;
+    font-family: var(--mono-font);
+    font-size: 10px;
+    line-height: 1.25;
+    text-align: center;
+    cursor: pointer;
+}
+
+.http-io-legend-item:hover {
+    background: rgba(0, 0, 0, 0.045);
+}
+
+.http-io-legend-item:focus-visible {
+    outline: 2px solid rgba(24, 144, 255, 0.45);
+    outline-offset: 1px;
+}
+
+.http-io-legend-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.http-io-legend-icon {
+    flex: 0 0 auto;
+}
+
+.http-io-legend-icon.is-bar {
+    width: 10px;
+    height: 10px;
+    border-width: 1px;
+    border-style: solid;
+    border-radius: 2px;
+}
+
+.http-io-legend-icon.is-line {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 18px;
+    height: 10px;
+}
+
+.http-io-legend-line {
+    width: 100%;
+    border-top: 2px solid var(--legend-color, #94a3b8);
+    border-top-style: var(--legend-line-style, solid);
+}
+
+.http-io-legend-icon.is-line::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--legend-color, #94a3b8);
+    transform: translate(-50%, -50%);
+}
+
+.http-io-legend-item.is-off {
+    opacity: 0.38;
+}
+
+.http-io-legend-item.is-off .http-io-legend-text {
+    text-decoration: line-through;
+}
+
+/* HTTP I/O 24h 趋势图容器：弹性填充图例下方剩余空间 */
 .http-io-chart-wrap {
-    margin-top: 24px;
+    margin-top: 10px;
     flex: 1 1 auto;
     min-height: 0;
     width: 100%;

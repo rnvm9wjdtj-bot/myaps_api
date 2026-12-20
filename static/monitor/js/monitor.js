@@ -5620,11 +5620,11 @@ function initHttpIoTrendChart() {
         type: 'bar',
         data: {
             labels,
-            // 8 个 dataset：0-3 入站/出站 stacked bar（请求数）；4-7 四条字节线（y2 轴）
+            // 8 个 dataset：0-3 双向请求柱，4-7 双向流量线；入站负向、出站正向，流量线使用 y2 轴
             datasets: [
                 {
                     label: t('monitor.metric.direction_inbound', '入站') + ' ' + t('monitor.metric.normal_requests', '正常'),
-                    stack: 'inbound',
+                    stack: 'request-direction',
                     data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(0),
                     backgroundColor: 'rgba(135, 206, 235, 0.75)',
                     borderColor: 'rgba(135, 206, 235, 1)',
@@ -5635,7 +5635,7 @@ function initHttpIoTrendChart() {
                 },
                 {
                     label: t('monitor.metric.direction_inbound', '入站') + ' ' + t('monitor.alert.error', '错误'),
-                    stack: 'inbound',
+                    stack: 'request-direction',
                     data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(0),
                     backgroundColor: 'rgba(251, 188, 4, 0.85)',
                     borderColor: 'rgba(251, 188, 4, 1)',
@@ -5646,7 +5646,7 @@ function initHttpIoTrendChart() {
                 },
                 {
                     label: t('monitor.metric.direction_outbound', '出站') + ' ' + t('monitor.metric.normal_requests', '正常'),
-                    stack: 'outbound',
+                    stack: 'request-direction',
                     data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(0),
                     backgroundColor: 'rgba(152, 251, 152, 0.75)',
                     borderColor: 'rgba(152, 251, 152, 1)',
@@ -5657,7 +5657,7 @@ function initHttpIoTrendChart() {
                 },
                 {
                     label: t('monitor.metric.direction_outbound', '出站') + ' ' + t('monitor.alert.error', '错误'),
-                    stack: 'outbound',
+                    stack: 'request-direction',
                     data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(0),
                     backgroundColor: 'rgba(219, 68, 55, 0.85)',
                     borderColor: 'rgba(219, 68, 55, 1)',
@@ -5742,9 +5742,7 @@ function initHttpIoTrendChart() {
             plugins: {
                 hoverBand: { enabled: true },
                 legend: {
-                    position: 'top',
-                    align: 'center',
-                    labels: { boxWidth: 10, font: { size: 11 } },
+                    display: false,
                 },
                 tooltip: {
                     // 悬停在某个时间档位时，聚合显示该档位所有 dataset 的值（4 bar + 2 line）
@@ -5765,7 +5763,7 @@ function initHttpIoTrendChart() {
                         footer: (items) => {
                             if (!items.length) return '';
                             // dataset 定义顺序：
-                            //   [0]=入站正常, [1]=入站错误, [2]=出站正常, [3]=出站错误 (bar, 请求数)
+                            //   [0]=入站正常(负向), [1]=入站错误(负向), [2]=出站正常(正向), [3]=出站错误(正向) (bar, 请求数)
                             //   [4]=入站请求体字节(api_requests.payload_size)
                             //   [5]=入站响应体字节(api_requests.response_size)
                             //   [6]=出站请求体字节(outbound_api_requests.payload_size)
@@ -5773,12 +5771,14 @@ function initHttpIoTrendChart() {
                             // 字节按方向分两行紧凑展示，避免 8+ 行 tooltip 被 canvas 裁剪。
                             const get = (dsIdx) => {
                                 const it = items.find(i => i.datasetIndex === dsIdx);
-                                return it ? (it.parsed.y || 0) : 0;
+                                return it ? (Number(it.parsed.y) || 0) : 0;
                             };
-                            const inNormal = get(0), inErrors = get(1);
-                            const outNormal = get(2), outErrors = get(3);
-                            const inReqBytes = get(4), inRespBytes = get(5);
-                            const outReqBytes = get(6), outRespBytes = get(7);
+                            const getBar = (dsIdx) => Math.abs(get(dsIdx));
+                            const getByte = (dsIdx) => Math.abs(get(dsIdx));
+                            const inNormal = getBar(0), inErrors = getBar(1);
+                            const outNormal = getBar(2), outErrors = getBar(3);
+                            const inReqBytes = getByte(4), inRespBytes = getByte(5);
+                            const outReqBytes = getByte(6), outRespBytes = getByte(7);
                             const inTotal = inNormal + inErrors;
                             const outTotal = outNormal + outErrors;
                             const t = (key, fb) => (typeof i18n !== 'undefined' ? i18n.t(key) : fb);
@@ -5804,7 +5804,7 @@ function initHttpIoTrendChart() {
             },
             scales: {
                 x: {
-                    stacked: false,
+                    stacked: true,
                     grid: { display: false },
                     ticks: { maxRotation: 0, autoSkip: true, font: { size: 10 } },
                 },
@@ -5812,25 +5812,102 @@ function initHttpIoTrendChart() {
                     stacked: true,
                     beginAtZero: true,
                     position: 'left',
-                    grid: { color: 'rgba(0,0,0,0.05)' },
-                    ticks: { precision: 0, font: { size: 10 } },
-                    title: { display: true, text: t('monitor.metric.requests', '请求数'), font: { size: 10 }, color: '#666' },
+                    grid: {
+                        color: (context) => {
+                            const value = context.tick && Number(context.tick.value);
+                            return value === 0 ? 'rgba(15, 23, 42, 0.28)' : 'rgba(0,0,0,0.05)';
+                        },
+                        lineWidth: (context) => {
+                            const value = context.tick && Number(context.tick.value);
+                            return value === 0 ? 1.2 : 1;
+                        },
+                    },
+                    ticks: {
+                        precision: 0,
+                        font: { size: 10 },
+                        // 仅隐藏负向刻度的负号；数据仍为负值，柱体继续向零轴下方绘制
+                        callback: (value) => Math.abs(Number(value)),
+                    },
+                    title: {
+                        display: true,
+                        text: `↑ ${t('monitor.metric.direction_outbound', '出站')} / ${t('monitor.metric.direction_inbound', '入站')} ↓ · ${t('monitor.metric.requests', '请求数')}`,
+                        font: { size: 10 },
+                        color: '#666',
+                    },
                 },
                 y2: {
-                    beginAtZero: true,
+                    stacked: false,
                     position: 'right',
                     grid: { display: false },
-                    // 字节轴只接受整数刻度；全 0 数据时配合 formatter 兜底，避免小数刻度产生异常文本
+                    // 双向字节轴：负向区域是入站流量、正向区域是出站流量；刻度只显示绝对值
                     ticks: {
                         precision: 0,
                         maxTicksLimit: 6,
                         font: { size: 10 },
-                        callback: (v) => _formatShortBytes(v),
+                        callback: (v) => _formatShortBytes(Math.abs(Number(v))),
                     },
-                    title: { display: true, text: t('monitor.metric.bytes', '流量'), font: { size: 10 }, color: '#666' },
+                    title: {
+                        display: true,
+                        text: `↑ ${t('monitor.metric.direction_outbound', '出站')} / ${t('monitor.metric.direction_inbound', '入站')} ↓ · ${t('monitor.metric.bytes', '流量')}`,
+                        font: { size: 10 },
+                        color: '#666',
+                    },
                 },
             },
         },
+    });
+
+    _renderHttpIoTrendLegend(httpIoTrendChart);
+}
+
+/**
+ * 渲染 HTTP I/O 图表的固定两行图例：前 4 个请求柱一行，后 4 条流量线一行。
+ * 使用 HTML Grid 而非 Chart.js 自动换行，避免容器宽度变化导致每行数量不稳定。
+ */
+function _renderHttpIoTrendLegend(chart) {
+    const container = document.getElementById('http-io-legend');
+    if (!container || !chart) return;
+
+    container.replaceChildren();
+
+    chart.data.datasets.forEach((dataset, datasetIndex) => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'http-io-legend-item';
+        item.dataset.datasetIndex = String(datasetIndex);
+        item.title = dataset.label || '';
+        item.setAttribute('aria-pressed', 'true');
+
+        const icon = document.createElement('span');
+        const isLine = dataset.type === 'line';
+        icon.className = `http-io-legend-icon ${isLine ? 'is-line' : 'is-bar'}`;
+        icon.setAttribute('aria-hidden', 'true');
+
+        if (isLine) {
+            icon.style.setProperty('--legend-color', dataset.borderColor || '#94a3b8');
+            icon.style.setProperty('--legend-line-style', dataset.borderDash ? 'dashed' : 'solid');
+            const line = document.createElement('span');
+            line.className = 'http-io-legend-line';
+            icon.appendChild(line);
+        } else {
+            icon.style.backgroundColor = dataset.backgroundColor || 'transparent';
+            icon.style.borderColor = dataset.borderColor || 'currentColor';
+        }
+
+        const text = document.createElement('span');
+        text.className = 'http-io-legend-text';
+        text.textContent = dataset.label || '';
+
+        item.append(icon, text);
+        item.addEventListener('click', () => {
+            const visible = chart.isDatasetVisible(datasetIndex);
+            chart.getDatasetMeta(datasetIndex).hidden = visible;
+            chart.update();
+            item.classList.toggle('is-off', visible);
+            item.setAttribute('aria-pressed', String(!visible));
+        });
+
+        container.appendChild(item);
     });
 }
 
@@ -5870,8 +5947,8 @@ function _formatTooltipBytes(bytes) {
 }
 
 /**
- * 更新 HTTP I/O 小时趋势图（4 个 stacked bar dataset：入站/出站的正常+错误请求数；
- * 外加 4 条 bytes 折线绑定右侧 y2 轴）。
+ * 更新 HTTP I/O 小时趋势图（请求柱与流量线均为双向：入站为负向、出站为正向；
+ * 请求每侧拆分为正常+错误，流量每侧拆分为请求体+响应体，流量线绑定右侧 y2 轴）。
  *
  * hourly bucket 的两个通用字节键在两张表中的业务含义不同：
  *   inboundHourly（api_requests 表）
@@ -5894,16 +5971,43 @@ function updateHttpIoTrendChart(inboundHourly, outboundHourly) {
     // 前端不再用本地时区自行计算，避免双重错位）
     const labels = inbound.map((h) => (h && h.hour) ? h.hour : '');
     httpIoTrendChart.data.labels = labels;
-    // dataset 0/2 = 正常请求（总 - 错误），1/3 = 错误
-    httpIoTrendChart.data.datasets[0].data = inbound.map((h) => (h ? Math.max(0, h.requests - h.errors) : 0));
-    httpIoTrendChart.data.datasets[1].data = inbound.map((h) => (h ? h.errors : 0));
+    // dataset 0/1 = 入站正常/错误，使用负值向 Y 轴下方绘制；
+    // dataset 2/3 = 出站正常/错误，使用正值向 Y 轴上方绘制。
+    httpIoTrendChart.data.datasets[0].data = inbound.map((h) => (h ? -Math.max(0, h.requests - h.errors) : 0));
+    httpIoTrendChart.data.datasets[1].data = inbound.map((h) => (h ? -Math.max(0, h.errors || 0) : 0));
     httpIoTrendChart.data.datasets[2].data = outbound.map((h) => (h ? Math.max(0, h.requests - h.errors) : 0));
-    httpIoTrendChart.data.datasets[3].data = outbound.map((h) => (h ? h.errors : 0));
-    // 字节线与同方向柱使用同一总体；入站/出站表的 inbound_bytes/outbound_bytes 含义见 JSDoc
-    httpIoTrendChart.data.datasets[4].data = inbound.map((h) => (h ? (h.inbound_bytes || 0) : 0));
-    httpIoTrendChart.data.datasets[5].data = inbound.map((h) => (h ? (h.outbound_bytes || 0) : 0));
+    httpIoTrendChart.data.datasets[3].data = outbound.map((h) => (h ? Math.max(0, h.errors || 0) : 0));
+    // 字节线与同方向柱使用相同方向符号：入站为负向，出站为正向。
+    // 入站/出站表的 inbound_bytes/outbound_bytes 业务含义见 JSDoc。
+    httpIoTrendChart.data.datasets[4].data = inbound.map((h) => (h ? -(h.inbound_bytes || 0) : 0));
+    httpIoTrendChart.data.datasets[5].data = inbound.map((h) => (h ? -(h.outbound_bytes || 0) : 0));
     httpIoTrendChart.data.datasets[6].data = outbound.map((h) => (h ? (h.inbound_bytes || 0) : 0));
     httpIoTrendChart.data.datasets[7].data = outbound.map((h) => (h ? (h.outbound_bytes || 0) : 0));
+
+    // 双向柱使用对称 Y 轴，确保 0 轴始终位于图表中央且一定生成 0 刻度
+    const requestPeak = Math.max(
+        1,
+        ...inbound.map((h) => Number(h && h.requests) || 0),
+        ...outbound.map((h) => Number(h && h.requests) || 0)
+    );
+    const requestAxisMax = _niceCeil(requestPeak * 1.1);
+    const requestYScale = httpIoTrendChart.options.scales.y;
+    requestYScale.min = -requestAxisMax;
+    requestYScale.max = requestAxisMax;
+    requestYScale.ticks.stepSize = requestAxisMax >= 10 ? requestAxisMax / 2 : requestAxisMax;
+
+    // 流量线同样使用对称 y2 轴，确保流量 0 线与请求柱 0 线重合
+    const bytePeak = Math.max(
+        0,
+        ...inbound.map((h) => Math.max(Number(h && h.inbound_bytes) || 0, Number(h && h.outbound_bytes) || 0)),
+        ...outbound.map((h) => Math.max(Number(h && h.inbound_bytes) || 0, Number(h && h.outbound_bytes) || 0))
+    );
+    const byteAxisMax = _niceCeil(Math.max(1, bytePeak * 1.1));
+    const byteYScale = httpIoTrendChart.options.scales.y2;
+    byteYScale.min = -byteAxisMax;
+    byteYScale.max = byteAxisMax;
+    byteYScale.ticks.stepSize = byteAxisMax >= 10 ? byteAxisMax / 2 : byteAxisMax;
+
     httpIoTrendChart.update('active');
 }
 

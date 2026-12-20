@@ -197,7 +197,8 @@
                                 </tr>
                             </tbody>
                         </table>
-                        <!-- 24 小时请求趋势柱状图：每小时总请求数 + 错误数，入站+出站各一组 -->
+                        <!-- 24 小时请求与流量双向趋势图：出站为 Y 轴正向，入站为 Y 轴负向 -->
+                        <div id="http-io-legend" class="http-io-legend" aria-label="HTTP I/O chart legend"></div>
                         <div class="http-io-chart-wrap">
                             <canvas id="http-io-trend-chart"></canvas>
                         </div>
