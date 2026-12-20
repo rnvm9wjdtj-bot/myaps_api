@@ -79,6 +79,8 @@ class MonitorService:
         # 使用 alert_normalize 归一化 key（与 _add_alert 内口径一致），避免数值抖动导致的 key 漂移。
         self._resource_fail_count: Dict[str, int] = {}
         self._resource_fail_consecutive = 3
+        # 最近一次采集判定的生效资源告警（已过连续计数门槛），供 health_check 复用铃铛口径
+        self._last_confirmed_resource_alerts: List[str] = []
         # 数据库健康状态（优化：实现智能检查策略）
         self._db_health_status = {}
         # 对外请求 24 小时聚合缓存
@@ -118,6 +120,7 @@ class MonitorService:
         # 连续 N 次超阈值才告警，屏蔽单次尖峰抖动
         # key 归一化复用 _add_alert 内部 alert_type 的前半段（source_归一化消息），
         # 保证 key 稳定、数值抖动不漂移
+        confirmed_alerts: List[str] = []
         current_keys = set()
         for alert in raw_alerts:
             key = _normalize_alert_message(alert)
@@ -126,16 +129,31 @@ class MonitorService:
             cur = prev + 1
             self._resource_fail_count[key] = cur
             if cur >= self._resource_fail_consecutive:
-                self._add_alert("warning", alert, "resource")
+                confirmed_alerts.append(alert)
 
         # 本轮未出现的告警类型 → 清零连续计数（抖动被打断 / 已恢复正常）
         for stale in list(self._resource_fail_count.keys()):
             if stale not in current_keys:
                 self._resource_fail_count.pop(stale, None)
 
+        # 记录本次判定结果：铃铛在此统一 _add_alert；
+        # health_check 等其他链路通过 get_resource_alert_state 只读复用，不独立推进计数
+        self._last_confirmed_resource_alerts = confirmed_alerts
+        for alert in confirmed_alerts:
+            self._add_alert("warning", alert, "resource")
+
         # 设置缓存
         self._set_cache_data("resource", metrics)
         return metrics
+
+    def get_resource_alert_state(self) -> List[str]:
+        """获取当前应生效的资源告警（已过连续计数门槛）。
+
+        供 health_check 等链路复用铃铛口径：确保判定链路已执行（5s 缓存内幂等），
+        并返回最近一次采集的判定结果，避免各自调 check_thresholds 导致计数互相干扰。
+        """
+        self.get_resource_metrics()
+        return list(self._last_confirmed_resource_alerts)
 
     async def get_database_metrics(self) -> Dict[str, Any]:
         """获取数据库指标"""
@@ -499,11 +517,13 @@ class MonitorService:
         checks = {}
         healthy_count = 0
         total_count = 0
+        resource_alerts: List[str] = []
 
         # 检查资源
         try:
-            resource = self.resource_collector.get_current_metrics()
-            resource_alerts = self.resource_collector.check_thresholds(resource)
+            # 复用 get_resource_metrics 的连续计数判定结果（铃铛口径唯一），
+            # 不在此独立调 check_thresholds：单次尖峰不应进铃铛，也不应影响健康度
+            resource_alerts = self.get_resource_alert_state()
             checks["resource"] = {
                 "status": "healthy" if not resource_alerts else "warning",
                 "message": "资源使用正常" if not resource_alerts else f"有 {len(resource_alerts)} 个告警",
@@ -553,43 +573,56 @@ class MonitorService:
             self._add_alert("error", error_msg, "scheduler")
             total_count += 1
 
-        # 检查 HTTP
+        # 检查入站 HTTP：错误率仅作观测与告警提示，不计入系统健康度聚合。
+        # 4xx/5xx 多为调用方行为或上游依赖波动，不应决定本服务的 overall 状态。
+        # affects_overall=False 表示该项不参与 healthy_count/total_count 统计。
         try:
             http_metrics = await self.get_http_metrics()
             summary = http_metrics.get("summary", {})
-            # 健康检查只统计 5xx 服务端错误：4xx（如 422 数据校验失败）属调用方问题，
-            # 不计入系统异常口径；监控列表展示仍用 error_rate（>=400）
+            # 这里只统计 5xx 服务端错误：4xx（如 422 数据校验失败）属调用方问题；
+            # 监控列表展示仍用 error_rate（>=400）
             server_error_rate = summary.get("server_error_rate", 0)
             if server_error_rate < 5:
-                checks["http"] = {"status": "healthy", "message": f"HTTP 服务正常 (服务端错误率: {server_error_rate}%)"}
-                healthy_count += 1
+                checks["http"] = {
+                    "status": "healthy",
+                    "affects_overall": False,
+                    "message": f"HTTP 服务正常 (服务端错误率: {server_error_rate}%)，该项不计入系统健康度",
+                }
             else:
-                checks["http"] = {"status": "warning", "message": f"HTTP 服务端错误率较高: {server_error_rate}%"}
+                checks["http"] = {
+                    "status": "warning",
+                    "affects_overall": False,
+                    "message": f"HTTP 服务端错误率较高: {server_error_rate}%（仅告警提示，不计入系统健康度）",
+                }
                 self._add_alert("warning", f"HTTP 服务端错误率较高: {server_error_rate}%", "http")
-            total_count += 1
         except Exception as e:
             error_msg = f"HTTP 检查失败: {str(e)}"
-            checks["http"] = {"status": "error", "message": error_msg}
+            checks["http"] = {"status": "error", "affects_overall": False, "message": error_msg}
             self._add_alert("error", error_msg, "http")
-            total_count += 1
 
-        # 检查对外 HTTP 请求
+        # 检查对外 HTTP 请求：同样仅作观测与告警提示，不参与系统健康度聚合。
+        # 外发请求错误率受外部系统/网络影响，不代表本进程自身健康。
         try:
             outbound_http_metrics = await self.get_outbound_http_metrics()
             summary = outbound_http_metrics.get("summary", {})
             error_rate = summary.get("error_rate", 0)
             if error_rate < 5:
-                checks["outbound_http"] = {"status": "healthy", "message": f"对外 HTTP 请求正常 (错误率: {error_rate}%)"}
-                healthy_count += 1
+                checks["outbound_http"] = {
+                    "status": "healthy",
+                    "affects_overall": False,
+                    "message": f"对外 HTTP 请求正常 (错误率: {error_rate}%)，该项不计入系统健康度",
+                }
             else:
-                checks["outbound_http"] = {"status": "warning", "message": f"对外 HTTP 请求错误率较高: {error_rate}%"}
+                checks["outbound_http"] = {
+                    "status": "warning",
+                    "affects_overall": False,
+                    "message": f"对外 HTTP 请求错误率较高: {error_rate}%（仅告警提示，不计入系统健康度）",
+                }
                 self._add_alert("warning", f"对外 HTTP 请求错误率较高: {error_rate}%", "outbound_http")
-            total_count += 1
         except Exception as e:
             error_msg = f"对外 HTTP 请求检查失败: {str(e)}"
-            checks["outbound_http"] = {"status": "error", "message": error_msg}
+            checks["outbound_http"] = {"status": "error", "affects_overall": False, "message": error_msg}
             self._add_alert("error", error_msg, "outbound_http")
-            total_count += 1
 
         # 检查 Redis
         try:
@@ -607,16 +640,20 @@ class MonitorService:
             self._add_alert("error", error_msg, "redis")
             total_count += 1
 
-        # 确定整体状态
+        # 确定整体状态：仅聚合资源、数据库、调度器、Redis 四个基础检查项；
+        # 入站/出站 HTTP 属于流量质量指标（checks 中 affects_overall=False），不参与计数。
+        # total_count 正常应为 4（每个基础检查成功或异常都计 1）。
         if healthy_count == total_count:
             status = "healthy"
             message = "所有系统运行正常"
-        elif healthy_count >= total_count - 1:  # 最多只有一个系统有问题
+        elif healthy_count >= total_count - 1:  # 最多只有一个基础检查项异常
             status = "degraded"
             message = "部分系统存在警告"
         else:
             status = "unhealthy"
             message = "多个系统异常，需要关注"
+
+        self._ensure_baseline_health_alerts(checks, resource_alerts=resource_alerts)
 
         return {
             "status": status,
@@ -624,6 +661,38 @@ class MonitorService:
             "checks": checks,
             "message": message,
         }
+
+    def _ensure_baseline_health_alerts(
+        self,
+        checks: Dict[str, Dict[str, Any]],
+        resource_alerts: Optional[List[str]] = None,
+    ) -> None:
+        """确保健康度四个基础检查项的异常均在铃铛告警列表中有对应来源。"""
+        resource_messages = list(resource_alerts or [])
+
+        for source in ("resource", "database", "scheduler", "redis"):
+            check = checks.get(source) or {}
+            check_status = check.get("status")
+            if check_status not in ("warning", "error"):
+                continue
+
+            # 已存在同 source 的具体告警时保留原文，避免再追加“有 N 个告警”之类汇总项
+            if any(alert.get("source") == source for alert in self._alerts):
+                continue
+
+            level = "error" if check_status == "error" else "warning"
+
+            # resource 的 check.message 只是“有 N 个告警”的汇总句；
+            # clear 后缓存命中时，需要用已确认的具体阈值告警重建铃铛条目。
+            if source == "resource" and check_status == "warning":
+                if not resource_messages:
+                    resource_messages = self.get_resource_alert_state()
+                if resource_messages:
+                    for message in resource_messages:
+                        self._add_alert(level, message, source)
+                    continue
+
+            self._add_alert(level, check.get("message") or f"{source} 检查异常", source)
 
     def _add_alert(self, level: str, message: str, source: str):
         """添加告警"""

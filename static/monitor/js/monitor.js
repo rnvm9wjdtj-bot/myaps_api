@@ -40,6 +40,7 @@ window.addEventListener('langchange', () => {
         redisBufferChart = null;
     }
     initRedisCharts();
+    refreshStatusIndicatorI18n();
 });
 
 // 存储实际错误状态
@@ -320,12 +321,12 @@ function handleInactivityTimeout() {
     }
     
     // 显示提示信息
-    const statusIndicator = document.getElementById('status-indicator');
-    if (statusIndicator) {
-        statusIndicator.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.paused') : '● 监控已暂停（长时间未活动）';
-        statusIndicator.className = 'status warning';
-    }
-    
+    applyStatusIndicator(
+        'warning',
+        'monitor.monitor.paused',
+        '● 监控已暂停（长时间未活动）'
+    );
+
     // 显示超时提示模态框
     showInactivityModal();
 }
@@ -798,24 +799,48 @@ async function refreshAll() {
     }
 }
 
+// 健康检查接口通道状态：/health 请求失败（监控后端不可达）时置 true，恢复成功后置 false。
+// 不依赖已被注释屏蔽的 #status-indicator，作为“后端失连红灯”的独立事实源。
+let healthChannelOffline = false;
+
 // 检查告警条件并更新title
 function checkAlertConditions() {
     const hasDbError = checkDatabaseError();
     const hasDatabaseOffline = checkDatabaseOffline();
     const hasUnreadLogs = checkUnreadLogs();
+    const hasUnreadAlerts = checkUnreadAlerts();
+    const hasUnreadErrorAlerts = checkUnreadErrorAlerts();
     const hasSystemError = checkSystemStatus();
-    
-    if (hasDbError || hasUnreadLogs || hasSystemError) {
-        startTitleAlert(hasSystemError, hasDatabaseOffline);
+
+    // 红灯（严重）口径：未读的 error 级铃铛告警、健康检查通道失联，
+    // 或兼容旧链路的 #status-indicator.error / 数据库详情徽章 error；
+    // 其余未读（warning 告警、未读日志、DB warning 徽章）为黄灯。
+    const isCritical = hasUnreadErrorAlerts || healthChannelOffline
+        || hasSystemError || hasDatabaseOffline;
+    const hasAnyAlert = hasDbError || hasUnreadLogs || hasUnreadAlerts
+        || hasSystemError || healthChannelOffline;
+
+    if (hasAnyAlert) {
+        startTitleAlert(isCritical);
     } else {
         stopTitleAlert();
     }
 }
 
-// 检查系统状态（后端失连）
+// 检查系统状态（兼容：仅当 #status-indicator 恢复显示且带 error 类时生效）
 function checkSystemStatus() {
     const statusIndicator = document.getElementById('status-indicator');
-    return statusIndicator && statusIndicator.classList.contains('error');
+    return !!statusIndicator && statusIndicator.classList.contains('error');
+}
+
+// 检查是否存在未读告警（与铃铛角标数字同源的内存未读计数；打开告警面板即清零）
+function checkUnreadAlerts() {
+    return typeof unreadAlertsCount !== 'undefined' && unreadAlertsCount > 0;
+}
+
+// 检查是否存在未读的 error 级系统告警（红灯口径；warning 级未读只亮黄灯）
+function checkUnreadErrorAlerts() {
+    return typeof unreadErrorAlertsCount !== 'undefined' && unreadErrorAlertsCount > 0;
 }
 
 // 检查数据库错误
@@ -867,16 +892,16 @@ function checkUnreadLogs() {
     return hasUnread;
 }
 
-// 开始title闪烁
-function startTitleAlert(hasSystemError, hasDatabaseOffline) {
+// 开始title闪烁；isCritical=true 时红灯/白灯交替（严重错误），否则黄灯/白灯交替（普通未读）
+function startTitleAlert(isCritical) {
     if (titleAlertInterval) {
         clearInterval(titleAlertInterval);
     }
-    
+
     let blinkState = 0;
     let blinkPattern;
-    
-    if (hasSystemError || hasDatabaseOffline) {
+
+    if (isCritical) {
         // 后端失连或数据库离线时的闪烁模式：红灯与白灯交替，始终保留完整标题
         blinkPattern = [
             `🔴 ${originalTitle}`,
@@ -902,15 +927,8 @@ function startTitleAlert(hasSystemError, hasDatabaseOffline) {
         // 每完成一轮闪烁（4次）后暂停一下，形成节律
         if (blinkState === 0) {
             clearInterval(titleAlertInterval);
-            setTimeout(() => {
-                const hasDbError = checkDatabaseError();
-                const hasDatabaseOffline = checkDatabaseOffline();
-                const hasUnreadLogs = checkUnreadLogs();
-                const hasSystemError = checkSystemStatus();
-                if (hasDbError || hasUnreadLogs || hasSystemError) {
-                    startTitleAlert(hasSystemError, hasDatabaseOffline);
-                }
-            }, 800); // 暂停时间，调整节律
+            // 一轮结束后回到统一判定入口，避免在此复制一份条件导致口径漂移
+            setTimeout(checkAlertConditions, 800); // 暂停时间，调整节律
         }
     }, 300); // 闪烁速度，调整闪烁频率
 }
@@ -928,33 +946,106 @@ function stopTitleAlert() {
 async function fetchHealth() {
     try {
         const response = await fetch(`${API_BASE}/health`);
+        if (!response.ok) {
+            throw new Error(`健康检查接口异常: HTTP ${response.status}`);
+        }
         const data = await response.json();
+        healthChannelOffline = false;
         updateHealthStatus(data);
     } catch (error) {
         console.error('获取健康状态失败:', error);
-        setSystemStatus('error', typeof i18n !== 'undefined' ? i18n.t('monitor.connection.failed') : '连接失败');
+        healthChannelOffline = true;
+        setSystemStatus(
+            'error',
+            typeof i18n !== 'undefined' ? i18n.t('monitor.connection.failed') : '连接失败',
+            'monitor.connection.failed'
+        );
+    } finally {
+        // 通道状态可能刚翻转（失联/恢复），立即重算 title 灯色，不必等下一轮轮询
+        checkAlertConditions();
     }
+}
+
+// 记录当前状态徽标的翻译键和兜底文案，供语言切换后重新应用。
+let statusIndicatorI18n = {
+    key: 'monitor.status.healthy',
+    fallback: '● 系统正常'
+};
+
+// 统一更新状态徽标，确保 textContent、className 和 data-i18n 同步。
+function applyStatusIndicator(statusClass, i18nKey, fallbackText) {
+    const indicator = getElement('status-indicator');
+    if (!indicator) return;
+
+    statusIndicatorI18n = {
+        key: i18nKey || null,
+        fallback: fallbackText || ''
+    };
+
+    if (i18nKey) {
+        indicator.setAttribute('data-i18n', i18nKey);
+    } else {
+        indicator.removeAttribute('data-i18n');
+    }
+
+    let text = fallbackText || '';
+    if (i18nKey && typeof i18n !== 'undefined' && typeof i18n.t === 'function') {
+        const translated = i18n.t(i18nKey);
+        if (translated && translated !== i18nKey) {
+            text = translated;
+        }
+    }
+
+    if (text && !text.startsWith('●')) {
+        text = `● ${text}`;
+    }
+
+    indicator.textContent = text;
+    indicator.className = `status ${statusClass}`;
+}
+
+// 语言包切换后，按当前状态键重新生成徽标文案和圆点前缀。
+function refreshStatusIndicatorI18n() {
+    const indicator = document.getElementById('status-indicator');
+    if (!indicator) return;
+
+    const statusClass = Array.from(indicator.classList)
+        .find((className) => className !== 'status') || 'healthy';
+
+    applyStatusIndicator(
+        statusClass,
+        statusIndicatorI18n.key,
+        statusIndicatorI18n.fallback
+    );
 }
 
 // 更新健康状态显示
 function updateHealthStatus(data) {
-    const indicator = getElement('status-indicator');
     const statusMap = {
-        'healthy': { text: typeof i18n !== 'undefined' ? i18n.t('monitor.status.healthy') : '● 系统正常', class: 'healthy' },
-        'degraded': { text: typeof i18n !== 'undefined' ? i18n.t('monitor.status.partial_warnings') : '● 部分警告', class: 'warning' },
-        'unhealthy': { text: typeof i18n !== 'undefined' ? i18n.t('monitor.status.unhealthy') : '● 系统异常', class: 'error' }
+        'healthy': {
+            class: 'healthy',
+            i18nKey: 'monitor.status.healthy',
+            fallback: '● 系统正常'
+        },
+        'degraded': {
+            class: 'warning',
+            i18nKey: 'monitor.status.partial_warnings',
+            fallback: '● 部分警告'
+        },
+        'unhealthy': {
+            class: 'error',
+            i18nKey: 'monitor.status.unhealthy',
+            fallback: '● 系统异常'
+        }
     };
 
     const status = statusMap[data.status] || statusMap['unhealthy'];
-    indicator.textContent = status.text;
-    indicator.className = `status ${status.class}`;
+    applyStatusIndicator(status.class, status.i18nKey, status.fallback);
 }
 
-// 设置系统状态
-function setSystemStatus(status, text) {
-    const indicator = getElement('status-indicator');
-    indicator.textContent = `● ${text}`;
-    indicator.className = `status ${status}`;
+// 设置系统状态；传入 i18nKey 时同步 data-i18n，否则移除旧键避免翻译覆盖。
+function setSystemStatus(status, text, i18nKey = null) {
+    applyStatusIndicator(status, i18nKey, `● ${text}`);
 }
 
 // 获取资源指标
@@ -1528,6 +1619,8 @@ function updateDbLatencyChart(connections, mainDb) {
 let previousAlerts = [];
 
 let unreadAlertsCount = 0;
+// 其中 level=error 的未读数，单独驱动 title 红灯；打开告警面板即与总未读一起清零
+let unreadErrorAlertsCount = 0;
 let alertsModalOpen = false;
 
 // 打开告警弹窗
@@ -1537,7 +1630,9 @@ function openAlertsModal() {
         modal.style.display = 'flex';
         alertsModalOpen = true;
         unreadAlertsCount = 0;
+        unreadErrorAlertsCount = 0;
         updateAlertsBadge();
+        checkAlertConditions();
         fetchAlerts();
     }
 }
@@ -1561,6 +1656,17 @@ function updateAlertsBadge() {
     } else {
         badge.style.display = 'none';
     }
+}
+
+// 根据后端“当前告警项”数量控制铃铛按钮的显隐与摆动。
+// 与角标解耦：角标数字跟未读数（打开面板即清零），按钮显隐/摆动跟告警是否仍存在；
+// 因此打开面板后角标消失，只要告警未被清空，铃铛依旧显示并摆动。
+function updateAlertsButtonState(alertCount) {
+    const btn = document.getElementById('alerts-btn');
+    if (!btn) return;
+    const hasAlerts = Number(alertCount) > 0;
+    btn.classList.toggle('has-alerts', hasAlerts);
+    btn.style.display = hasAlerts ? 'inline-flex' : 'none';
 }
 
 // 格式化运行时间
@@ -2211,6 +2317,9 @@ function updateHTTPDisplay(data) {
 function updateAlertsDisplay(alerts) {
     const listEl = getElement('alert-list');
 
+    // 按钮显隐/摆动只取决于当前告警项数量；须放在空列表 early-return 之前，空列表才能隐藏按钮
+    updateAlertsButtonState(Array.isArray(alerts) ? alerts.length : 0);
+
     if (alerts.length === 0) {
         listEl.innerHTML = '<div class="empty-state">' + (typeof i18n !== 'undefined' ? i18n.t('monitor.status.no_alerts') : '暂无告警') + '</div>';
         previousAlerts = [];
@@ -2283,20 +2392,28 @@ function updateAlertsDisplay(alerts) {
 
     // 更新上一次的告警列表，并在弹窗关闭时累加未读数
     if (!alertsModalOpen) {
-        const newCount = alerts.reduce((cnt, a) => {
-            // 去重键用 source + 归一化消息前缀（与后端 _add_alert 的 alert_type 思路一致）。
-            // 不能用 timestamp：后端对持续告警每次检查都会刷新 timestamp，会导致每轮轮询都被判为新告警。
-            const existed = previousAlerts.some(p =>
-                p.source === a.source &&
-                (p.message || '').split(':')[0] === (a.message || '').split(':')[0]
-            );
-            return existed ? cnt : cnt + 1;
-        }, 0);
+        let newCount = 0;
+        let newErrorCount = 0;
+        for (const a of alerts) {
+            // 去重键与列表更新高亮统一使用 getAlertType：忽略 timestamp、括号内容和波动数值。
+            // 不能只比较冒号前缀，Swap/CPU 等无冒号文案中的 53.0% -> 52.9% 会被误判为新告警。
+            const currentAlertType = getAlertType(a);
+            const existed = previousAlerts.some(p => getAlertType(p) === currentAlertType);
+            if (!existed) {
+                newCount += 1;
+                // 仅 error 级新告警计入红灯未读；warning 及以下保持黄灯
+                if (a.level === 'error') newErrorCount += 1;
+            }
+        }
         if (newCount > 0) unreadAlertsCount += newCount;
+        if (newErrorCount > 0) unreadErrorAlertsCount += newErrorCount;
     } else {
         unreadAlertsCount = 0;
+        unreadErrorAlertsCount = 0;
     }
     updateAlertsBadge();
+    // 未读计数可能刚累加（新告警）或在面板打开时被清零，立即同步 title 闪烁，不必等下一轮定时刷新
+    checkAlertConditions();
 
     previousAlerts = [...alerts];
 
@@ -2452,7 +2569,10 @@ async function clearAlerts() {
         previousAlerts = [];
 
         unreadAlertsCount = 0;
+        unreadErrorAlertsCount = 0;
         updateAlertsBadge();
+        updateAlertsButtonState(0);
+        checkAlertConditions();
         await fetchAlerts();
         closeAlertsModal();
     } catch (error) {

@@ -243,6 +243,9 @@ body {
     .badge {
         animation: none;
     }
+    .btn-alerts.has-alerts .alerts-icon {
+        animation: none;
+    }
 }
 
 .badge.healthy {
@@ -3565,7 +3568,25 @@ td {
 }
 
 .btn-alerts .alerts-icon {
-    font-size: 14px;
+    display: inline-block;
+    font-size: 16px;
+    line-height: 1;
+    transform-origin: 50% 0;
+}
+
+/* 存在活跃告警时铃铛周期性摆动：每个周期前段静止，随后衰减摆动，兼顾提醒与打扰 */
+.btn-alerts.has-alerts .alerts-icon {
+    animation: alerts-bell-swing 2.4s ease-in-out infinite;
+}
+
+@keyframes alerts-bell-swing {
+    0%, 55%, 100% { transform: rotate(0deg); }
+    60%      { transform: rotate(18deg); }
+    65%      { transform: rotate(-15deg); }
+    70%      { transform: rotate(12deg); }
+    75%      { transform: rotate(-9deg); }
+    80%      { transform: rotate(5deg); }
+    85%      { transform: rotate(0deg); }
 }
 
 /* header 中的 nav-badge 使用数字角标（而非圆点） */

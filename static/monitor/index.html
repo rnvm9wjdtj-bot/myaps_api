@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n-page-title="page.title">MyAPI 系统监控面板</title>
     <link rel="icon" type="image/svg+xml" href="/static/monitor/favicon.svg">
-    <link rel="stylesheet" href="/static/monitor/css/monitor.css">
+    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261220-bell">
     <link rel="stylesheet" href="/static/monitor/lib/prism.min.css">
     <script src="/static/monitor/lib/chart.min.js"></script>
     <script src="/static/monitor/lib/prism.min.js"></script>
@@ -18,12 +18,12 @@
         <header class="header">
             <nav class="nav-menu">
                 <a href="#" class="nav-item active" data-page="overview" data-i18n="monitor.nav.overview">📊 Overview</a>
-                <a href="#" class="nav-item" data-page="database" data-i18n="monitor.nav.database">🗃️ 数据库<span id="database-badge" class="nav-badge" style="display: none;"></span></a>
+                <a href="#" class="nav-item" data-page="database"><span data-i18n="monitor.nav.database">🗃️ 数据库</span><span id="database-badge" class="nav-badge" style="display: none;"></span></a>
                 <a href="#" class="nav-item" data-page="event-helpers" data-i18n="monitor.nav.events">☎️ 事件处理</a>
                 <a href="#" class="nav-item" data-page="scheduler" data-i18n="monitor.nav.scheduler">⏰ 定时任务</a>
-                <a href="#" class="nav-item" data-page="api-requests" data-i18n="monitor.nav.http_requests">📥 接收请求<span id="api-requests-badge" class="nav-badge" style="display: none;"></span></a>
-                <a href="#" class="nav-item" data-page="outbound-requests" data-i18n="monitor.nav.outbound_requests">📤 发送请求<span id="outbound-requests-badge" class="nav-badge" style="display: none;"></span></a>
-                <a href="#" class="nav-item" data-page="logs" data-i18n="monitor.nav.logs">📋 日志<span id="logs-badge" class="nav-badge" style="display: none;"></span></a>
+                <a href="#" class="nav-item" data-page="api-requests"><span data-i18n="monitor.nav.http_requests">📥 接收请求</span><span id="api-requests-badge" class="nav-badge" style="display: none;"></span></a>
+                <a href="#" class="nav-item" data-page="outbound-requests"><span data-i18n="monitor.nav.outbound_requests">📤 发送请求</span><span id="outbound-requests-badge" class="nav-badge" style="display: none;"></span></a>
+                <a href="#" class="nav-item" data-page="logs"><span data-i18n="monitor.nav.logs">📋 日志</span><span id="logs-badge" class="nav-badge" style="display: none;"></span></a>
             </nav>
             <div class="header-info">
 
@@ -32,12 +32,14 @@
                     <option value="en-US">🇺🇸 English</option>
                     <option value="de-DE">🇩🇪 Deutsch</option>
                 </select>
-                <button id="alerts-btn" class="btn btn-alerts" onclick="openAlertsModal()" title="打开告警面板">
+                <button id="alerts-btn" class="btn btn-alerts" onclick="openAlertsModal()" title="打开告警面板" style="display: none;">
                     <span class="alerts-icon">🔔</span>
-                    <span data-i18n="monitor.card.system_alerts">系统告警</span>
                     <span id="alerts-badge" class="nav-badge" style="display:none;">0</span>
                 </button>
+                <!-- 暂时屏蔽顶部健康度指示（需要恢复时取消本段注释即可）；健康判定仍在 /monitor/api/health 与告警铃铛中生效
                 <span id="status-indicator" class="status healthy" data-i18n="monitor.status.healthy">● 系统正常</span>
+                -->
+
                 <span id="last-update"><span data-i18n="monitor.other.last_update">最后更新</span>&nbsp;&nbsp;--</span>
                 <button id="refresh-btn" class="btn btn-primary" onclick="refreshAll()" data-i18n="monitor.btn.refresh">刷新</button>
                 <button id="restart-btn" class="btn btn-danger" onclick="showRestartDialog()" data-i18n="monitor.btn.restart" style="display:none;">重启服务</button>
@@ -953,6 +955,6 @@
         </div>
     </div>
 
-    <script src="/static/monitor/js/monitor.js"></script>
+    <script src="/static/monitor/js/monitor.js?v=20261220-bell4"></script>
 </body>
 </html>
