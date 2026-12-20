@@ -41,7 +41,8 @@ def should_record_to_db(required_level: str) -> bool:
 def _empty_hourly(hours: int, start: datetime) -> List[Dict[str, Any]]:
     """空数据场景下的 hourly 占位（与 _hourly_sqlite 返回结构一致）"""
     return [
-        {"hour": (start + timedelta(hours=i)).strftime("%H"), "requests": 0, "errors": 0}
+        {"hour": (start + timedelta(hours=i)).strftime("%H"),
+         "requests": 0, "errors": 0, "inbound_bytes": 0, "outbound_bytes": 0}
         for i in range(hours)
     ]
 
@@ -81,14 +82,28 @@ def _query_single_hour_bucket(
     hour_start: datetime,
     extra_where: str = "",
     extra_params: Optional[List[Any]] = None,
-) -> Dict[str, int]:
-    """查询单个小时档位的请求数/错误数（无 GROUP BY，O(1) 查询）。"""
+) -> Dict[str, Any]:
+    """查询单个小时档位的请求数/错误数/字节数（无 GROUP BY，O(1) 查询）。
+
+    bytes 聚合策略：
+      - api_requests（入站事务）：payload_size=收到的请求体，response_size=返回的响应体
+      - outbound_api_requests（出站外呼）：payload_size=发出的请求体，response_size=外呼响应体
+      - 其他表：暂无专用字节列，返回 0
+    """
     import sqlite3
 
     hour_end = hour_start + timedelta(hours=1)
+    # bytes 聚合（仅 HTTP 出入站两张表有专用 IntField 列）
+    bytes_sql = ""
+    if table_name in ("api_requests", "outbound_api_requests"):
+        bytes_sql = (
+            f", COALESCE(SUM(payload_size), 0)  AS inbound_bytes, "
+            f"COALESCE(SUM(response_size), 0) AS outbound_bytes"
+        )
     sql = (
         f"SELECT COUNT(*) AS requests, "
-        f"SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS errors "
+        f"SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS errors"
+        f"{bytes_sql} "
         f"FROM {table_name} "
         f"WHERE timestamp >= ? AND timestamp < ? {extra_where}"
     )
@@ -104,9 +119,20 @@ def _query_single_hour_bucket(
             conn.close()
     except Exception as e:
         logger.error(f"hourly single-bucket 查询失败 ({table_name}): {e}")
-        return {"requests": 0, "errors": 0}
+        return {"requests": 0, "errors": 0, "inbound_bytes": 0, "outbound_bytes": 0}
 
-    return {"requests": row["requests"], "errors": int(row["errors"] or 0)}
+    result: Dict[str, Any] = {
+        "requests": int(row["requests"] or 0),
+        "errors": int(row["errors"] or 0),
+    }
+    # bytes 列仅 HTTP 出入站两表存在，其他监控表的聚合 SQL 不含这两列，用 row.keys() 安全探测
+    if "inbound_bytes" in row.keys():
+        result["inbound_bytes"] = int(row["inbound_bytes"] or 0)
+        result["outbound_bytes"] = int(row["outbound_bytes"] or 0)
+    else:
+        result["inbound_bytes"] = 0
+        result["outbound_bytes"] = 0
+    return result
 
 
 def _hourly_sqlite(
@@ -139,8 +165,10 @@ def _hourly_sqlite(
         extra_params: 与 extra_where 的 ? 占位符一一对应的参数列表
 
     Returns:
-        hours 个 bucket，每个 {"hour": "HH", "requests": int, "errors": int} ——
+        hours 个 bucket，每个 {"hour": "HH", "requests": int, "errors": int,
+        "inbound_bytes": int, "outbound_bytes": int} ——
         hour 为两位十进制小时（已按 TIMEZONE_OFFSET 转当地时区），不带 ":00" 后缀。
+        bytes 列仅 api_requests 表由专用 IntField 聚合得到，其余表返回 0。
         无数据的 bucket 补齐为 0，保持时间序列连续。
     """
     # 窗口构建（跨度固定 hours-1 小时，hours 个整点桶，右端永远是当前 UTC 整点）：
@@ -177,7 +205,13 @@ def _hourly_sqlite(
             bucket = _query_single_hour_bucket(table_name, hour_start_utc, extra_where, extra_params)
             _hourly_bucket_cache[bucket_key] = bucket
 
-        result.append({"hour": hour_str, "requests": bucket["requests"], "errors": bucket["errors"]})
+        result.append({
+            "hour": hour_str,
+            "requests": bucket["requests"],
+            "errors": bucket["errors"],
+            "inbound_bytes": bucket.get("inbound_bytes", 0),
+            "outbound_bytes": bucket.get("outbound_bytes", 0),
+        })
 
     return result
 

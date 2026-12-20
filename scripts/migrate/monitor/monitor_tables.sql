@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS outbound_api_requests (
     status_code INTEGER NOT NULL,
     duration REAL NOT NULL,
     request_headers TEXT,
+    payload_size INTEGER,
+    response_size INTEGER,
     request_body TEXT,
     response_headers TEXT,
     response_body TEXT,

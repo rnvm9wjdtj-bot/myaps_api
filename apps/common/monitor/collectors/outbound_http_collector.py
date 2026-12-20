@@ -126,6 +126,17 @@ class OutboundHTTPCollector:
         except:
             response_body = str(response_body)[:max_size] if response_body is not None else None
 
+        # 落库字节数：优先采用调用方统计的真实载荷大小（http_client_wrapper 按 bytes 计算），
+        # 未传或为 0 时回退为截断后 body 的长度；无 body 存 None（与 api_requests 口径一致）
+        final_request_size = (
+            int(request_size) if request_size and request_size > 0
+            else (len(request_body) if request_body is not None else 0)
+        )
+        final_response_size = (
+            int(response_size) if response_size and response_size > 0
+            else (len(response_body) if response_body is not None else 0)
+        )
+
         # 构建请求信息
         timestamp = time.time()
         is_error = bool(status_code >= 400 or error_message)
@@ -160,8 +171,8 @@ class OutboundHTTPCollector:
                 self._stats["total_errors"] += 1
             if is_slow:
                 self._stats["total_slow_requests"] += 1
-            self._stats["total_request_bytes"] += max(0, request_size)
-            self._stats["total_response_bytes"] += max(0, response_size)
+            self._stats["total_request_bytes"] += max(0, final_request_size)
+            self._stats["total_response_bytes"] += max(0, final_response_size)
 
             # URL 统计（按 base url 聚合，剥离 query string 避免动态 params 导致统计项爆炸）
             url_key = f"{method} {url.split('?')[0]}"
@@ -199,8 +210,10 @@ class OutboundHTTPCollector:
             "duration": duration,
             "request_headers": json.dumps(request_headers) if request_headers else None,
             "request_body": request_body,
+            "payload_size": final_request_size or None,
             "response_headers": json.dumps(response_headers) if response_headers else None,
             "response_body": response_body,
+            "response_size": final_response_size or None,
             "error_message": error_message,
             "module": module,
             "is_error": is_error,
@@ -311,6 +324,17 @@ class OutboundHTTPCollector:
         except:
             response_body = str(response_body)[:max_size] if response_body is not None else None
 
+        # 落库字节数：优先采用调用方统计的真实载荷大小（http_client_wrapper 按 bytes 计算），
+        # 未传或为 0 时回退为截断后 body 的长度；无 body 存 None（与 api_requests 口径一致）
+        final_request_size = (
+            int(request_size) if request_size and request_size > 0
+            else (len(request_body) if request_body is not None else 0)
+        )
+        final_response_size = (
+            int(response_size) if response_size and response_size > 0
+            else (len(response_body) if response_body is not None else 0)
+        )
+
         request_info = {
             "timestamp": time.time(),
             "request_timestamp": request_timestamp,
@@ -345,8 +369,8 @@ class OutboundHTTPCollector:
                     self._stats["total_errors"] += 1
                 if request_info["is_slow"]:
                     self._stats["total_slow_requests"] += 1
-                self._stats["total_request_bytes"] += max(0, request_size)
-                self._stats["total_response_bytes"] += max(0, response_size)
+                self._stats["total_request_bytes"] += max(0, final_request_size)
+                self._stats["total_response_bytes"] += max(0, final_response_size)
 
                 # URL 统计（按 base url 聚合，剥离 query string 避免动态 params 导致统计项爆炸）
                 url_key = f"{method} {url.split('?')[0]}"
@@ -414,8 +438,10 @@ class OutboundHTTPCollector:
                 "duration": duration,
                 "request_headers": json.dumps(request_headers) if request_headers else None,
                 "request_body": request_body,
+                "payload_size": final_request_size or None,
                 "response_headers": json.dumps(response_headers) if response_headers else None,
                 "response_body": response_body,
+                "response_size": final_response_size or None,
                 "error_message": error_message,
                 "module": module,
                 "is_error": request_info["is_error"],

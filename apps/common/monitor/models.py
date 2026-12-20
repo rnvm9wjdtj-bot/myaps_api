@@ -152,6 +152,8 @@ class OutboundAPIRequest(Model):
     status_code = fields.IntField(description="响应状态码")
     duration = fields.FloatField(description="响应时间（秒）")
     request_headers = fields.TextField(null=True, description="请求头")
+    payload_size = fields.IntField(null=True, description="请求体大小（字节）")
+    response_size = fields.IntField(null=True, description="响应体大小（字节）")
     request_body = fields.TextField(null=True, description="请求体")
     response_headers = fields.TextField(null=True, description="响应头")
     response_body = fields.TextField(null=True, description="响应体")

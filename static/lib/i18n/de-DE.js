@@ -117,6 +117,8 @@ window.__i18n_de_DE__ = {
     'monitor.metric.total_sent': 'Gesendet gesamt',
     'monitor.metric.request_body': 'Request-Body',
     'monitor.metric.response_body': 'Response-Body',
+    'monitor.metric.bytes': 'Datenvolumen',
+    'monitor.metric.requests': 'Anfragen',
     'monitor.metric.connection_status': 'Verbindungsstatus',
     'monitor.metric.host': 'Host',
     'monitor.metric.address': 'Adresse',

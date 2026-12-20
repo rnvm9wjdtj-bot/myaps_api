@@ -2051,11 +2051,17 @@ function updateHTTPDisplay(data) {
     // 更新汇总数据（收发请求已合并为一张表，入站行使用以下 id；出站行由 updateOverviewOutboundSummary 写入）
     getElement('http-total').textContent = summary.total_requests || 0;
     getElement('http-avg-time').textContent = ((summary.avg_response_time || 0) * 1000).toFixed(0) + 'ms';
-    // HTTP 总收发流量：取后端 summary 的累计值（summary 由后端接口直接返回，包含 total_inbound_bytes / total_outbound_bytes）
-    const inboundFromBackend = data.summary?.total_inbound_bytes ?? null;
-    const outboundFromBackend = data.summary?.total_outbound_bytes ?? null;
-    if (inboundFromBackend != null) getElement('http-total-inbound').textContent = formatBytes(inboundFromBackend);
-    if (outboundFromBackend != null) getElement('http-total-outbound').textContent = formatBytes(outboundFromBackend);
+    // HTTP 入站流量：优先使用 summary_24h.hourly 求和，与总请求数/趋势图同为 24h DB 聚合；
+    // 仅在后端未返回 hourly 时回退到 collector 进程累计值（重启会清零）。
+    const inboundHourly = s24 && Array.isArray(s24.hourly) ? s24.hourly : null;
+    const inboundRequestBytes = inboundHourly
+        ? _sumHourlyBytes(inboundHourly, 'inbound_bytes')
+        : (data.summary?.total_inbound_bytes ?? 0);
+    const inboundResponseBytes = inboundHourly
+        ? _sumHourlyBytes(inboundHourly, 'outbound_bytes')
+        : (data.summary?.total_outbound_bytes ?? 0);
+    getElement('http-total-inbound').textContent = formatBytes(inboundRequestBytes);
+    getElement('http-total-outbound').textContent = formatBytes(inboundResponseBytes);
 
     // 收发请求统一徽章：只要网络组件正常即显示"运行中"，不再按错误率分级
     // （错误率高低已在表格错误率列直接体现）
@@ -5480,6 +5486,12 @@ async function fetchOverviewOutboundRequests() {
                     summary.total_requests = m24.total_requests;
                     summary.error_rate = m24.error_rate;
                     summary.avg_response_time = m24.avg_response_time;
+                    // 与请求数/趋势图同源：出站 hourly 的 inbound_bytes=发出请求体，
+                    // outbound_bytes=外呼响应体；无 hourly 时保留上方 collector 累计兜底。
+                    if (Array.isArray(m24.hourly)) {
+                        summary.total_request_bytes = _sumHourlyBytes(m24.hourly, 'inbound_bytes');
+                        summary.total_response_bytes = _sumHourlyBytes(m24.hourly, 'outbound_bytes');
+                    }
                     // 24h hourly trend：供 HTTP I/O 图表使用
                     _outboundHourlyCache = m24.hourly || null;
                     updateHttpIoTrendChart(_inboundHourlyCache, _outboundHourlyCache);
@@ -5598,11 +5610,17 @@ function initHttpIoTrendChart() {
     const labels = new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill('00');
     // i18n 辅助
     const t = (key, fallback) => (typeof i18n !== 'undefined' ? i18n.t(key) : fallback);
+    // 字节折线颜色按方向区分，线型按报文方向区分：
+    //   入站 = 蓝 #87ceeb；出站 = 绿 #98fb98
+    //   请求体 = 实线；响应体 = 虚线（同一方向两条线同色）
+    const INBOUND_BYTES_COLOR = '#87ceeb';
+    const OUTBOUND_BYTES_COLOR = '#98fb98';
+    const RESPONSE_LINE_DASH = [6, 4];
     httpIoTrendChart = new Chart(ctx.getContext('2d'), {
         type: 'bar',
         data: {
             labels,
-            // 4 个 dataset，每组两个堆叠（正常在下 + 错误在上），两组并排（入站 vs 出站）
+            // 8 个 dataset：0-3 入站/出站 stacked bar（请求数）；4-7 四条字节线（y2 轴）
             datasets: [
                 {
                     label: t('monitor.metric.direction_inbound', '入站') + ' ' + t('monitor.metric.normal_requests', '正常'),
@@ -5613,6 +5631,7 @@ function initHttpIoTrendChart() {
                     borderWidth: 1,
                     borderRadius: 2,
                     maxBarThickness: 14,
+                    yAxisID: 'y',
                 },
                 {
                     label: t('monitor.metric.direction_inbound', '入站') + ' ' + t('monitor.alert.error', '错误'),
@@ -5623,6 +5642,7 @@ function initHttpIoTrendChart() {
                     borderWidth: 1,
                     borderRadius: 2,
                     maxBarThickness: 14,
+                    yAxisID: 'y',
                 },
                 {
                     label: t('monitor.metric.direction_outbound', '出站') + ' ' + t('monitor.metric.normal_requests', '正常'),
@@ -5633,6 +5653,7 @@ function initHttpIoTrendChart() {
                     borderWidth: 1,
                     borderRadius: 2,
                     maxBarThickness: 14,
+                    yAxisID: 'y',
                 },
                 {
                     label: t('monitor.metric.direction_outbound', '出站') + ' ' + t('monitor.alert.error', '错误'),
@@ -5643,6 +5664,61 @@ function initHttpIoTrendChart() {
                     borderWidth: 1,
                     borderRadius: 2,
                     maxBarThickness: 14,
+                    yAxisID: 'y',
+                },
+                {
+                    label: t('monitor.metric.direction_inbound', '入站') + ' ' + t('monitor.metric.request_body', '请求体'),
+                    type: 'line',
+                    data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(null),
+                    borderColor: INBOUND_BYTES_COLOR,
+                    backgroundColor: INBOUND_BYTES_COLOR + '33',
+                    borderWidth: 2,
+                    pointRadius: 2,
+                    pointHoverRadius: 4,
+                    tension: 0.35,
+                    fill: false,
+                    yAxisID: 'y2',
+                },
+                {
+                    label: t('monitor.metric.direction_inbound', '入站') + ' ' + t('monitor.metric.response_body', '响应体'),
+                    type: 'line',
+                    data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(null),
+                    borderColor: INBOUND_BYTES_COLOR,
+                    backgroundColor: INBOUND_BYTES_COLOR + '33',
+                    borderWidth: 2,
+                    borderDash: RESPONSE_LINE_DASH,
+                    pointRadius: 2,
+                    pointHoverRadius: 4,
+                    tension: 0.35,
+                    fill: false,
+                    yAxisID: 'y2',
+                },
+                {
+                    label: t('monitor.metric.direction_outbound', '出站') + ' ' + t('monitor.metric.request_body', '请求体'),
+                    type: 'line',
+                    data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(null),
+                    borderColor: OUTBOUND_BYTES_COLOR,
+                    backgroundColor: OUTBOUND_BYTES_COLOR + '33',
+                    borderWidth: 2,
+                    pointRadius: 2,
+                    pointHoverRadius: 4,
+                    tension: 0.35,
+                    fill: false,
+                    yAxisID: 'y2',
+                },
+                {
+                    label: t('monitor.metric.direction_outbound', '出站') + ' ' + t('monitor.metric.response_body', '响应体'),
+                    type: 'line',
+                    data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(null),
+                    borderColor: OUTBOUND_BYTES_COLOR,
+                    backgroundColor: OUTBOUND_BYTES_COLOR + '33',
+                    borderWidth: 2,
+                    borderDash: RESPONSE_LINE_DASH,
+                    pointRadius: 2,
+                    pointHoverRadius: 4,
+                    tension: 0.35,
+                    fill: false,
+                    yAxisID: 'y2',
                 },
             ],
         },
@@ -5671,9 +5747,14 @@ function initHttpIoTrendChart() {
                     labels: { boxWidth: 10, font: { size: 11 } },
                 },
                 tooltip: {
-                    // 悬停在某个时间档位时，聚合显示该档位所有 4 个 dataset 的值
+                    // 悬停在某个时间档位时，聚合显示该档位所有 dataset 的值（4 bar + 2 line）
                     mode: 'index',
                     intersect: false,
+                    padding: 10,
+                    titleFont: { size: 11 },
+                    bodyFont: { size: 11 },
+                    footerFont: { size: 11 },
+                    footerSpacing: 3,
                     callbacks: {
                         title: (items) => {
                             if (!items.length) return '';
@@ -5683,30 +5764,39 @@ function initHttpIoTrendChart() {
                         label: () => null,
                         footer: (items) => {
                             if (!items.length) return '';
-                            // items 是该 x 索引下所有 dataset 的 TooltipItem，
-                            // dataset 定义顺序：[0]=入站正常, [1]=入站错误, [2]=出站正常, [3]=出站错误
+                            // dataset 定义顺序：
+                            //   [0]=入站正常, [1]=入站错误, [2]=出站正常, [3]=出站错误 (bar, 请求数)
+                            //   [4]=入站请求体字节(api_requests.payload_size)
+                            //   [5]=入站响应体字节(api_requests.response_size)
+                            //   [6]=出站请求体字节(outbound_api_requests.payload_size)
+                            //   [7]=出站响应体字节(outbound_api_requests.response_size)
+                            // 字节按方向分两行紧凑展示，避免 8+ 行 tooltip 被 canvas 裁剪。
                             const get = (dsIdx) => {
                                 const it = items.find(i => i.datasetIndex === dsIdx);
                                 return it ? (it.parsed.y || 0) : 0;
                             };
                             const inNormal = get(0), inErrors = get(1);
                             const outNormal = get(2), outErrors = get(3);
+                            const inReqBytes = get(4), inRespBytes = get(5);
+                            const outReqBytes = get(6), outRespBytes = get(7);
                             const inTotal = inNormal + inErrors;
                             const outTotal = outNormal + outErrors;
                             const t = (key, fb) => (typeof i18n !== 'undefined' ? i18n.t(key) : fb);
 
                             const inErrRate = inTotal > 0 ? `${((inErrors / inTotal) * 100).toFixed(1)}%` : '';
                             const outErrRate = outTotal > 0 ? `${((outErrors / outTotal) * 100).toFixed(1)}%` : '';
+                            const reqLabel = t('monitor.metric.request_body', '请求体');
+                            const respLabel = t('monitor.metric.response_body', '响应体');
 
+                            // 紧凑成组：tooltip 在固定高度卡片内渲染，行数过多会被 canvas 裁剪
                             return [
                                 ``,
-                                `● ${t('monitor.metric.direction_inbound', '入站')}`,
-                                `  ${t('monitor.metric.normal_requests', '正常')}: ${inNormal}   ${t('monitor.alert.error', '错误')}: ${inErrors}`,
-                                `  ${t('monitor.metric.total', '总计')}: ${inTotal}   ${t('monitor.metric.error_rate', '错误率')}: ${inErrRate || '—'}`,
-                                ``,
-                                `● ${t('monitor.metric.direction_outbound', '出站')}`,
-                                `  ${t('monitor.metric.normal_requests', '正常')}: ${outNormal}   ${t('monitor.alert.error', '错误')}: ${outErrors}`,
-                                `  ${t('monitor.metric.total', '总计')}: ${outTotal}   ${t('monitor.metric.error_rate', '错误率')}: ${outErrRate || '—'}`,
+                                `● ${t('monitor.metric.direction_inbound', '入站')}  ${t('monitor.metric.normal_requests', '正常')}: ${inNormal} · ${t('monitor.alert.error', '错误')}: ${inErrors}`,
+                                `   ${t('monitor.metric.total', '总计')}: ${inTotal} · ${t('monitor.metric.error_rate', '错误率')}: ${inErrRate || '—'}`,
+                                `● ${t('monitor.metric.direction_outbound', '出站')}  ${t('monitor.metric.normal_requests', '正常')}: ${outNormal} · ${t('monitor.alert.error', '错误')}: ${outErrors}`,
+                                `   ${t('monitor.metric.total', '总计')}: ${outTotal} · ${t('monitor.metric.error_rate', '错误率')}: ${outErrRate || '—'}`,
+                                `● ${t('monitor.metric.bytes', '流量')}  ${t('monitor.metric.direction_inbound', '入站')} ${reqLabel}: ${_formatTooltipBytes(inReqBytes)} · ${respLabel}: ${_formatTooltipBytes(inRespBytes)}`,
+                                `● ${t('monitor.metric.bytes', '流量')}  ${t('monitor.metric.direction_outbound', '出站')} ${reqLabel}: ${_formatTooltipBytes(outReqBytes)} · ${respLabel}: ${_formatTooltipBytes(outRespBytes)}`,
                             ];
                         },
                     },
@@ -5721,8 +5811,23 @@ function initHttpIoTrendChart() {
                 y: {
                     stacked: true,
                     beginAtZero: true,
+                    position: 'left',
                     grid: { color: 'rgba(0,0,0,0.05)' },
                     ticks: { precision: 0, font: { size: 10 } },
+                    title: { display: true, text: t('monitor.metric.requests', '请求数'), font: { size: 10 }, color: '#666' },
+                },
+                y2: {
+                    beginAtZero: true,
+                    position: 'right',
+                    grid: { display: false },
+                    // 字节轴只接受整数刻度；全 0 数据时配合 formatter 兜底，避免小数刻度产生异常文本
+                    ticks: {
+                        precision: 0,
+                        maxTicksLimit: 6,
+                        font: { size: 10 },
+                        callback: (v) => _formatShortBytes(v),
+                    },
+                    title: { display: true, text: t('monitor.metric.bytes', '流量'), font: { size: 10 }, color: '#666' },
                 },
             },
         },
@@ -5730,7 +5835,52 @@ function initHttpIoTrendChart() {
 }
 
 /**
- * 更新 HTTP I/O 小时趋势图（4 dataset：入站正常/错误 stacked + 出站正常/错误 stacked，两组并排）
+ * 把字节数格式化成紧凑短单位（供 y2 轴 tick callback 使用），如 "1.5M"、"250K"、"819"。
+ * 与 formatBytes 类似但更短：无 trailing 零、无空格分隔、B 省略。
+ * 注意：全 0 数据时 Chart.js 线性轴可能生成 0~1 的小数刻度，必须兜住，
+ * 否则 Math.log(0.2) 得到负指数会取到 undefined 单位（曾渲染出 "205undefined"）。
+ */
+function _formatShortBytes(bytes) {
+    const v = Number(bytes);
+    if (!Number.isFinite(v) || v <= 0) return '0';
+    if (v < 1024) return String(Math.round(v));
+    const k = 1024;
+    const sizes = ['K', 'M', 'G', 'T'];
+    // 指数 1→K 对应数组下标 0；clamp 到数组范围，防止超大值越界
+    const idx = Math.min(sizes.length - 1, Math.floor(Math.log(v) / Math.log(k)) - 1);
+    const num = v / Math.pow(k, idx + 1);
+    return (num >= 10 ? String(Math.round(num)) : num.toFixed(1)) + sizes[idx];
+}
+
+/**
+ * 汇总 hourly bucket 中某个字节键，供顶部“请求体/响应体”统计格使用。
+ * 与趋势图共用 summary_24h.hourly，保证卡片总数、图表序列、请求总数同为 24h DB 聚合口径。
+ */
+function _sumHourlyBytes(hourly, key) {
+    if (!Array.isArray(hourly)) return 0;
+    return hourly.reduce((sum, bucket) => sum + (Number(bucket && bucket[key]) || 0), 0);
+}
+
+/**
+ * 把字节数格式化成 tooltip 友好的带单位格式，如 "1.52 MB"、"256 B"、"—"（0 值）。
+ */
+function _formatTooltipBytes(bytes) {
+    if (!bytes || bytes <= 0) return '—';
+    return formatBytes(bytes);
+}
+
+/**
+ * 更新 HTTP I/O 小时趋势图（4 个 stacked bar dataset：入站/出站的正常+错误请求数；
+ * 外加 4 条 bytes 折线绑定右侧 y2 轴）。
+ *
+ * hourly bucket 的两个通用字节键在两张表中的业务含义不同：
+ *   inboundHourly（api_requests 表）
+ *     inbound_bytes  = SUM(payload_size)  → 入站收到的请求体字节 → dataset[4]
+ *     outbound_bytes = SUM(response_size) → 入站返回的响应体字节 → dataset[5]
+ *   outboundHourly（outbound_api_requests 表，is_internal=0）
+ *     inbound_bytes  = SUM(payload_size)  → 出站发出的请求体字节 → dataset[6]
+ *     outbound_bytes = SUM(response_size) → 出站收到的响应体字节 → dataset[7]
+ *
  * @param {Array} inboundHourly  - 入站 hourly bucket 数组，null/undefined 安全兜底
  * @param {Array} outboundHourly - 出站 hourly bucket 数组，null/undefined 安全兜底
  */
@@ -5749,6 +5899,11 @@ function updateHttpIoTrendChart(inboundHourly, outboundHourly) {
     httpIoTrendChart.data.datasets[1].data = inbound.map((h) => (h ? h.errors : 0));
     httpIoTrendChart.data.datasets[2].data = outbound.map((h) => (h ? Math.max(0, h.requests - h.errors) : 0));
     httpIoTrendChart.data.datasets[3].data = outbound.map((h) => (h ? h.errors : 0));
+    // 字节线与同方向柱使用同一总体；入站/出站表的 inbound_bytes/outbound_bytes 含义见 JSDoc
+    httpIoTrendChart.data.datasets[4].data = inbound.map((h) => (h ? (h.inbound_bytes || 0) : 0));
+    httpIoTrendChart.data.datasets[5].data = inbound.map((h) => (h ? (h.outbound_bytes || 0) : 0));
+    httpIoTrendChart.data.datasets[6].data = outbound.map((h) => (h ? (h.inbound_bytes || 0) : 0));
+    httpIoTrendChart.data.datasets[7].data = outbound.map((h) => (h ? (h.outbound_bytes || 0) : 0));
     httpIoTrendChart.update('active');
 }
 

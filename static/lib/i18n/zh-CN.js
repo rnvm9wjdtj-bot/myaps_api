@@ -117,6 +117,8 @@ window.__i18n_zh_CN__ = {
     'monitor.metric.total_sent': '总发送',
     'monitor.metric.request_body': '请求体',
     'monitor.metric.response_body': '响应体',
+    'monitor.metric.bytes': '流量',
+    'monitor.metric.requests': '请求数',
     'monitor.metric.connection_status': '连接状态',
     'monitor.metric.host': '主机',
     'monitor.metric.address': '地址',

@@ -116,6 +116,8 @@ window.__i18n_en_US__ = {
     'monitor.metric.total_sent': 'Total Sent',
     'monitor.metric.request_body': 'Request Body',
     'monitor.metric.response_body': 'Response Body',
+    'monitor.metric.bytes': 'Traffic',
+    'monitor.metric.requests': 'Requests',
     'monitor.metric.connection_status': 'Connection Status',
     'monitor.metric.host': 'Host',
     'monitor.metric.address': 'Address',

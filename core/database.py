@@ -730,6 +730,36 @@ async def ensure_sqlite_monitor_tables() -> bool:
             "CREATE INDEX IF NOT EXISTS idx_outbound_request_timestamp "
             "ON outbound_api_requests(request_timestamp)"
         )
+
+        # 增量列迁移：outbound_api_requests 补充请求/响应体字节数列（L2 字节流量统计）
+        # 仅在列是本次新增时回填一次历史行，避免每次启动全表扫描；
+        # body 为 NULL 的行保持 size 为 NULL（与 api_requests 口径一致：无 body 即无大小）
+        # 回填用 LENGTH(CAST(... AS BLOB))：BLOB 的 LENGTH 返回字节数，与运行时按 bytes 统计口径一致
+        # （TEXT 的 LENGTH 返回字符数，UTF-8 多字节字符会偏小）
+        added_payload_size = _ensure_column_exists(
+            cursor, "outbound_api_requests", "payload_size", "INTEGER"
+        )
+        added_response_size = _ensure_column_exists(
+            cursor, "outbound_api_requests", "response_size", "INTEGER"
+        )
+        if added_payload_size:
+            cursor.execute(
+                "UPDATE outbound_api_requests "
+                "SET payload_size = LENGTH(CAST(request_body AS BLOB)) "
+                "WHERE payload_size IS NULL AND request_body IS NOT NULL"
+            )
+            log_config.info(
+                f"✅ 已回填 outbound_api_requests.payload_size（{cursor.rowcount} 行）"
+            )
+        if added_response_size:
+            cursor.execute(
+                "UPDATE outbound_api_requests "
+                "SET response_size = LENGTH(CAST(response_body AS BLOB)) "
+                "WHERE response_size IS NULL AND response_body IS NOT NULL"
+            )
+            log_config.info(
+                f"✅ 已回填 outbound_api_requests.response_size（{cursor.rowcount} 行）"
+            )
         conn.commit()
 
         conn.close()
