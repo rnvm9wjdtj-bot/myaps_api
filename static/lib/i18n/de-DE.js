@@ -149,7 +149,7 @@ window.__i18n_de_DE__ = {
     'monitor.metric.job_count': 'Aufgabenanzahl',
     'monitor.metric.scheduler_execution_total': 'Ausführungen gesamt',
     'monitor.metric.scheduler_avg_duration': 'Durchschn. Dauer',
-    'monitor.card.event_overview': 'Ereignis-Listener',
+    'monitor.card.event_overview': 'Ereignis-Dispatcher',
     'monitor.metric.active_event_types': 'Aktive Ereignistypen',
     'monitor.metric.events_received': 'Empfangen',
     'monitor.metric.events_processed': 'Verarbeitet',

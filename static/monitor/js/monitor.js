@@ -1497,9 +1497,26 @@ let uptimeBaseTs = 0;
 
 function renderUptime() {
     const el = getElement('uptime-usage');
-    if (!el || !uptimeBaseTs) return;
-    // 跳秒场景每秒秒数都不同，走缓存无效，直接跳过缓存计算
-    el.textContent = formatUptime(uptimeBaseSeconds + (Date.now() - uptimeBaseTs) / 1000, true);
+    if (el && uptimeBaseTs) {
+        el.textContent = formatUptime(uptimeBaseSeconds + (Date.now() - uptimeBaseTs) / 1000, true);
+    }
+    // 数据库连接表格「最后检查」相对时间跳秒（复用同一每秒 ticker，避免多开 timer）
+    document.querySelectorAll('.last-check-cell[data-last-check]').forEach(td => {
+        const ts = parseFloat(td.dataset.lastCheck);
+        if (Number.isFinite(ts)) td.textContent = _formatRelativeTime(ts);
+    });
+}
+
+/**
+ * 把 Unix 时间戳（秒）格式化成相对时间字符串（"X秒前" / "X分钟前" / "X小时前"）。
+ * 阈值：< 60s 显示秒；< 3600s 显示分钟；≥ 3600s 显示小时；为 0 或未来时刻返回 "刚刚"。
+ */
+function _formatRelativeTime(tsSeconds) {
+    const diff = Math.floor(Date.now() / 1000 - Number(tsSeconds));
+    if (diff <= 0) return '刚刚';
+    if (diff < 60) return `${diff}秒前`;
+    if (diff < 3600) return `${Math.floor(diff / 60)}分钟前`;
+    return `${Math.floor(diff / 3600)}小时前`;
 }
 
 function formatUptime(seconds, skipCache = false) {
@@ -1603,8 +1620,8 @@ function initResourceChart() {
                 {
                     label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.upload') : '网络上传速率',
                     data: [],
-                    borderColor: '#87ceeb',
-                    backgroundColor: 'rgba(135, 206, 235, 0.1)',
+                    borderColor: '#98fb98',
+                    backgroundColor: 'rgba(152, 251, 152, 0.1)',
                     fill: true,
                     tension: 0.4,
                     yAxisID: 'y1'
@@ -1612,8 +1629,8 @@ function initResourceChart() {
                 {
                     label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.download') : '网络下载速率',
                     data: [],
-                    borderColor: '#98fb98',
-                    backgroundColor: 'rgba(152, 251, 152, 0.1)',
+                    borderColor: '#87ceeb',
+                    backgroundColor: 'rgba(135, 206, 235, 0.1)',
                     fill: true,
                     tension: 0.4,
                     yAxisID: 'y1'
@@ -1850,9 +1867,9 @@ function updateEventOverviewDisplay(eventsData, binlogData, binlogAvailable = tr
         bpEl.className = stateClassMap[bpState] || 'info-value';
     }
 
-    // 已处理 —— 事件聚合器维度的累计已处理数
+    // 已处理 —— 今日处理数（本地自然日零点自动归零，后端 EventAggregator.processed_today 计数器）
     const procEl = getElement('event-processed');
-    if (procEl) procEl.textContent = summary.total_processed ?? '--';
+    if (procEl) procEl.textContent = summary.processed_today ?? '--';
 
     // 卡片 header badge 判定
     if (eventsData && eventsData.error) {
@@ -2798,32 +2815,32 @@ function updateBinlogListenerDisplay(data) {
     document.getElementById('backpressure-usage').textContent = percent.toFixed(1) + '%';
     
     // 根据背压状态设置颜色
-    let statusText = typeof i18n !== 'undefined' ? i18n.t('monitor.alert.normal') : '正常';
+    let statusEmoji = '🟢';
     let statusClass = 'healthy';
     
     if (percent >= 100) {
-        statusText = typeof i18n !== 'undefined' ? i18n.t('monitor.alert.critical') : '严重';
+        statusEmoji = '🔴';
         statusClass = 'error';
     } else if (percent >= 75) {
-        statusText = typeof i18n !== 'undefined' ? i18n.t('monitor.alert.warning') : '警告';
+        statusEmoji = '🟡';
         statusClass = 'warning';
     }
     
     const statusEl = document.getElementById('backpressure-status');
-    statusEl.textContent = statusText;
+    statusEl.textContent = statusEmoji;
     statusEl.className = 'summary-value ' + statusClass;
     
     // 更新事件循环健康状态
     const eventLoopHealthy = listener.event_loop_healthy;
     const eventLoopEl = document.getElementById('event-loop-health');
     if (eventLoopHealthy === true) {
-        eventLoopEl.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '正常';
+        eventLoopEl.textContent = '🟢';
         eventLoopEl.className = 'summary-value healthy';
     } else if (eventLoopHealthy === false) {
-        eventLoopEl.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常';
+        eventLoopEl.textContent = '🔴';
         eventLoopEl.className = 'summary-value error';
     } else {
-        eventLoopEl.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unknown') : '未知';
+        eventLoopEl.textContent = '⚪';
         eventLoopEl.className = 'summary-value';
     }
 }
@@ -3117,14 +3134,13 @@ function updateSqlRecentList(records) {
 }
 
 function formatRecentStatus(record) {
-    const t = (k, fallback) => typeof i18n !== 'undefined' ? i18n.t(k) : fallback;
     if (record.success === false) {
-        return { text: `<span style="color:#ef4444;font-weight:bold;">${t('monitor.status.error', '错误')}</span>` };
+        return { text: '🔴' };
     }
     if (record.isSlow || record.is_slow) {
-        return { text: `<span style="color:#f59e0b;font-weight:bold;">${t('monitor.status.slow_query', '慢查询')}</span>` };
+        return { text: '🟡' };
     }
-    return { text: t('monitor.status.normal', '正常') };
+    return { text: '🟢' };
 }
 
 
@@ -3249,19 +3265,15 @@ function updateDatabaseDetailDisplay(data) {
             connectionUsagePercent = Math.round((pool.used_connections / pool.max_size) * 100);
         }
         
-        let lastCheckTime = '-';
-        if (status.last_check) {
-            const checkDate = new Date(status.last_check * 1000);
-            lastCheckTime = `${checkDate.getHours().toString().padStart(2, '0')}:${checkDate.getMinutes().toString().padStart(2, '0')}:${checkDate.getSeconds().toString().padStart(2, '0')}`;
-        }
+        const lastCheckAttr = status.last_check ? `data-last-check="${status.last_check}"` : '';
         
         return `
         <tr>
             <td>${name === mainDb ? 'Ⓜ️ ' + name : name}</td>
             <td class="status-${status.healthy ? 'healthy' : 'error'}">
-                ${status.healthy ? (typeof i18n !== 'undefined' ? i18n.t('monitor.connection.connected') : '已连接') : (status.error || (typeof i18n !== 'undefined' ? i18n.t('monitor.connection.disconnected') : '断开'))}
+                ${status.healthy ? '🟢' : '🔴'}
             </td>
-            <td>${lastCheckTime}</td>
+            <td class="last-check-cell" ${lastCheckAttr}>${status.last_check ? _formatRelativeTime(status.last_check) : '-'}</td>
             <td>${pool.current_size !== undefined ? pool.current_size : '-'}</td>
             <td>${pool.max_size !== undefined ? pool.max_size : '-'}</td>
             <td>${pool.min_size !== undefined ? pool.min_size : '-'}</td>
@@ -3292,10 +3304,10 @@ function renderDeadlockColumns(dbName) {
         return '<td>-</td><td>-</td><td>-</td><td>-</td><td>-</td>';
     }
     const stateIcons = {
-        'closed': t('monitor.status.circuit_state_closed', '✅ 正常'),
-        'open': t('monitor.status.circuit_state_open', '🔴 熔断'),
-        'half_open': t('monitor.status.circuit_state_half_open', '🟡 半开'),
-        'unknown': t('monitor.status.circuit_state_unknown', '❓ 未知'),
+        'closed': '🟢',
+        'open': '🔴',
+        'half_open': '🟡',
+        'unknown': '⚪',
     };
     const alertStyles = { 'normal': '', 'warning': 'background-color: #fff3cd;', 'critical': 'background-color: #f8d7da;' };
     return `
@@ -5596,8 +5608,8 @@ function initHttpIoTrendChart() {
                     label: t('monitor.metric.direction_inbound', '入站') + ' ' + t('monitor.metric.normal_requests', '正常'),
                     stack: 'inbound',
                     data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(0),
-                    backgroundColor: 'rgba(152, 251, 152, 0.75)',
-                    borderColor: 'rgba(152, 251, 152, 1)',
+                    backgroundColor: 'rgba(135, 206, 235, 0.75)',
+                    borderColor: 'rgba(135, 206, 235, 1)',
                     borderWidth: 1,
                     borderRadius: 2,
                     maxBarThickness: 14,
@@ -5606,8 +5618,8 @@ function initHttpIoTrendChart() {
                     label: t('monitor.metric.direction_inbound', '入站') + ' ' + t('monitor.alert.error', '错误'),
                     stack: 'inbound',
                     data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(0),
-                    backgroundColor: 'rgba(219, 68, 55, 0.85)',
-                    borderColor: 'rgba(219, 68, 55, 1)',
+                    backgroundColor: 'rgba(251, 188, 4, 0.85)',
+                    borderColor: 'rgba(251, 188, 4, 1)',
                     borderWidth: 1,
                     borderRadius: 2,
                     maxBarThickness: 14,
@@ -5616,8 +5628,8 @@ function initHttpIoTrendChart() {
                     label: t('monitor.metric.direction_outbound', '出站') + ' ' + t('monitor.metric.normal_requests', '正常'),
                     stack: 'outbound',
                     data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(0),
-                    backgroundColor: 'rgba(135, 206, 235, 0.75)',
-                    borderColor: 'rgba(135, 206, 235, 1)',
+                    backgroundColor: 'rgba(152, 251, 152, 0.75)',
+                    borderColor: 'rgba(152, 251, 152, 1)',
                     borderWidth: 1,
                     borderRadius: 2,
                     maxBarThickness: 14,
@@ -5626,8 +5638,8 @@ function initHttpIoTrendChart() {
                     label: t('monitor.metric.direction_outbound', '出站') + ' ' + t('monitor.alert.error', '错误'),
                     stack: 'outbound',
                     data: new Array(HTTP_IO_TREND_DEFAULT_BUCKETS).fill(0),
-                    backgroundColor: 'rgba(251, 188, 4, 0.85)',
-                    borderColor: 'rgba(251, 188, 4, 1)',
+                    backgroundColor: 'rgba(219, 68, 55, 0.85)',
+                    borderColor: 'rgba(219, 68, 55, 1)',
                     borderWidth: 1,
                     borderRadius: 2,
                     maxBarThickness: 14,
@@ -6165,7 +6177,7 @@ function updateEventHelpersDisplay(data) {
         getElement('dlq-pending').textContent = dlq.pending_count || 0;
         getElement('dlq-total').textContent = dlq.total_event_count || 0;
         getElement('dlq-file-size').textContent = formatFileSize(dlq.total_file_size || 0);
-        getElement('dlq-running').textContent = dlq.running ? (typeof i18n !== 'undefined' ? i18n.t('monitor.status.running') : '运行中') : (typeof i18n !== 'undefined' ? i18n.t('monitor.status.stopped') : '已停止');
+        getElement('dlq-running').textContent = dlq.running ? '🟢' : '🔴';
         
         // 更新DeadLetter队列详细信息区域
         const totalEl = document.getElementById('dead-letter-total');

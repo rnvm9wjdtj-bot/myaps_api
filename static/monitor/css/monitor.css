@@ -3124,6 +3124,17 @@ td {
     }
 }
 
+/* 事件处理卡片红绿灯 emoji 慢旋转（10 秒一转） */
+@keyframes dot-spin {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+}
+#event-redis-status,
+#event-backpressure {
+    display: inline-block;
+    animation: dot-spin 10s linear infinite;
+}
+
 /* 执行状态标签样式 */
 .execution-status {
     display: inline-block;

@@ -60,6 +60,7 @@ class EventCollector:
             total_processed = 0
             total_failed = 0
             total_pending = 0
+            processed_today_total = 0
             active_event_types = 0
 
             for event_type in event_types:
@@ -79,6 +80,7 @@ class EventCollector:
                 total_processed += stats.get("total_processed", 0)
                 total_failed += stats.get("total_failed", 0)
                 total_pending += stats.get("pending_count", 0)
+                processed_today_total += stats.get("processed_today", 0)
 
                 if stats.get("total_received", 0) > 0:
                     active_event_types += 1
@@ -93,6 +95,7 @@ class EventCollector:
                 "total_processed": total_processed,
                 "total_failed": total_failed,
                 "total_pending": total_pending,
+                "processed_today": processed_today_total,
                 "overall_success_rate": overall_success_rate,
                 "active_event_types": active_event_types,
                 "total_event_types": len(event_types),

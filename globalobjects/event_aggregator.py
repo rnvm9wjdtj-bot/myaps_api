@@ -440,14 +440,22 @@ class EventAggregator:
             'processed_timestamps': deque(maxlen=86400),  # 增加到1天
             'first_received_time': None,
             'last_activity_time': None,
-            # 独立时间窗口计数器
+            # 独立时间窗口计数器（day_start 统一用本地时区零点，与 TIMEZONE_OFFSET 口径对齐）
             'events_last_minute': 0,
             'events_last_hour': 0,
             'events_today': 0,
+            'processed_today': 0,
             'last_minute_start': 0,
             'last_hour_start': 0,
             'last_day_start': 0,
+            'processed_last_day_start': 0,
         }
+
+    @staticmethod
+    def _local_day_start(now: float) -> float:
+        """把任意 Unix 时间戳截断到本地自然日零点（00:00:00），兼容夏令时"""
+        lt = time.localtime(now)
+        return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, -1, -1, lt.tm_isdst))
         
     def add(self, event: Any):
         """添加单个事件到缓冲区"""
@@ -464,7 +472,7 @@ class EventAggregator:
             # 更新独立时间窗口计数器
             minute_start = now - (now % 60)
             hour_start = now - (now % 3600)
-            day_start = now - (now % 86400)
+            day_start = self._local_day_start(now)
             
             # 更新分钟计数器
             if minute_start != self.stats['last_minute_start']:
@@ -478,7 +486,7 @@ class EventAggregator:
                 self.stats['last_hour_start'] = hour_start
             self.stats['events_last_hour'] += 1
             
-            # 更新天计数器
+            # 更新天计数器（本地自然日零点切换）
             if day_start != self.stats['last_day_start']:
                 self.stats['events_today'] = 0
                 self.stats['last_day_start'] = day_start
@@ -553,6 +561,12 @@ class EventAggregator:
                 self.stats['processed_timestamps'].append(end_time)
                 self.stats['processing_latencies'].append((end_time - start_time) * 1000)
                 self.stats['last_activity_time'] = end_time
+                # 今日处理数（本地自然日零点自动归零）
+                local_day = self._local_day_start(end_time)
+                if local_day != self.stats['processed_last_day_start']:
+                    self.stats['processed_today'] = 0
+                    self.stats['processed_last_day_start'] = local_day
+                self.stats['processed_today'] += total_events
         except Exception as e:
             # 更新失败统计
             end_time = time.time()
@@ -578,17 +592,20 @@ class EventAggregator:
             events_last_minute = stats['events_last_minute']
             events_last_hour = stats['events_last_hour']
             events_today = stats['events_today']
+            processed_today = stats['processed_today']
             
             # 时间边界检查：当时间窗口已切换但无新事件时，计数器应归零
             minute_start = now - (now % 60)
             hour_start = now - (now % 3600)
-            day_start = now - (now % 86400)
+            day_start = self._local_day_start(now)
             if minute_start != stats['last_minute_start']:
                 events_last_minute = 0
             if hour_start != stats['last_hour_start']:
                 events_last_hour = 0
             if day_start != stats['last_day_start']:
                 events_today = 0
+            if day_start != stats['processed_last_day_start']:
+                processed_today = 0
             
             # 计算成功率
             total = stats['total_processed'] + stats['total_failed']
@@ -614,12 +631,14 @@ class EventAggregator:
                 'events_last_minute': events_last_minute,
                 'events_last_hour': events_last_hour,
                 'events_today': events_today,
+                'processed_today': processed_today,
             }
     
     def reset_stats(self):
         """重置统计数据"""
         with self._lock:
             now = time.time()
+            day_start = self._local_day_start(now)
             self.stats = {
                 'total_received': 0,
                 'total_processed': 0,
@@ -633,9 +652,11 @@ class EventAggregator:
                 'events_last_minute': 0,
                 'events_last_hour': 0,
                 'events_today': 0,
+                'processed_today': 0,
                 'last_minute_start': now - (now % 60),
                 'last_hour_start': now - (now % 3600),
-                'last_day_start': now - (now % 86400),
+                'last_day_start': day_start,
+                'processed_last_day_start': day_start,
             }
     
     def _condition_thread_func(self):
