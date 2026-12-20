@@ -14,7 +14,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 from globalobjects import logger as log_config
-from .models import is_internal_ip
+from .models import is_internal_ip, is_hidden_inbound_path
 
 logger = log_config.get_logger(__name__)
 
@@ -379,6 +379,10 @@ class HTTPMonitorMiddleware(BaseHTTPMiddleware):
                 status_code=429,
                 content={"message": "请求过于频繁，请稍后再试", "status_code": 429}
             )
+
+        # 监控黑名单端点（如 /api/mds 轮询）只保留频率限制，不读取请求/响应体，也不写入内存或数据库统计。
+        if is_hidden_inbound_path(path):
+            return await call_next(request)
 
         start_time = time.time()
         error_message = None

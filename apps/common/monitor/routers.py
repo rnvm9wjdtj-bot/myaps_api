@@ -15,7 +15,12 @@ from typing import Dict, Any, List, Optional
 from tortoise import Tortoise
 from .service import monitor_service
 from .log_stream_service import log_stream_service
-from .storage import request_storage, outbound_request_storage, system_log_storage
+from .storage import (
+    request_storage,
+    outbound_request_storage,
+    system_log_storage,
+    exclude_hidden_inbound_paths,
+)
 from .models import APIRequest, OutboundAPIRequest, SystemLog
 from core.settings import TIMEZONE_OFFSET, SQLITE_FILE
 from apps.common.utils.redis_pool_manager import get_redis_client
@@ -1496,7 +1501,9 @@ async def get_recent_data(
         } for log in logs]
     
     elif data_type == "http":
-        requests = await APIRequest.filter(timestamp__gt=since).limit(limit).order_by('-timestamp').all()
+        requests = await exclude_hidden_inbound_paths(
+            APIRequest.filter(timestamp__gt=since)
+        ).limit(limit).order_by('-timestamp').all()
         if requests:
             latest_timestamp = requests[0].timestamp.isoformat()
         result["events"] = [{

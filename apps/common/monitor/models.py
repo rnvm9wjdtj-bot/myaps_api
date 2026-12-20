@@ -38,6 +38,21 @@ def is_internal_ip(ip_str: str) -> bool:
         return False
 
 
+# 入站 HTTP 监控中完全跳过的路径前缀：精确路径及其下级子路径均不采集。
+HIDDEN_INBOUND_PATH_PREFIXES = ("/api/mds",)
+
+
+def is_hidden_inbound_path(path: Optional[str]) -> bool:
+    """判断请求路径是否属于监控采集黑名单。"""
+    if not path:
+        return False
+
+    for prefix in HIDDEN_INBOUND_PATH_PREFIXES:
+        if path == prefix or path.startswith(f"{prefix}/"):
+            return True
+    return False
+
+
 def is_internal_url(url: str) -> bool:
     """判断URL是否为内部/本地地址的请求
 

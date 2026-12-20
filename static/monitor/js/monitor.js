@@ -1201,6 +1201,59 @@ function _niceCeil(x) {
     return nice * pow10;
 }
 
+// 为双向轴分别生成正/负两侧刻度，并强制包含 0。
+// 非对称 min/max 下若只设置一个 stepSize，Chart.js 可能从 min 开始排刻度而跳过 0。
+function _buildDivergingAxisTicks(negativeMax, positiveMax, segmentsPerSide = 2, axisHeight = 120) {
+    const ticks = [0];
+    const totalRange = Math.max(1, Number(negativeMax) + Number(positiveMax));
+    const minPixelGap = 18;
+    const appendSide = (max, sign) => {
+        const limit = Number(max);
+        if (!Number.isFinite(limit) || limit <= 0) return;
+        // 与原刻度密度保持一致：小于 10 的量程每侧只保留端点刻度，避免 1 被拆成 0.5。
+        const sideSegments = limit >= 10 ? segmentsPerSide : 1;
+        const step = _niceCeil(limit / sideSegments);
+        const count = Math.max(1, Math.min(sideSegments, Math.round(limit / step)));
+        let lastMagnitude = 0;
+        for (let i = 1; i <= count; i += 1) {
+            const value = sign * Math.min(limit, i * step);
+            const magnitude = Math.abs(value);
+            const pixelGap = ((magnitude - lastMagnitude) / totalRange) * axisHeight;
+            // 非对称量程下，较小一侧可能只占几像素；跳过会与 0 重叠的刻度标签。
+            if (pixelGap >= minPixelGap) {
+                ticks.push(value);
+                lastMagnitude = magnitude;
+            }
+        }
+    };
+    appendSide(negativeMax, -1);
+    appendSide(positiveMax, 1);
+    return ticks.sort((a, b) => a - b);
+}
+
+// 按入站（负向）/出站（正向）各自峰值设置原生线性轴的非对称 min/max。
+// afterBuildTicks 是 Chart.js 原生刻度扩展点，用于分别生成两侧友好刻度。
+function _applyDivergingScaleRange(scaleOptions, negativePeak, positivePeak) {
+    const niceSideMax = (peak) => {
+        const value = Math.max(0, Number(peak) || 0);
+        return value > 0 ? _niceCeil(value * 1.1) : 0;
+    };
+    let negativeMax = niceSideMax(negativePeak);
+    let positiveMax = niceSideMax(positivePeak);
+    if (negativeMax === 0 && positiveMax === 0) {
+        negativeMax = 1;
+        positiveMax = 1;
+    }
+
+    scaleOptions.min = -negativeMax;
+    scaleOptions.max = positiveMax;
+    scaleOptions.afterBuildTicks = (scale) => {
+        const axisHeight = Math.max(1, Number(scale.bottom) - Number(scale.top) || 120);
+        scale.ticks = _buildDivergingAxisTicks(negativeMax, positiveMax, 2, axisHeight)
+            .map((value) => ({ value }));
+    };
+}
+
 // 延迟阈值颜色（ms）：返回 Chart.js 颜色
 function getDbLatencyColor(ms, isHealthy = true) {
     if (!isHealthy || ms == null || isNaN(ms)) return DB_LATENCY_COLORS.unknown;
@@ -1254,7 +1307,7 @@ function initDbLatencyChart() {
                     backgroundColor: [],
                     borderWidth: 0,
                     borderRadius: 3,
-                    barThickness: 14,
+                    maxBarThickness: 22,
                 },
                 {
                     // 右向：瞬时延迟（本轮采样） → floating bar [0, current]，按阈值染色
@@ -1263,7 +1316,7 @@ function initDbLatencyChart() {
                     backgroundColor: [],
                     borderWidth: 0,
                     borderRadius: 3,
-                    barThickness: 14,
+                    maxBarThickness: 22,
                 },
             ],
         },
@@ -1272,8 +1325,16 @@ function initDbLatencyChart() {
             responsive: true,
             maintainAspectRatio: false,
             // 背靠背：禁用 grouped，两个 dataset 完全重叠在同一行，
-            // floating bar [-avg, 0] 向左 / [0, inst] 向右，在中心 0 处背靠背
-            datasets: { bar: { grouped: false } },
+            // floating bar [-avg, 0] 向左 / [0, inst] 向右，在中心 0 处背靠背。
+            // 使用百分比柱宽 + maxBarThickness，避免初始化/尺寸变化时固定厚度超过类目间距。
+            datasets: {
+                bar: {
+                    grouped: false,
+                    categoryPercentage: 0.78,
+                    barPercentage: 0.86,
+                    maxBarThickness: 22,
+                },
+            },
             plugins: {
                 legend: { display: false },
                 title: {
@@ -1323,41 +1384,52 @@ function initDbLatencyChart() {
                 duration: 400,
                 easing: 'easeOutQuart',
             },
-            // bar 端点数值标注（Chart.js 原生不支持，用 afterDatasetsDraw 钩子自绘）
-            plugins: [{
-                id: 'dbLatencyDataLabels',
-                afterDatasetsDraw(chart) {
-                    const ctx = chart.ctx;
-                    const meta0 = chart.getDatasetMeta(0); // 左向：历史平均
-                    const meta1 = chart.getDatasetMeta(1); // 右向：瞬时
-                    const fontSize = Math.max(10, Math.min(12, (meta0.data[0]?.height || 14) * 0.75));
-                    ctx.font = `${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-                    ctx.textBaseline = 'middle';
-                    ctx.textAlign = 'right';
-                    ctx.fillStyle = '#555';
-                    drawDatasetLabels(ctx, meta0.data, true);
-                    ctx.textAlign = 'left';
-                    ctx.fillStyle = '#222';
-                    drawDatasetLabels(ctx, meta1.data, false);
+            // 只让柱长相关属性参与动画；y/height 立即使用布局终态，
+            // 避免首屏或 resize 的中间帧中相邻类目柱在纵向上重叠。
+            animations: {
+                numbers: {
+                    properties: ['x', 'base', 'width'],
                 },
-            }],
+            },
         },
+        // bar 端点数值标注（Chart.js 原生不支持，用 afterDatasetsDraw 钩子自绘）
+        plugins: [{
+            id: 'dbLatencyDataLabels',
+            afterDatasetsDraw(chart) {
+                const ctx = chart.ctx;
+                const meta0 = chart.getDatasetMeta(0); // 左向：历史平均
+                const meta1 = chart.getDatasetMeta(1); // 右向：瞬时
+                const fontSize = Math.max(10, Math.min(12, (meta0.data[0]?.height || 14) * 0.75));
+                ctx.font = `${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                ctx.textBaseline = 'middle';
+                ctx.textAlign = 'right';
+                ctx.fillStyle = '#555';
+                drawDatasetLabels(ctx, meta0.data, true, chart.data.datasets[0].data);
+                ctx.textAlign = 'left';
+                ctx.fillStyle = '#222';
+                drawDatasetLabels(ctx, meta1.data, false, chart.data.datasets[1].data);
+            },
+        }],
     });
 }
 
 // 在横向 floating bar 的"开口端"标注数值
 // isLeft: true = bar 向左延伸（[-v, 0]），数值画在左端点；false = 向右延伸，画在右端点
-function drawDatasetLabels(ctx, elements, isLeft) {
+function drawDatasetLabels(ctx, elements, isLeft, rawValues) {
     if (!elements) return;
-    for (const bar of elements) {
-        if (!bar || !bar.raw) continue;
-        const v = Array.isArray(bar.raw) ? Math.round(Math.abs(bar.raw[0]) + Math.abs(bar.raw[1])) : Math.round(Math.abs(bar.raw));
-        if (!v) continue;
+    elements.forEach((bar, index) => {
+        const raw = rawValues?.[index];
+        if (!bar || raw == null) return;
+        const v = Array.isArray(raw) ? Math.round(Math.abs(raw[0]) + Math.abs(raw[1])) : Math.round(Math.abs(raw));
+        if (!v) return;
         const padding = 4;
-        const x = isLeft ? bar.x - padding : bar.x + bar.width + padding;
+        // 横向 bar 的 x/base 分别是长度方向的两个端点；height 才是柱体厚度。
+        const left = Math.min(bar.x, bar.base);
+        const right = Math.max(bar.x, bar.base);
+        const x = isLeft ? left - padding : right + padding;
         const y = bar.y;
         ctx.fillText(String(v), x, y);
-    }
+    });
 }
 
 // 更新账套延迟双向条形图（蝴蝶图）
@@ -1369,8 +1441,8 @@ function updateDbLatencyChart(connections, mainDb) {
         dbLatencyChart.data.datasets.forEach(ds => { ds.data = []; ds.backgroundColor = []; });
         dbLatencyChart.options.scales.x.min = -1;
         dbLatencyChart.options.scales.x.max = 1;
-        // 空态：恢复默认 barThickness 和 canvas 高度
-        for (const ds of dbLatencyChart.data.datasets) ds.barThickness = 14;
+        // 空态：恢复默认最大柱厚和 canvas 高度
+        for (const ds of dbLatencyChart.data.datasets) ds.maxBarThickness = 22;
         const canvas = document.getElementById('db-latency-chart');
         if (canvas) canvas.style.height = '100px';
         dbLatencyChart.resize();
@@ -1433,11 +1505,12 @@ function updateDbLatencyChart(connections, mainDb) {
     dbLatencyChart.options.scales.x.min = -xAbs;
     dbLatencyChart.options.scales.x.max = xAbs;
 
-    // 动态 barThickness：账套少时 bar 粗，多则 bar 细
+    // 动态 maxBarThickness：账套少时 bar 粗，多则 bar 细。
+    // 只设置上限，实际厚度仍受类目间距约束，避免相邻柱体黏连。
     const n = entries.length;
     const thickness = Math.max(10, 22 - Math.max(0, n - 3) * 2);
     for (const ds of dbLatencyChart.data.datasets) {
-        if (ds.barThickness !== thickness) ds.barThickness = thickness;
+        if (ds.maxBarThickness !== thickness) ds.maxBarThickness = thickness;
     }
 
     // 动态 canvas 高度：账套少时矮、多则高
@@ -5838,7 +5911,19 @@ function initHttpIoTrendChart() {
                 y2: {
                     stacked: false,
                     position: 'right',
-                    grid: { display: false },
+                    // 非对称量程下 y2 的 0 位可能与请求轴不同，仅突出显示流量轴自己的零位线。
+                    // Chart.js 4 起 grid.drawBorder 已移除，隐藏轴线用 border.display
+                    border: { display: false },
+                    grid: {
+                        color: (context) => {
+                            const value = context.tick && Number(context.tick.value);
+                            return value === 0 ? 'rgba(15, 23, 42, 0.18)' : 'rgba(0, 0, 0, 0)';
+                        },
+                        lineWidth: (context) => {
+                            const value = context.tick && Number(context.tick.value);
+                            return value === 0 ? 1 : 0;
+                        },
+                    },
                     // 双向字节轴：负向区域是入站流量、正向区域是出站流量；刻度只显示绝对值
                     ticks: {
                         precision: 0,
@@ -5984,29 +6069,23 @@ function updateHttpIoTrendChart(inboundHourly, outboundHourly) {
     httpIoTrendChart.data.datasets[6].data = outbound.map((h) => (h ? (h.inbound_bytes || 0) : 0));
     httpIoTrendChart.data.datasets[7].data = outbound.map((h) => (h ? (h.outbound_bytes || 0) : 0));
 
-    // 双向柱使用对称 Y 轴，确保 0 轴始终位于图表中央且一定生成 0 刻度
-    const requestPeak = Math.max(
-        1,
-        ...inbound.map((h) => Number(h && h.requests) || 0),
-        ...outbound.map((h) => Number(h && h.requests) || 0)
-    );
-    const requestAxisMax = _niceCeil(requestPeak * 1.1);
+    // 请求柱按入站/出站各自峰值设置非对称 Y 轴。
+    const requestInPeak = Math.max(0, ...inbound.map((h) => Number(h && h.requests) || 0));
+    const requestOutPeak = Math.max(0, ...outbound.map((h) => Number(h && h.requests) || 0));
     const requestYScale = httpIoTrendChart.options.scales.y;
-    requestYScale.min = -requestAxisMax;
-    requestYScale.max = requestAxisMax;
-    requestYScale.ticks.stepSize = requestAxisMax >= 10 ? requestAxisMax / 2 : requestAxisMax;
+    _applyDivergingScaleRange(requestYScale, requestInPeak, requestOutPeak);
 
-    // 流量线同样使用对称 y2 轴，确保流量 0 线与请求柱 0 线重合
-    const bytePeak = Math.max(
+    // 流量线按方向使用独立的 y2 非对称量程；y 与 y2 单位不同，零位可能不在同一水平线。
+    const byteInPeak = Math.max(
         0,
-        ...inbound.map((h) => Math.max(Number(h && h.inbound_bytes) || 0, Number(h && h.outbound_bytes) || 0)),
+        ...inbound.map((h) => Math.max(Number(h && h.inbound_bytes) || 0, Number(h && h.outbound_bytes) || 0))
+    );
+    const byteOutPeak = Math.max(
+        0,
         ...outbound.map((h) => Math.max(Number(h && h.inbound_bytes) || 0, Number(h && h.outbound_bytes) || 0))
     );
-    const byteAxisMax = _niceCeil(Math.max(1, bytePeak * 1.1));
     const byteYScale = httpIoTrendChart.options.scales.y2;
-    byteYScale.min = -byteAxisMax;
-    byteYScale.max = byteAxisMax;
-    byteYScale.ticks.stepSize = byteAxisMax >= 10 ? byteAxisMax / 2 : byteAxisMax;
+    _applyDivergingScaleRange(byteYScale, byteInPeak, byteOutPeak);
 
     httpIoTrendChart.update('active');
 }

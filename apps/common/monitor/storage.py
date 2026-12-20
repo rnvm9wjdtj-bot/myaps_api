@@ -1,8 +1,14 @@
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone, timedelta
+import hashlib
 from tortoise.expressions import Q
 from core.settings import MONITOR_RETENTION_DAYS, LOG_LEVEL, SQLITE_DB_PATH
-from .models import APIRequest, OutboundAPIRequest, SystemLog
+from .models import (
+    APIRequest,
+    OutboundAPIRequest,
+    SystemLog,
+    HIDDEN_INBOUND_PATH_PREFIXES,
+)
 from globalobjects import logger as log_config
 
 logger = log_config.get_logger(__name__)
@@ -36,6 +42,29 @@ def should_record_to_db(required_level: str) -> bool:
     """
     required_priority = LOG_LEVEL_PRIORITY.get(required_level.upper(), 20)
     return CURRENT_LOG_LEVEL_PRIORITY <= required_priority
+
+
+def exclude_hidden_inbound_paths(queryset):
+    """从入站请求查询集中排除监控黑名单路径（含历史已采集数据）。"""
+    hidden_query = Q()
+    for prefix in HIDDEN_INBOUND_PATH_PREFIXES:
+        hidden_query |= Q(path=prefix) | Q(path__startswith=f"{prefix}/")
+    return queryset.filter(Q(path__isnull=True) | ~hidden_query)
+
+
+def hidden_inbound_sql_filter(column: str = "path"):
+    """返回原生 SQLite 查询使用的黑名单 WHERE 片段和参数。"""
+    clauses = []
+    params: List[Any] = []
+    for prefix in HIDDEN_INBOUND_PATH_PREFIXES:
+        child_prefix = f"{prefix}/"
+        clauses.append(
+            f"({column} = ? OR substr({column}, 1, ?) = ?)"
+        )
+        params.extend([prefix, len(child_prefix), child_prefix])
+    if not clauses:
+        return "", []
+    return "AND NOT (" + " OR ".join(clauses) + ")", params
 
 
 def _empty_hourly(hours: int, start: datetime) -> List[Dict[str, Any]]:
@@ -186,12 +215,18 @@ def _hourly_sqlite(
     from core.settings import TIMEZONE_OFFSET
     tz_offset = timedelta(minutes=TIMEZONE_OFFSET)
 
+    # bucket_key 纳入过滤条件指纹：同一张表若出现不同 extra_where/params 的调用方，
+    # 缓存也不会互相串数据（参数统一 repr 序列化后做短哈希，避免 key 过长）
+    filter_fingerprint = hashlib.md5(
+        f"{extra_where}|{[repr(p) for p in (extra_params or [])]}".encode("utf-8")
+    ).hexdigest()[:8]
+
     result = []
     for i in range(hours):
         hour_start_utc = window_start_utc + timedelta(hours=i)
         hour_start_local = hour_start_utc + tz_offset
         hour_str = hour_start_local.strftime("%H")
-        bucket_key = f"{table_name}|{hour_start_utc.isoformat()}"
+        bucket_key = f"{table_name}|{hour_start_utc.isoformat()}|{filter_fingerprint}"
 
         if hour_start_utc == window_end_utc:
             # 最后一个小时档（通常是当前进行中小时的整点）：每次都查库刷新
@@ -232,7 +267,7 @@ class RequestStorage:
             请求记录列表
         """
         try:
-            query = APIRequest.filter()
+            query = exclude_hidden_inbound_paths(APIRequest.filter())
             
             if start_time:
                 query = query.filter(timestamp__gte=start_time)
@@ -254,9 +289,11 @@ class RequestStorage:
         internal_ips = ["127.0.0.1", "localhost", "::1"]
 
         def _base():
-            return APIRequest.filter(
-                timestamp__gte=start, timestamp__lte=end
-            ).filter(Q(client_ip__isnull=True) | ~Q(client_ip__in=internal_ips))
+            return exclude_hidden_inbound_paths(
+                APIRequest.filter(
+                    timestamp__gte=start, timestamp__lte=end
+                ).filter(Q(client_ip__isnull=True) | ~Q(client_ip__in=internal_ips))
+            )
 
         try:
             rows = await (
@@ -270,10 +307,16 @@ class RequestStorage:
             error_count = await _base().filter(status_code__gte=400).count()
             duration_seconds = max(int(hours * 3600), 1)
             # 按小时聚合 hourly trend —— 原生 SQLite GROUP BY，DB 侧完成分桶
+            hidden_where, hidden_params = hidden_inbound_sql_filter()
             hourly = _hourly_sqlite(
                 "api_requests", start, end, hours,
-                extra_where="AND (client_ip IS NULL OR client_ip NOT IN (?, ?, ?))",
-                extra_params=["127.0.0.1", "localhost", "::1"],
+                extra_where=(
+                    "AND (client_ip IS NULL OR client_ip NOT IN (?, ?, ?)) "
+                    + hidden_where
+                ),
+                extra_params=(
+                    ["127.0.0.1", "localhost", "::1"] + hidden_params
+                ),
             )
             return {
                 "window_hours": hours,
@@ -301,7 +344,9 @@ class RequestStorage:
         返回 (total, rows)。"""
         end = datetime.now(timezone.utc)
         start = end - timedelta(hours=hours)
-        base = APIRequest.filter(timestamp__gte=start, timestamp__lte=end)
+        base = exclude_hidden_inbound_paths(
+            APIRequest.filter(timestamp__gte=start, timestamp__lte=end)
+        )
         if not include_internal:
             internal_ips = ["127.0.0.1", "localhost", "::1"]
             base = base.filter(Q(client_ip__isnull=True) | ~Q(client_ip__in=internal_ips))
@@ -339,7 +384,7 @@ class RequestStorage:
             请求记录列表
         """
         try:
-            query = APIRequest.filter()
+            query = exclude_hidden_inbound_paths(APIRequest.filter())
             
             if start_time:
                 query = query.filter(timestamp__gte=start_time)
@@ -413,7 +458,7 @@ class RequestStorage:
     ) -> int:
         """计数查询（用于分页）"""
         try:
-            query = APIRequest.filter()
+            query = exclude_hidden_inbound_paths(APIRequest.filter())
             
             if start_time:
                 query = query.filter(timestamp__gte=start_time)
@@ -501,9 +546,11 @@ class RequestStorage:
             start_timestamp = datetime(date_obj.year, date_obj.month, date_obj.day, tzinfo=timezone.utc)
             end_timestamp = start_timestamp + timedelta(days=1)
             
-            requests = await APIRequest.filter(
-                timestamp__gte=start_timestamp,
-                timestamp__lt=end_timestamp
+            requests = await exclude_hidden_inbound_paths(
+                APIRequest.filter(
+                    timestamp__gte=start_timestamp,
+                    timestamp__lt=end_timestamp
+                )
             ).limit(limit).order_by('-timestamp').all()
             return requests
         except Exception as e:
@@ -515,10 +562,12 @@ class RequestStorage:
         try:
             date_obj = datetime.strptime(date, '%Y-%m-%d')
             next_day = date_obj.replace(day=date_obj.day + 1)
-            slow_requests = await APIRequest.filter(
-                is_slow=True,
-                timestamp__gte=date_obj,
-                timestamp__lt=next_day
+            slow_requests = await exclude_hidden_inbound_paths(
+                APIRequest.filter(
+                    is_slow=True,
+                    timestamp__gte=date_obj,
+                    timestamp__lt=next_day
+                )
             ).limit(limit).order_by('-response_time').all()
             return slow_requests
         except Exception as e:
@@ -530,10 +579,12 @@ class RequestStorage:
         try:
             date_obj = datetime.strptime(date, '%Y-%m-%d')
             next_day = date_obj.replace(day=date_obj.day + 1)
-            error_requests = await APIRequest.filter(
-                is_error=True,
-                timestamp__gte=date_obj,
-                timestamp__lt=next_day
+            error_requests = await exclude_hidden_inbound_paths(
+                APIRequest.filter(
+                    is_error=True,
+                    timestamp__gte=date_obj,
+                    timestamp__lt=next_day
+                )
             ).limit(limit).order_by('-timestamp').all()
             return error_requests
         except Exception as e:
@@ -542,17 +593,15 @@ class RequestStorage:
 
     async def get_slow_requests_by_threshold(self, threshold: float, limit: int = 100) -> List[APIRequest]:
         """按阈值获取慢请求记录"""
-        slow_requests = await APIRequest.filter(
-            is_slow=True,
-            slow_threshold__gte=threshold
+        slow_requests = await exclude_hidden_inbound_paths(
+            APIRequest.filter(is_slow=True, slow_threshold__gte=threshold)
         ).limit(limit).order_by('-slow_threshold').all()
         return slow_requests
 
     async def get_error_requests_by_status(self, status_code: int, limit: int = 100) -> List[APIRequest]:
         """按状态码获取错误请求记录"""
-        error_requests = await APIRequest.filter(
-            is_error=True,
-            status_code=status_code
+        error_requests = await exclude_hidden_inbound_paths(
+            APIRequest.filter(is_error=True, status_code=status_code)
         ).limit(limit).order_by('-timestamp').all()
         return error_requests
 
