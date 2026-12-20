@@ -8,7 +8,11 @@ from fastapi import APIRouter, Query, Body, Request
 
 from pydantic import BaseModel
 
-from .model_diff import ModelDiffer
+from .model_diff import (
+    ModelDiffer,
+    check_staging_schema_drift,
+    get_latest_drift_report,
+)
 from apps.data_opt.mds.staging_cleaner import STAGING_MODEL_MAPPING, ensure_config_initialized
 from apps.io_api.utils.common import standard_response
 from core.database import get_db_connection_safely
@@ -154,6 +158,39 @@ async def get_migration_diff(
         return standard_response(success=0, message=str(e))
 
 
+@migrate_router.get("/drift-status", summary="获取启动漂移检测缓存结果")
+async def get_drift_status(request: Request):
+    """
+    返回应用启动时只读漂移检测的缓存报告（供前端徽标轮询/拉取）。
+
+    - 优先读内存缓存，不重复查库；
+    - 若启动检测未产生缓存（未配置 PG、检测异常或被跳过），则现场执行一次只读检测降级；
+    - 本接口只查询 information_schema，不会执行任何 DDL。
+    """
+    try:
+        report = get_latest_drift_report()
+
+        if report is None:
+            report = await check_staging_schema_drift()
+
+        if report is None:
+            # 未配置 THIS_DB_NAME 等跳过场景
+            return standard_response(
+                success=1,
+                data={
+                    "status": "skipped",
+                    "total_tables": 0,
+                    "total_fields": 0,
+                    "differences": []
+                }
+            )
+
+        return standard_response(success=1, data=report)
+    except Exception as e:
+        logger.error(f"获取漂移状态失败: {str(e)}")
+        return standard_response(success=0, message=str(e))
+
+
 @migrate_router.post("/execute", summary="执行数据库迁移")
 async def execute_migration(
     request: Request,
@@ -186,6 +223,11 @@ async def execute_migration(
             ]
         
         if not all_differences:
+            # 实时检测已无差异，顺手刷新启动漂移缓存，确保前端徽标状态一致
+            try:
+                await check_staging_schema_drift()
+            except Exception as refresh_err:
+                logger.warning(f"迁移后刷新漂移缓存失败: {refresh_err}")
             return standard_response(
                 success=1,
                 message="无需迁移，模型与数据库一致",
@@ -228,7 +270,13 @@ async def execute_migration(
             else:
                 failed_count += 1
                 logger.error(f"迁移失败: {table}.{db_field}")
-        
+
+        # DDL 执行后重新只读检测并刷新缓存，使前端徽标立即更新；刷新失败不影响迁移结果响应
+        try:
+            await check_staging_schema_drift()
+        except Exception as refresh_err:
+            logger.warning(f"迁移后刷新漂移缓存失败: {refresh_err}")
+
         return standard_response(
             success=1 if failed_count == 0 else 0,
             message=f"迁移完成，版本 {version}，成功 {applied_count} 个，失败 {failed_count} 个",

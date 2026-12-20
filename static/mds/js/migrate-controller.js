@@ -12,6 +12,7 @@ var MigrateController = (function() {
         checkPermission: '/api/mds/migrate/check-permission',
         diff: '/api/mds/migrate/diff',
         execute: '/api/mds/migrate/execute',
+        driftStatus: '/api/mds/migrate/drift-status',
         versions: '/api/mds/migrate/versions'
     };
 
@@ -39,6 +40,7 @@ var MigrateController = (function() {
         dom.confirmMigrateBtn = document.getElementById('confirmMigrateBtn');
         dom.closeMigrateDialogBtn = document.getElementById('closeMigrateDialogBtn');
         dom.closeMigrateResultBtn = document.getElementById('closeMigrateResultBtn');
+        dom.migrateDriftBadge = document.getElementById('migrateDriftBadge');
     }
 
     function bindEvents() {
@@ -63,6 +65,20 @@ var MigrateController = (function() {
             dom.closeMigrateResultBtn.addEventListener('click', function() {
                 var modal = bootstrap.Modal.getInstance(dom.migrateResult);
                 if (modal) modal.hide();
+            });
+        }
+
+        // 漂移徽标是常显提示通道，点击仍复用完整的权限校验 → diff → 确认弹窗流程
+        if (dom.migrateDriftBadge) {
+            dom.migrateDriftBadge.addEventListener('click', function(e) {
+                e.stopPropagation();
+                handleMigrateClick();
+            });
+            dom.migrateDriftBadge.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleMigrateClick();
+                }
             });
         }
     }
@@ -234,6 +250,8 @@ var MigrateController = (function() {
             setTimeout(function() {
                 progressModal.hide();
                 showResultSummary(result);
+                // 后端已在迁移后重算并缓存漂移报告，此处重新拉取以立即更新/隐藏徽标
+                checkDriftBadge();
             }, 500);
 
         } catch (e) {
@@ -297,12 +315,51 @@ var MigrateController = (function() {
         resultModal.show();
     }
 
+    function renderDriftBadge(report) {
+        if (!dom.migrateDriftBadge) return;
+
+        var count = report && report.total_fields ? parseInt(report.total_fields, 10) : 0;
+
+        if (report && report.status === 'drift' && count > 0) {
+            var tableCount = report.total_tables || 0;
+            dom.migrateDriftBadge.textContent = count + ' 项待迁移';
+            dom.migrateDriftBadge.title = 'MDS 数据表结构存在漂移：' + tableCount +
+                ' 张表共 ' + count + ' 项待迁移。点击校验权限并查看详情';
+            dom.migrateDriftBadge.style.display = 'inline-block';
+        } else {
+            // ok / error / skipped / 无差异时一律隐藏，避免误报打扰
+            dom.migrateDriftBadge.style.display = 'none';
+            dom.migrateDriftBadge.textContent = '';
+            dom.migrateDriftBadge.removeAttribute('title');
+        }
+    }
+
+    async function checkDriftBadge() {
+        try {
+            var response = await fetch(API.driftStatus, {
+                method: 'GET',
+                headers: { 'Accept': 'application/json' }
+            });
+            if (!response.ok) return;
+
+            var result = await response.json();
+            if (result && result.success && result.data) {
+                renderDriftBadge(result.data);
+            }
+        } catch (e) {
+            // 徽标仅为提示通道，请求失败时静默，不影响 MDS 页面主流程
+        }
+    }
+
     function init() {
         cacheDOM();
         bindEvents();
+        // 不 await：徽标拉取不得阻塞页面初始化
+        checkDriftBadge();
     }
 
     return {
-        init: init
+        init: init,
+        refreshDriftBadge: checkDriftBadge
     };
 })();

@@ -580,7 +580,17 @@ async def lifespan(app):
     
     elapsed = time.time() - start_wait
     log_config.info(f"✅ Tortoise ORM 已初始化（等待{elapsed:.2f}秒）")
-    
+
+    # MDS PostgreSQL staging 表结构启动只读漂移检测
+    # 仅查询 information_schema 并记录日志/缓存报告，不自动执行 DDL；任何失败均不阻断启动
+    try:
+        from apps.data_opt.mds.migrations.model_diff import check_staging_schema_drift
+        await asyncio.wait_for(check_staging_schema_drift(), timeout=25)
+    except asyncio.TimeoutError:
+        log_config.warning("⚠️ MDS staging 表结构漂移检测整体超时（25s），已跳过")
+    except Exception as e:
+        log_config.warning(f"⚠️ MDS staging 表结构漂移检测异常（不影响启动）: {e}")
+
     # 安装 DB 查询监测 hook（在 Tortoise 初始化后、标记完成前）
     from core.settings import DB_QUERY_MONITOR_ENABLED
     if DB_QUERY_MONITOR_ENABLED:

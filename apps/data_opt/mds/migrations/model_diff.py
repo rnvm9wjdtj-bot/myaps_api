@@ -2,6 +2,8 @@
 ORM 模型与数据库表结构差异检测模块
 对比 Tortoise ORM 模型定义与实际数据库表结构，生成 ALTER TABLE 语句
 """
+import asyncio
+from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple
 from tortoise import Tortoise
 from tortoise.fields import (
@@ -466,3 +468,131 @@ class ModelDiffer:
             "total_tables": len(tables_with_diff),
             "total_fields": len(all_differences)
         }
+
+
+# ==================== 启动只读漂移检测（只检测/告警，不自动执行 DDL） ====================
+
+# 最近一次漂移检测报告（进程内内存缓存，供 GET /migrate/drift-status 读取）
+_latest_drift_report: Optional[Dict[str, Any]] = None
+
+# 缓存报告中最多保留的差异明细条数，避免差异过多时响应体过大
+_MAX_CACHED_DIFFERENCES = 50
+
+# 单次启动漂移检测的整体超时（秒），仅做元数据查询，正常耗时约几十毫秒
+_DRIFT_CHECK_TIMEOUT = 20.0
+
+
+def get_latest_drift_report() -> Optional[Dict[str, Any]]:
+    """获取最近一次漂移检测报告；尚未检测过（如未配置 PG）时返回 None。"""
+    return _latest_drift_report
+
+
+async def check_staging_schema_drift() -> Optional[Dict[str, Any]]:
+    """
+    只读检测 MDS staging 模型与 PostgreSQL 实际表结构的漂移，并缓存报告。
+
+    安全约定：
+    - 仅查询 information_schema（复用 ModelDiffer.diff_all），绝不执行任何 DDL；
+    - 任何异常（含超时）都在本函数内兜底并写入 error 报告，不向启动流程抛出；
+    - 未配置 THIS_DB_NAME 时直接跳过，返回 None。
+
+    Returns:
+        报告 dict（status: ok / drift / error）；未配置 PG 时返回 None。
+    """
+    global _latest_drift_report
+
+    if not THIS_DB_NAME:
+        logger.info("ℹ️ 未配置 THIS_DB_NAME，跳过 MDS staging 表结构漂移检测")
+        return None
+
+    checked_at = datetime.now().isoformat(timespec="seconds")
+
+    try:
+        # 函数内导入，规避 model_diff <-> staging_cleaner 之间潜在的循环导入
+        from apps.data_opt.mds.staging_cleaner import (
+            STAGING_MODEL_MAPPING,
+            ensure_config_initialized,
+        )
+
+        ensure_config_initialized()
+
+        differ = ModelDiffer(THIS_DB_NAME)
+        result = await asyncio.wait_for(
+            differ.diff_all(STAGING_MODEL_MAPPING),
+            timeout=_DRIFT_CHECK_TIMEOUT,
+        )
+
+        differences = result.get("differences", []) or []
+        total_fields = int(result.get("total_fields", len(differences)) or 0)
+        total_tables = int(result.get("total_tables", 0) or 0)
+
+        compact_items = [
+            {
+                "table": item.get("table"),
+                "db_field": item.get("db_field"),
+                "sql_type": item.get("sql_type"),
+            }
+            for item in differences[:_MAX_CACHED_DIFFERENCES]
+        ]
+
+        report = {
+            "checked_at": checked_at,
+            "status": "drift" if total_fields > 0 else "ok",
+            "database": THIS_DB_NAME,
+            "total_tables": total_tables,
+            "total_fields": total_fields,
+            "truncated": len(differences) > len(compact_items),
+            "differences": compact_items,
+        }
+
+        _latest_drift_report = report
+
+        if total_fields > 0:
+            preview = ", ".join(
+                f"{item.get('table')}.{item.get('db_field')}"
+                for item in differences[:10]
+            )
+            more_suffix = "" if total_fields <= 10 else f" 等共{total_fields}项"
+            logger.warning(
+                f"⚠️ MDS staging 表结构漂移：{total_tables} 张表、{total_fields} 项差异待迁移"
+                f"（{preview}{more_suffix}）。"
+                f"可通过 MDS 页面右下角隐藏迁移入口或 GET /api/mds/migrate/diff 查看详情，"
+                f"确认后再手动执行迁移"
+            )
+        else:
+            logger.info(
+                f"✅ MDS staging 表结构启动漂移检测通过"
+                f"（纳管 {len(STAGING_MODEL_MAPPING)} 张模型表，0 项差异）"
+            )
+
+        return report
+
+    except asyncio.TimeoutError:
+        error_msg = f"检测超过 {_DRIFT_CHECK_TIMEOUT:.0f}s 超时，已跳过"
+        logger.warning(f"⚠️ MDS staging 表结构漂移{error_msg}")
+        _latest_drift_report = {
+            "checked_at": checked_at,
+            "status": "error",
+            "database": THIS_DB_NAME,
+            "error": error_msg,
+            "total_tables": 0,
+            "total_fields": 0,
+            "truncated": False,
+            "differences": [],
+        }
+        return _latest_drift_report
+
+    except Exception as e:
+        # 启动检测只做告警，任何失败都不得阻断应用启动
+        logger.warning(f"⚠️ MDS staging 表结构漂移检测失败（不影响启动）: {e}")
+        _latest_drift_report = {
+            "checked_at": checked_at,
+            "status": "error",
+            "database": THIS_DB_NAME,
+            "error": str(e),
+            "total_tables": 0,
+            "total_fields": 0,
+            "truncated": False,
+            "differences": [],
+        }
+        return _latest_drift_report

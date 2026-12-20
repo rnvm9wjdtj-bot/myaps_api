@@ -151,10 +151,16 @@
     </div>
     
     <div id="migrateTriggerZone" style="position: fixed; right: 0; bottom: 0; width: 120px; height: 120px; z-index: 1000; cursor: default;">
-        <button class="btn btn-sm" id="migrateBtn" title="数据库结构迁移" disabled 
+        <button class="btn btn-sm" id="migrateBtn" title="数据库结构迁移" disabled
                 style="opacity: 0; pointer-events: none; background: rgba(108, 117, 234, 0.9); color: white; border: none; border-radius: 8px 0 0 0;">
             <i class="bi bi-database-gear"></i>
         </button>
+        <span id="migrateDriftBadge" role="button" tabindex="0" title=""
+              style="display: none; position: fixed; right: 12px; bottom: 12px; z-index: 1001;
+                     background: #dc3545; color: #fff; border-radius: 12px; padding: 3px 10px;
+                     font-size: 12px; font-weight: 600; line-height: 1.4; cursor: pointer;
+                     box-shadow: 0 2px 8px rgba(220, 53, 69, 0.45); user-select: none;">
+        </span>
     </div>
 
     <script>
