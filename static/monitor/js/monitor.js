@@ -877,20 +877,20 @@ function startTitleAlert(hasSystemError, hasDatabaseOffline) {
     let blinkPattern;
     
     if (hasSystemError || hasDatabaseOffline) {
-        // 后端失连或数据库离线时的闪烁模式：红色禁止图标 + 完整文字
+        // 后端失连或数据库离线时的闪烁模式：红灯与白灯交替，始终保留完整标题
         blinkPattern = [
-            `⛔ ${originalTitle}`,  // 状态1：红色禁止图标 + 完整文字
-            `⛔`,                  // 状态2：红色禁止图标 + 无文字
-            `⛔ ${originalTitle}`,  // 状态3：红色禁止图标 + 完整文字
-            `⛔`                   // 状态4：红色禁止图标 + 无文字
+            `🔴 ${originalTitle}`,
+            `⚪️ ${originalTitle}`,
+            `🔴 ${originalTitle}`,
+            `⚪️ ${originalTitle}`
         ];
     } else {
-        // 普通告警时的闪烁模式
+        // 普通告警时的闪烁模式：黄灯与白灯交替，始终保留完整标题
         blinkPattern = [
-            `🚨 ${originalTitle}`,  // 状态1：红色图标 + 完整文字
-            `🚨`,                  // 状态2：红色图标 + 无文字
-            `⚠️ ${originalTitle}`,  // 状态3：黄色图标 + 完整文字
-            `⚠️`                   // 状态4：黄色图标 + 无文字
+            `🟡 ${originalTitle}`,
+            `⚪️ ${originalTitle}`,
+            `🟡 ${originalTitle}`,
+            `⚪️ ${originalTitle}`
         ];
     }
     

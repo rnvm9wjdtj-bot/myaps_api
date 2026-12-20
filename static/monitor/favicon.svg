@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="MyAPI Monitor">
+  <defs>
+    <linearGradient id="monitor-bg" x1="10" y1="4" x2="54" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1d4ed8"/>
+      <stop offset="0.55" stop-color="#0f2f6f"/>
+      <stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <linearGradient id="monitor-pulse" x1="10" y1="32" x2="54" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#67e8f9"/>
+      <stop offset="0.55" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#4ade80"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#monitor-bg)"/>
+  <rect x="3.25" y="3.25" width="57.5" height="57.5" rx="12.75" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1.5"/>
+
+  <path d="M10 34.5h9.5l4.2-12.2 8.1 23.4 5.1-16.2 3.1 5H54"
+        fill="none" stroke="#020617" stroke-opacity="0.35" stroke-width="6.5"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M10 32.5h9.5l4.2-12.2 8.1 23.4 5.1-16.2 3.1 5H54"
+        fill="none" stroke="url(#monitor-pulse)" stroke-width="4.5"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
