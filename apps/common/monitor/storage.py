@@ -341,8 +341,17 @@ class RequestStorage:
                 "hourly": _empty_hourly(hours, start),
             }
 
+    # 列表查询用的投影字段：剔除 request_body / response_body / user_agent 等 Text 大字段
+    _RECENT_PROJECTIONS = (
+        "id", "request_id", "timestamp", "method", "path", "query_params",
+        "status_code", "response_time", "client_ip",
+        "payload_size", "response_size",
+        "is_slow", "slow_threshold", "is_error", "error_message", "is_internal",
+    )
+
     async def get_recent_requests(self, hours: int = 24, limit: int = 100, offset: int = 0, include_internal: bool = False):
         """最近 N 小时请求明细（DB 分页）。include_internal=False 时排除内部请求（client_ip 127.0.0.1/localhost/::1）。
+        仅投影小字段（不含 request_body / response_body / user_agent），详情需单条懒加载。
         返回 (total, rows)。"""
         end = datetime.now(timezone.utc)
         start = end - timedelta(hours=hours)
@@ -353,7 +362,7 @@ class RequestStorage:
             internal_ips = ["127.0.0.1", "localhost", "::1"]
             base = base.filter(Q(client_ip__isnull=True) | ~Q(client_ip__in=internal_ips))
         total = await base.count()
-        rows = await base.order_by("-timestamp").offset(offset).limit(limit).all()
+        rows = await base.order_by("-timestamp").offset(offset).limit(limit).only(*self._RECENT_PROJECTIONS).all()
         return total, rows
 
     async def get_requests_with_filters(
@@ -688,15 +697,25 @@ class OutboundRequestStorage:
                 "hourly": _empty_hourly(hours, start),
             }
 
+    # 列表查询用的投影字段：剔除 request_headers / response_headers / request_body / response_body 等 Text 大字段
+    _RECENT_PROJECTIONS = (
+        "id", "timestamp", "request_timestamp", "method", "url",
+        "status_code", "duration",
+        "payload_size", "response_size",
+        "module", "is_error", "is_slow", "is_internal", "error_message",
+    )
+
     async def get_recent_requests(self, hours: int = 24, limit: int = 100, offset: int = 0, include_internal: bool = False):
-        """最近 N 小时对外请求明细（DB 分页）。include_internal=False 时排除内部请求（is_internal=False）。返回 (total, rows)。"""
+        """最近 N 小时对外请求明细（DB 分页）。include_internal=False 时排除内部请求（is_internal=False）。
+        仅投影小字段（不含 request_body / response_body / headers），详情需单条懒加载。
+        返回 (total, rows)。"""
         end = datetime.now(timezone.utc)
         start = end - timedelta(hours=hours)
         base = OutboundAPIRequest.filter(timestamp__gte=start, timestamp__lte=end)
         if not include_internal:
             base = base.filter(is_internal=False)
         total = await base.count()
-        rows = await base.order_by("-timestamp").offset(offset).limit(limit).all()
+        rows = await base.order_by("-timestamp").offset(offset).limit(limit).only(*self._RECENT_PROJECTIONS).all()
         return total, rows
 
     async def get_requests_with_filters(

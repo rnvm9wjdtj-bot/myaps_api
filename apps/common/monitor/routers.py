@@ -323,6 +323,34 @@ async def get_recent_http_requests(hours: int = 24, limit: int = 100, offset: in
     return await monitor_service.http_collector.get_recent_requests(hours, limit, offset, include_internal)
 
 
+@router.get("/http/requests/{request_id}")
+async def get_http_request_detail(request_id: int):
+    """接收请求单条详情（懒加载：返回完整大字段 request_body / response_body / user_agent）"""
+    from .models import APIRequest
+    req = await APIRequest.filter(id=request_id).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Request not found")
+    return {
+        "id": req.id,
+        "timestamp": req.timestamp.timestamp(),
+        "method": req.method,
+        "path": req.path,
+        "query_params": req.query_params,
+        "status_code": req.status_code,
+        "duration": (req.response_time or 0) / 1000.0,
+        "client_ip": req.client_ip,
+        "user_agent": req.user_agent,
+        "payload_size": req.payload_size,
+        "response_size": req.response_size,
+        "request_body": req.request_body,
+        "response_body": req.response_body,
+        "is_slow": req.is_slow,
+        "is_error": req.is_error,
+        "error_message": req.error_message,
+        "is_internal": req.is_internal,
+    }
+
+
 @router.get("/http/slow/date")
 async def get_slow_requests_by_date(date: str, limit: int = 100):
     """
@@ -390,6 +418,35 @@ async def get_recent_outbound_requests(hours: int = 24, limit: int = 100, offset
     limit = max(1, min(limit, 500))
     offset = max(0, offset)
     return await monitor_service.outbound_http_collector.get_recent_requests(hours, limit, offset, include_internal)
+
+
+@router.get("/outbound-http/requests/{request_id}")
+async def get_outbound_http_request_detail(request_id: int):
+    """发送请求单条详情（懒加载：返回完整大字段 headers / request_body / response_body）"""
+    from .models import OutboundAPIRequest
+    req = await OutboundAPIRequest.filter(id=request_id).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Outbound request not found")
+    return {
+        "id": req.id,
+        "timestamp": req.timestamp.timestamp(),
+        "request_timestamp": req.request_timestamp.timestamp() if req.request_timestamp else None,
+        "method": req.method,
+        "url": req.url,
+        "status_code": req.status_code,
+        "duration": req.duration,
+        "payload_size": req.payload_size,
+        "response_size": req.response_size,
+        "request_headers": req.request_headers,
+        "request_body": req.request_body,
+        "response_headers": req.response_headers,
+        "response_body": req.response_body,
+        "error_message": req.error_message,
+        "module": req.module,
+        "is_error": req.is_error,
+        "is_slow": req.is_slow,
+        "is_internal": req.is_internal,
+    }
 
 
 @router.get("/outbound-http/slow/date")

@@ -130,6 +130,7 @@ class HTTPCollector:
             # 缓存命中需同时匹配时间窗与页大小，避免不同参数请求互相污染
             return self._recent_cache
         total, rows = await request_storage.get_recent_requests(hours, limit, offset, include_internal)
+        # 列表只返回小字段，大字段（request_body/response_body/user_agent）在 storage 层已剔除，详情需单条懒加载
         requests = [{
             "id": r.id,
             "timestamp": r.timestamp.timestamp(),
@@ -139,11 +140,8 @@ class HTTPCollector:
             "status_code": r.status_code,
             "duration": (r.response_time or 0) / 1000.0,  # 毫秒->秒
             "client_ip": r.client_ip,
-            "user_agent": r.user_agent,
             "payload_size": r.payload_size,
             "response_size": r.response_size,
-            "request_body": r.request_body,
-            "response_body": r.response_body,
             "is_slow": r.is_slow,
             "is_error": r.is_error,
             "error_message": r.error_message,

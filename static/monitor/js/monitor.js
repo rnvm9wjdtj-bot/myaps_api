@@ -4048,8 +4048,8 @@ function updateAPIRequestsDisplay(data) {
     };
 }
 
-// 显示请求详情
-function showRequestDetail(index) {
+// 显示请求详情（大字段懒加载：基础信息从内存渲染，request_body/response_body 异步拉取）
+async function showRequestDetail(index) {
     const data = window.apiRequestsData;
     if (!data || !data.recent_requests || !data.recent_requests[index]) {
         console.error('请求数据不存在');
@@ -4124,17 +4124,39 @@ function showRequestDetail(index) {
         ` : ''}
     `;
     
-    // 更新请求体
-    const requestBodyContent = formatBodyForDisplay(req.request_body);
-    requestBodyEl.textContent = requestBodyContent.display;
-    // 只存储请求ID，用于复制时查找原始数据
+    // 大字段懒加载：先放 loading 占位，再调详情接口填充
+    const loadingTxt = typeof i18n !== 'undefined' ? (i18n.t('monitor.status.loading') || '加载中...') : '加载中...';
+    requestBodyEl.textContent = loadingTxt;
+    responseBodyEl.textContent = loadingTxt;
     requestBodyEl.dataset.requestIndex = String(index);
-    
-    // 更新响应体
-    const responseBodyContent = formatBodyForDisplay(req.response_body);
-    responseBodyEl.textContent = responseBodyContent.display;
-    // 只存储请求ID，用于复制时查找原始数据
     responseBodyEl.dataset.requestIndex = String(index);
+    
+    let requestBodyContent = { display: '', length: 0 };
+    let responseBodyContent = { display: '', length: 0 };
+    
+    try {
+        const resp = await fetch(`${API_BASE}/http/requests/${req.id}`);
+        if (resp.ok) {
+            const detail = await resp.json();
+            requestBodyContent = formatBodyForDisplay(detail.request_body);
+            responseBodyContent = formatBodyForDisplay(detail.response_body);
+        } else {
+            const errTxt = typeof i18n !== 'undefined' ? (i18n.t('monitor.status.load_failed') || '加载失败') : '加载失败';
+            requestBodyContent = { display: errTxt, length: 0 };
+            responseBodyContent = { display: errTxt, length: 0 };
+        }
+    } catch (e) {
+        const errTxt = typeof i18n !== 'undefined' ? (i18n.t('monitor.status.load_failed') || '加载失败') : '加载失败';
+        requestBodyContent = { display: errTxt, length: 0 };
+        responseBodyContent = { display: errTxt, length: 0 };
+    }
+
+    // 竞态防护：modal 是单例复用，快速切换行时慢响应后到会覆盖新行的 loading/内容；
+    // 仅当两个元素仍同步归属当前请求时才写入
+    if (requestBodyEl.dataset.requestIndex !== String(index) ||
+        responseBodyEl.dataset.requestIndex !== String(index)) return;
+    requestBodyEl.textContent = requestBodyContent.display;
+    responseBodyEl.textContent = responseBodyContent.display;
     
     // 更新数据量警告
     updateBodySizeWarning('request', requestBodyContent.length);
@@ -5390,7 +5412,7 @@ const WARNING_THRESHOLD = 5000;
 let outboundRequestModal = null;
 let logDetailModal = null;
 
-function showOutboundRequestDetail(index) {
+async function showOutboundRequestDetail(index) {
     const request = outboundRequestsData[index];
     if (!request) {
         console.error('请求数据不存在');
@@ -5412,26 +5434,7 @@ function showOutboundRequestDetail(index) {
     outboundRequestModal.className = 'modal';
     outboundRequestModal.id = 'outbound-request-detail-modal';
     
-    // 解析可能的JSON字符串字段
-    let parsedRequestHeaders = request.request_headers;
-    if (typeof parsedRequestHeaders === 'string') {
-        try {
-            parsedRequestHeaders = JSON.parse(parsedRequestHeaders);
-        } catch (e) {
-            console.log('解析请求头JSON失败', e);
-        }
-    }
-    
-    let parsedResponseHeaders = request.response_headers;
-    if (typeof parsedResponseHeaders === 'string') {
-        try {
-            parsedResponseHeaders = JSON.parse(parsedResponseHeaders);
-        } catch (e) {
-            console.log('解析响应头JSON失败', e);
-        }
-    }
-    
-    // 构建HTML内容
+    // 基础信息立即构建（全在内存里）
     let htmlContent = `
         <div class="modal-overlay" onclick="hideOutboundRequestDetail()"></div>
         <div class="modal-content">
@@ -5442,7 +5445,7 @@ function showOutboundRequestDetail(index) {
                     <button class="close-btn" onclick="hideOutboundRequestDetail()" style="padding: 8px 16px; border: none; border-radius: 8px; background-color: #f44336; color: white; cursor: pointer; font-size: 14px; margin-left: 10px;">&times;</button>
                 </div>
             </div>
-            <div class="modal-body" style="max-height: 70vh; overflow-y: auto;">
+            <div class="modal-body" style="max-height: 70vh; overflow-y: auto;" id="outbound-detail-body">
                 <div class="detail-section">
                     <h4>${typeof i18n !== 'undefined' ? i18n.t('monitor.card.db_status') : '基本信息'}</h4>
                     <table class="detail-table">
@@ -5481,46 +5484,14 @@ function showOutboundRequestDetail(index) {
         </tr>`;
     }
     
+    const loadingTxt = typeof i18n !== 'undefined' ? (i18n.t('monitor.status.loading') || '加载中...') : '加载中...';
     htmlContent += `
                         </tbody>
                     </table>
-                </div>`;
-    
-    // 请求头部分
-    if (parsedRequestHeaders) {
-        const headersStr = JSON.stringify(parsedRequestHeaders, null, 2);
-        htmlContent += createSectionWithTruncation(typeof i18n !== 'undefined' ? i18n.t('monitor.section.request_headers') : '请求头', headersStr, headersStr.length);
-    }
-    
-    // 请求体部分
-    if (request.request_body) {
-        const formattedBody = formatBody(request.request_body);
-        htmlContent += createSectionWithTruncation(typeof i18n !== 'undefined' ? i18n.t('monitor.section.request_body') : '请求体', formattedBody, formattedBody.length);
-    }
-    
-    // 响应头部分
-    if (parsedResponseHeaders) {
-        const headersStr = JSON.stringify(parsedResponseHeaders, null, 2);
-        htmlContent += createSectionWithTruncation(typeof i18n !== 'undefined' ? i18n.t('monitor.section.response_headers') : '响应头', headersStr, headersStr.length);
-    }
-    
-    // 响应体部分
-    let responseBodyContent = typeof i18n !== 'undefined' ? i18n.t('monitor.section.no_response') : '无响应体数据';
-    let responseBodyLength = 0;
-    
-    if (request.response_body !== undefined && request.response_body !== null) {
-        try {
-            responseBodyContent = formatBody(request.response_body);
-            responseBodyLength = responseBodyContent.length;
-        } catch (e) {
-            const failedPrefix = typeof i18n !== 'undefined' ? i18n.t('monitor.section.response_failed') : '响应体处理失败: ';
-            responseBodyContent = failedPrefix + e.message;
-        }
-    }
-    
-    htmlContent += createSectionWithTruncation(typeof i18n !== 'undefined' ? i18n.t('monitor.section.response_body') : '响应体', responseBodyContent, responseBodyLength);
-
-    htmlContent += `
+                </div>
+                <div id="outbound-detail-bigfields" data-request-id="${request.id}">
+                    <p style="color:#888;text-align:center;padding:12px;">${loadingTxt}</p>
+                </div>
             </div>
         </div>`;
     
@@ -5530,8 +5501,75 @@ function showOutboundRequestDetail(index) {
     // 阻止背景滚动
     document.body.style.overflow = 'hidden';
 
+    // 大字段懒加载：调详情接口拿 headers / request_body / response_body
+    try {
+        const resp = await fetch(`${API_BASE}/outbound-http/requests/${request.id}`);
+        if (resp.ok) {
+            const detail = await resp.json();
+            await _renderOutboundDetailBigFields(detail, request.id);
+        } else {
+            await _renderOutboundDetailBigFields(null, request.id);
+        }
+    } catch (e) {
+        await _renderOutboundDetailBigFields(null, request.id);
+    }
+
     // 使用局部语法高亮代替全局高亮
     highlightCodeBlocks(outboundRequestModal);
+}
+
+// 出站详情大字段渲染（懒加载回调）
+// expectedRequestId：发起 fetch 时的请求 id。modal 每次点击都整体重建（同名 id 的 placeholder 会被新 modal 复用），
+// 快速切换行时旧 fetch 慢返回会写进新 modal——写入前必须校验归属，否则显示错行数据
+async function _renderOutboundDetailBigFields(detail, expectedRequestId) {
+    const placeholder = document.getElementById('outbound-detail-bigfields');
+    if (!placeholder) return;
+    if (expectedRequestId !== undefined &&
+        (placeholder.dataset.requestId !== String(expectedRequestId) || !document.contains(placeholder))) {
+        return;
+    }
+    
+    const failTxt = typeof i18n !== 'undefined' ? (i18n.t('monitor.status.load_failed') || '加载失败') : '加载失败';
+    
+    if (!detail) {
+        placeholder.innerHTML = `<p style="color:#c00;text-align:center;padding:12px;">${failTxt}</p>`;
+        return;
+    }
+    
+    let parsedRequestHeaders = detail.request_headers;
+    if (typeof parsedRequestHeaders === 'string') {
+        try { parsedRequestHeaders = JSON.parse(parsedRequestHeaders); } catch (e) {}
+    }
+    let parsedResponseHeaders = detail.response_headers;
+    if (typeof parsedResponseHeaders === 'string') {
+        try { parsedResponseHeaders = JSON.parse(parsedResponseHeaders); } catch (e) {}
+    }
+    
+    let inner = '';
+    if (parsedRequestHeaders) {
+        const hs = JSON.stringify(parsedRequestHeaders, null, 2);
+        inner += createSectionWithTruncation(typeof i18n !== 'undefined' ? i18n.t('monitor.section.request_headers') : '请求头', hs, hs.length);
+    }
+    if (detail.request_body) {
+        const body = formatBody(detail.request_body);
+        inner += createSectionWithTruncation(typeof i18n !== 'undefined' ? i18n.t('monitor.section.request_body') : '请求体', body, body.length);
+    }
+    if (parsedResponseHeaders) {
+        const hs = JSON.stringify(parsedResponseHeaders, null, 2);
+        inner += createSectionWithTruncation(typeof i18n !== 'undefined' ? i18n.t('monitor.section.response_headers') : '响应头', hs, hs.length);
+    }
+    let respBodyDisplay = typeof i18n !== 'undefined' ? i18n.t('monitor.section.no_response') : '无响应体数据';
+    let respBodyLen = 0;
+    if (detail.response_body !== undefined && detail.response_body !== null) {
+        try {
+            respBodyDisplay = formatBody(detail.response_body);
+            respBodyLen = respBodyDisplay.length;
+        } catch (e) {
+            respBodyDisplay = (typeof i18n !== 'undefined' ? i18n.t('monitor.section.response_failed') : '响应体处理失败: ') + e.message;
+        }
+    }
+    inner += createSectionWithTruncation(typeof i18n !== 'undefined' ? i18n.t('monitor.section.response_body') : '响应体', respBodyDisplay, respBodyLen);
+    placeholder.innerHTML = inner;
 }
 
 // 安全解析JSON
@@ -5683,12 +5721,27 @@ function updateBodySizeWarning(type, length) {
     }
 }
 
-// 导出发送请求详情
-function exportOutboundRequestDetail(index) {
+// 导出发送请求详情（懒加载：大字段从详情接口拉取）
+async function exportOutboundRequestDetail(index) {
     const request = outboundRequestsData[index];
+    if (!request) {
+        console.error('请求数据不存在');
+        return;
+    }
+    
+    // 懒加载大字段
+    let detail = request;
+    try {
+        const resp = await fetch(`${API_BASE}/outbound-http/requests/${request.id}`);
+        if (resp.ok) {
+            detail = await resp.json();
+        }
+    } catch (e) {
+        console.warn('导出时详情拉取失败，使用列表基础字段:', e);
+    }
     
     // 解析可能的JSON字符串字段
-    let parsedRequestHeaders = request.request_headers;
+    let parsedRequestHeaders = detail.request_headers;
     if (typeof parsedRequestHeaders === 'string') {
         try {
             parsedRequestHeaders = JSON.parse(parsedRequestHeaders);
@@ -5697,7 +5750,7 @@ function exportOutboundRequestDetail(index) {
         }
     }
     
-    let parsedResponseHeaders = request.response_headers;
+    let parsedResponseHeaders = detail.response_headers;
     if (typeof parsedResponseHeaders === 'string') {
         try {
             parsedResponseHeaders = JSON.parse(parsedResponseHeaders);
@@ -5708,33 +5761,33 @@ function exportOutboundRequestDetail(index) {
     
     // 格式化请求体
     let formattedRequestBody = '';
-    if (request.request_body) {
-        formattedRequestBody = request.request_body;
-        if (typeof request.request_body === 'string') {
+    if (detail.request_body) {
+        formattedRequestBody = detail.request_body;
+        if (typeof detail.request_body === 'string') {
             try {
-                formattedRequestBody = JSON.stringify(JSON.parse(request.request_body), null, 2);
+                formattedRequestBody = JSON.stringify(JSON.parse(detail.request_body), null, 2);
             } catch (e) {
-                formattedRequestBody = request.request_body;
+                formattedRequestBody = detail.request_body;
             }
         } else {
-            formattedRequestBody = JSON.stringify(request.request_body, null, 2);
+            formattedRequestBody = JSON.stringify(detail.request_body, null, 2);
         }
     }
     
     // 格式化响应体
     let formattedResponseBody = typeof i18n !== 'undefined' ? i18n.t('monitor.section.no_response') : '无响应体数据';
-    if (request.response_body !== undefined && request.response_body !== null) {
+    if (detail.response_body !== undefined && detail.response_body !== null) {
         try {
-            if (typeof request.response_body === 'string') {
+            if (typeof detail.response_body === 'string') {
                 try {
                     // 尝试解析JSON
-                    const parsed = JSON.parse(request.response_body);
+                    const parsed = JSON.parse(detail.response_body);
                     formattedResponseBody = JSON.stringify(parsed, null, 2);
                 } catch (e) {
-                    formattedResponseBody = request.response_body;
+                    formattedResponseBody = detail.response_body;
                 }
             } else {
-                formattedResponseBody = JSON.stringify(request.response_body, null, 2);
+                formattedResponseBody = JSON.stringify(detail.response_body, null, 2);
             }
         } catch (e) {
             const failedPrefix = typeof i18n !== 'undefined' ? i18n.t('monitor.section.response_failed') : '响应体处理失败: ';
