@@ -43,7 +43,7 @@ window.__i18n_de_DE__ = {
     'monitor.card.redis': 'Redis-Status',
     'monitor.card.event_listener': 'Ereignis-Listener',
     'monitor.card.recent_alerts': 'Aktuelle Warnungen',
-    'monitor.card.mysql': 'MySQL',
+    'monitor.card.mysql': 'MySQL-Laufzeitstatus (Anwendungsseite)',
     'monitor.card.http_requests_log': 'HTTP-Anfragedatensätze',
     'monitor.card.scheduler_detail': 'Planer-Details',
     'monitor.card.outbound_requests_log': 'Ausgehende Anfragedatensätze',

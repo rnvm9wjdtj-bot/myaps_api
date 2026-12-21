@@ -3825,4 +3825,19 @@ tr.digest-row-open .digest-sql-cell {
 
 #db-server-mini-badge {
     font-weight: 500;
+    cursor: pointer;
+    margin-left: 12px;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+/* 卡片头部「标题 + 状态徽章」成组样式（数据库 MySQL 合并徽章、Redis 状态徽章）。
+   margin-right:auto 吸收剩余空间，使徽章紧贴 h2 右侧成组（同 #db-server-badge 头部形态），
+   而非被 .card-header 的 space-between 推到卡片最右端 */
+#db-detail-badge,
+#redis-badge {
+    margin-left: 12px;
+    margin-right: auto;
+    flex-shrink: 0;
+    white-space: nowrap;
 }

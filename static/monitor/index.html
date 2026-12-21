@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n-page-title="page.title">MyAPI 系统监控面板</title>
     <link rel="icon" type="image/svg+xml" href="/static/monitor/favicon.svg">
-    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261221-dbsrv3">
+    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261221-badge4">
     <link rel="stylesheet" href="/static/monitor/lib/prism.min.css">
     <script src="/static/monitor/lib/chart.min.js"></script>
     <script src="/static/monitor/lib/prism.min.js"></script>
     <script src="/static/monitor/lib/prism-json.min.js"></script>
     <script src="/static/monitor/lib/prism-sql.min.js"></script>
-    <script src="/static/lib/i18n/i18n.js?v=20261221-dbsrv1"></script>
+    <script src="/static/lib/i18n/i18n.js?v=20261221-i18n1"></script>
 </head>
 <body>
     <div class="container">
@@ -160,8 +160,7 @@
                 <section class="card" id="db-status-card">
                     <div class="card-header">
                         <h2 data-i18n="monitor.card.db_status">账套状态</h2>
-                        <span class="badge" id="db-badge" data-i18n="monitor.status.checking">检查中</span>
-                        <span class="badge" id="db-server-mini-badge" style="display:none;cursor:pointer;margin-left:8px;" title="MySQL 服务端实例指标（点击查看数据库页）"></span>
+                        <span class="badge" id="db-server-mini-badge" title="MySQL 服务端实例指标（点击查看数据库页）">检查中</span>
                     </div>
                     <div class="card-body">
                         <canvas id="db-latency-chart"></canvas>
@@ -274,8 +273,7 @@
             <section class="card full-width">
                 <div class="card-header">
                     <h2 data-i18n="monitor.card.mysql">MySQL</h2>
-                    <span class="badge" id="db-detail-badge" data-i18n="monitor.status.checking">检查中</span>
-                    <span class="badge" id="deadlock-badge" data-i18n="monitor.status.checking">检查中</span>
+                    <span class="badge" id="db-detail-badge">检查中</span>
                 </div>
                 <div class="card-body">
                     <!-- 数据库详细信息 -->
@@ -516,7 +514,7 @@
             <section class="card full-width">
                 <div class="card-header">
                     <h2 data-i18n="monitor.card.redis">Redis</h2>
-                    <span class="badge" id="redis-badge" data-i18n="monitor.status.checking">检查中</span>
+                    <span class="badge" id="redis-badge">检查中</span>
                 </div>
                 <div class="card-body">
                     <div class="redis-pool-metrics">
@@ -1043,6 +1041,6 @@
         </div>
     </div>
 
-    <script src="/static/monitor/js/monitor.js?v=20261221-dbsrv2"></script>
+    <script src="/static/monitor/js/monitor.js?v=20261221-badge7"></script>
 </body>
 </html>

@@ -49,6 +49,8 @@ window.addEventListener('langchange', () => {
     renderDbServerTrend();
     updateDbServerCards(_dbServerLatest);
     updateDbServerMiniBadge(_dbServerLatest);
+    updateDbDetailMergedBadge();
+    updateRedisBadge();
     renderDigestTable();
     refreshStatusIndicatorI18n();
 });
@@ -853,17 +855,23 @@ function checkUnreadErrorAlerts() {
     return typeof unreadErrorAlertsCount !== 'undefined' && unreadErrorAlertsCount > 0;
 }
 
+// 概览「账套状态」探测健康（来自 /database 轮询）；原 #db-badge 已并入 #db-server-mini-badge
+let _dbOverviewHealth = { ready: false, unhealthy: 0, total: 0 };
+
+// 数据库页合并徽章 #db-detail-badge 的两份数据源：
+// _dbDetailHealth 来自 /database 账套探测；_deadlockSummary 来自 /deadlock/stats
+let _dbDetailHealth = { ready: false, unhealthy: 0, total: 0 };
+let _deadlockSummary = null;
+
 // 检查数据库错误
 function checkDatabaseError() {
-    // 检查概览页面的数据库状态
-    const dbBadge = document.getElementById('db-badge');
-    if (dbBadge && (dbBadge.classList.contains('warning') || dbBadge.classList.contains('error'))) {
+    // 概览页合并徽章的账套探测状态（徽章颜色虽融合了 MySQL 指标，全局告警只认真实账套异常）
+    if (_dbOverviewHealth.ready && _dbOverviewHealth.unhealthy > 0) {
         return true;
     }
     
-    // 检查数据库详情页面的状态
-    const dbDetailBadge = document.getElementById('db-detail-badge');
-    if (dbDetailBadge && (dbDetailBadge.classList.contains('warning') || dbDetailBadge.classList.contains('error'))) {
+    // 数据库页合并徽章的 warning/error 可能来自死锁/熔断，全局告警只认真实账套异常，读缓存而非徽章 class
+    if (_dbDetailHealth.ready && _dbDetailHealth.unhealthy > 0) {
         return true;
     }
     
@@ -872,19 +880,10 @@ function checkDatabaseError() {
 
 // 检查数据库离线
 function checkDatabaseOffline() {
-    // 检查概览页面的数据库状态
-    const dbBadge = document.getElementById('db-badge');
-    if (dbBadge && dbBadge.classList.contains('error')) {
-        return true;
-    }
+    // 概览合并徽章的 error 色可能来自 MySQL 服务端指标，数据库页合并徽章的 error 也可能来自死锁/熔断，
+    // 均不能据此判定账套离线；离线（红灯）口径只认 _dbDetailHealth 中的账套异常（unhealthy > 0）
     
-    // 检查数据库详情页面的状态
-    const dbDetailBadge = document.getElementById('db-detail-badge');
-    if (dbDetailBadge && dbDetailBadge.classList.contains('error')) {
-        return true;
-    }
-    
-    return false;
+    return !!(_dbDetailHealth.ready && _dbDetailHealth.unhealthy > 0);
 }
 
 // 检查未读日志
@@ -1947,16 +1946,15 @@ function updateDatabaseDisplay(data) {
     const connections = data.connections || {};
     const summary = connections.summary || {};
     const mainDb = data.main_db;
+    const dbConnections = connections.connections || {};
 
-    // 更新徽章
-    const badge = getElement('db-badge');
-    if (summary.unhealthy === 0) {
-        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '正常';
-        badge.className = 'badge healthy';
-    } else {
-        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常';
-        badge.className = 'badge warning';
-    }
+    // 账套探测健康写入缓存，由 #db-server-mini-badge 融合渲染（原 #db-badge 已并入）
+    _dbOverviewHealth = {
+        ready: true,
+        unhealthy: Number(summary.unhealthy || 0),
+        total: Object.keys(dbConnections).length
+    };
+    updateDbServerMiniBadge(_dbServerLatest);
     
     // 更新数据库页签的红点角标
     const databaseBadge = getElement('database-badge');
@@ -1965,7 +1963,6 @@ function updateDatabaseDisplay(data) {
     }
 
     // 更新延迟横向条形图
-    const dbConnections = connections.connections || {};
     updateDbLatencyChart(dbConnections, mainDb);
     
     checkAlertConditions();
@@ -2663,18 +2660,37 @@ function initRedisCharts() {
     }
 }
 
+// Redis 徽章最近一次健康状态缓存：null=数据未到达，true/false=最近一次 /redis 结果。
+// #redis-badge 不挂 data-i18n，语言切换时由 updateRedisBadge() 按此缓存重渲染，
+// 避免切换语言瞬间被 i18n 扫描覆盖成静态“检查中”，直到下一次轮询才恢复。
+let _redisHealthy = null;
+
+// 按当前语言与缓存状态渲染 Redis 头部徽章
+function updateRedisBadge() {
+    const redisBadge = document.getElementById('redis-badge');
+    if (!redisBadge) return;
+    const t = (k, fallback) => typeof i18n !== 'undefined' ? i18n.t(k) : fallback;
+    if (_redisHealthy === null) {
+        redisBadge.textContent = t('monitor.status.checking', '检查中');
+        redisBadge.className = 'badge';
+    } else if (_redisHealthy) {
+        redisBadge.textContent = t('monitor.metric.healthy', '运行中');
+        redisBadge.className = 'badge healthy';
+    } else {
+        redisBadge.textContent = t('monitor.metric.unhealthy', '异常');
+        redisBadge.className = 'badge error';
+    }
+}
+
 // 更新 Redis 监控显示
 function updateRedisDisplay(data) {
     // 更新状态指示器
     const statusIndicator = document.getElementById('redis-status');
-    const redisBadge = document.getElementById('redis-badge');
     const eventRedisStatus = getElement('event-redis-status');
-    
+
     if (data.healthy) {
         statusIndicator.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '健康';
         statusIndicator.className = 'status healthy';
-        redisBadge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '正常';
-        redisBadge.className = 'badge healthy';
         if (eventRedisStatus) {
             eventRedisStatus.textContent = '🟢';
             eventRedisStatus.className = 'info-value success';
@@ -2682,13 +2698,15 @@ function updateRedisDisplay(data) {
     } else {
         statusIndicator.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常';
         statusIndicator.className = 'status error';
-        redisBadge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常';
-        redisBadge.className = 'badge error';
         if (eventRedisStatus) {
             eventRedisStatus.textContent = '🔴';
             eventRedisStatus.className = 'info-value error';
         }
     }
+
+    // 头部徽章写入缓存后统一渲染（语言切换时可凭缓存即时重绘）
+    _redisHealthy = !!data.healthy;
+    updateRedisBadge();
     
     // 更新主机信息
     document.getElementById('redis-address').textContent = `${data.host || '-'}:${data.port || '-'}`;
@@ -3434,6 +3452,77 @@ function loadMoreRecent() {
     fetchDbRecentQueries();
 }
 
+// 数据库页头部合并徽章：账套连接健康 + 死锁/熔断状态融合为一枚，颜色取更严重级别。
+// 注意：徽章的 warning/error 可能来自死锁/熔断；全局告警口径请读 _dbDetailHealth，勿读本徽章 class。
+function updateDbDetailMergedBadge() {
+    const el = document.getElementById('db-detail-badge');
+    if (!el) return;
+    const t = (k, fallback) => typeof i18n !== 'undefined' ? i18n.t(k) : fallback;
+    const health = _dbDetailHealth || { ready: false, unhealthy: 0, total: 0 };
+    const dl = _deadlockSummary;
+
+    const dbReady = !!(health.ready && health.total > 0);
+    const dbAbnormal = dbReady && Number(health.unhealthy || 0) > 0;
+    // 账套异常时旧逻辑会把死锁徽章置为“-”（死锁状态不可用），保留该语义，不展示未经证实的死锁状态
+    const dlReady = !!dl && !dbAbnormal;
+
+    // 两份数据都未就绪：保持中性“检查中”
+    if (!dbReady && !dlReady) {
+        el.className = 'badge';
+        el.textContent = t('monitor.status.checking', '检查中');
+        el.title = '';
+        return;
+    }
+
+    // 级别 0=healthy / 1=warning / 2=error，账套异常、熔断、死锁取更严重者
+    let level = 0;
+    const segments = [];
+    const tipLines = [];
+
+    if (dbReady) {
+        const dbLabel = dbAbnormal
+            ? t('monitor.metric.unhealthy', '异常')
+            : t('monitor.metric.healthy', '运行中');
+        segments.push(dbLabel);
+        if (dbAbnormal) level = 2;
+        const shownCount = dbAbnormal
+            ? Number(health.unhealthy || 0)
+            : Math.max(0, health.total - Number(health.unhealthy || 0));
+        tipLines.push(t('monitor.card.db_status', '账套状态')
+            + ': ' + dbLabel + ' ' + shownCount + '/' + health.total);
+    }
+
+    if (dbAbnormal) {
+        const na = t('monitor.status.deadlock_n_a', '-');
+        segments.push(na);
+        tipLines.push(t('monitor.col.deadlock_count', '死锁次数') + ': ' + na);
+    } else if (dl) {
+        const totalDeadlocks = Number(dl.total_deadlocks || 0);
+        const circuitOpenCount = Number(dl.circuit_open_count || 0);
+        let dlLabel;
+        if (circuitOpenCount > 0) {
+            dlLabel = t('monitor.status.circuit_open_badge', '熔断中');
+            level = Math.max(level, 2);
+        } else if (totalDeadlocks > 0) {
+            dlLabel = t('monitor.status.has_deadlock_badge', '有死锁');
+            level = Math.max(level, 1);
+        } else {
+            dlLabel = t('monitor.status.circuit_normal_badge', '无死锁');
+        }
+        segments.push(dlLabel);
+        let dlTip = t('monitor.col.deadlock_count', '死锁次数') + ': ' + totalDeadlocks;
+        if (circuitOpenCount > 0) {
+            dlTip += ' · ' + t('monitor.status.circuit_open_badge', '熔断中') + ': ' + circuitOpenCount;
+        }
+        tipLines.push(dlTip);
+    }
+
+    const cls = level === 2 ? 'error' : (level === 1 ? 'warning' : 'healthy');
+    el.className = 'badge ' + cls;
+    el.textContent = segments.join(' · ');
+    el.title = tipLines.join('\n');
+}
+
 function updateDatabaseDetailDisplay(data) {
     const tbodyEl = document.getElementById('db-detail-tbody');
     const connections = data.connections || {};
@@ -3441,26 +3530,19 @@ function updateDatabaseDetailDisplay(data) {
     const pools = data.pool?.pools || {};
     const mainDb = data.main_db;
     
+    const summary = connections.summary || {};
+    // 账套健康写入缓存，由 #db-detail-badge 合并渲染（死锁/熔断段由 updateDeadlockDisplay 汇入）
+    _dbDetailHealth = {
+        ready: true,
+        unhealthy: Number(summary.unhealthy || 0),
+        total: Object.keys(dbConnections).length
+    };
+    updateDbDetailMergedBadge();
+
     if (Object.keys(dbConnections).length === 0) {
         tbodyEl.innerHTML = '<tr><td colspan="16" class="empty-state">' + (typeof i18n !== 'undefined' ? i18n.t('monitor.status.no_db_connections') : '暂无数据库连接') + '</td></tr>';
         checkAlertConditions();
         return;
-    }
-    
-    const badge = document.getElementById('db-detail-badge');
-    const summary = connections.summary || {};
-    const dlBadge = document.getElementById('deadlock-badge');
-    if (summary.unhealthy === 0) {
-        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '正常';
-        badge.className = 'badge healthy';
-    } else {
-        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常';
-        badge.className = 'badge error';
-        if (dlBadge) {
-            const naText = typeof i18n !== 'undefined' ? i18n.t('monitor.status.deadlock_n_a') : '-';
-            dlBadge.textContent = naText;
-            dlBadge.className = 'badge disabled';
-        }
     }
     
     // 更新数据库页签的红点角标
@@ -6769,21 +6851,9 @@ async function fetchDeadlockStats() {
 // 更新死锁监控显示
 function updateDeadlockDisplay(data) {
 
-    // 更新状态徽章
-    const badgeEl = getElement('deadlock-badge');
-    const _t = (k, fallback) => typeof i18n !== 'undefined' ? i18n.t(k) : fallback;
-    if (badgeEl) {
-        if (data.summary.circuit_open_count > 0) {
-            badgeEl.textContent = _t('monitor.status.circuit_open_badge', '🚨 熔断中');
-            badgeEl.className = 'badge error';
-        } else if (data.summary.total_deadlocks > 0) {
-            badgeEl.textContent = _t('monitor.status.has_deadlock_badge', '⚠️ 有死锁');
-            badgeEl.className = 'badge warning';
-        } else {
-            badgeEl.textContent = _t('monitor.status.circuit_normal_badge', '无死锁');
-            badgeEl.className = 'badge healthy';
-        }
-    }
+    // 缓存死锁汇总，交由数据库页 #db-detail-badge 合并渲染（账套健康由 updateDatabaseDetailDisplay 汇入）
+    _deadlockSummary = (data && data.summary) ? data.summary : null;
+    updateDbDetailMergedBadge();
     
     // 缓存死锁数据供账套列表 join，并刷新已渲染的账套表格
     _deadlockDbMap = data.databases || {};
@@ -7238,43 +7308,90 @@ function updateDbServerBadge(data) {
     badge.className = `badge ${cls}`;
     badge.textContent = s.db_version || 'MySQL';
     badge.title = [
-        `${s.instance_host || ''}:${s.instance_port || ''}`,
+        // 不在 tooltip 展示实例 host:port（内网连接坐标不应随悬停/截图外泄）；版本号已直接显示在徽章文本中
         `${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null ? dbSrvT('monitor.status.insufficient_sample', '样本不足') : pct.toFixed(2) + '%'}`,
         `${dbSrvT('monitor.digest.tab_recent', '近24h告警候选')}: ${data.recent_slow_count || 0}`,
         s.managed_schemas ? `managed: ${s.managed_schemas}` : ''
     ].filter(Boolean).join('\n');
 }
 
-// 概览页账套卡旁的实例级小徽标，点击跳转数据库页
+// 概览页账套状态卡头部的唯一徽章：融合账套探测健康（/database）与 MySQL 服务端指标，点击跳转数据库页
 function updateDbServerMiniBadge(data) {
     const el = document.getElementById('db-server-mini-badge');
     if (!el) return;
     const s = data ? data.status : null;
-    if (!s) {
-        el.style.display = 'none';
+    const health = _dbOverviewHealth || { ready: false, unhealthy: 0, total: 0 };
+    const healthyText = dbSrvT('monitor.metric.healthy', '运行中');
+    const unhealthyText = dbSrvT('monitor.metric.unhealthy', '异常');
+    const checkingText = dbSrvT('monitor.status.checking', '检查中');
+
+    // 两份数据都未就绪：保持中性“检查中”徽章
+    if (!s && !health.ready) {
+        el.className = 'badge';
+        el.textContent = checkingText;
+        el.style.display = 'inline-block';
+        el.title = '';
         return;
     }
-    const pct = dbSrvRatioPercent(s);
-    let cls = 'healthy';
-    let text;
-    if (pct !== null) {
-        text = `MySQL ${pct.toFixed(2)}%`;
-        if (pct >= 5) cls = 'error';
-        else if (pct >= 1) cls = 'warning';
-    } else {
-        text = `MySQL ${dbSrvNum(s.threads_running)}/${dbSrvNum(s.threads_connected)}`;
-    }
-    if ((data.recent_slow_count || 0) > 0 && cls === 'healthy') cls = 'warning';
 
+    // 级别 0=healthy / 1=warning / 2=error，账套探测与 MySQL 指标取更严重者
+    const levelOf = (cls) => (cls === 'error' ? 2 : (cls === 'warning' ? 1 : 0));
+    let level = 0;
+    let mainText = '';
+    let pct = null;
+
+    if (s) {
+        pct = dbSrvRatioPercent(s);
+        let srvCls = 'healthy';
+        if (pct !== null) {
+            mainText = `MySQL ${pct.toFixed(2)}%`;
+            if (pct >= 5) srvCls = 'error';
+            else if (pct >= 1) srvCls = 'warning';
+        } else {
+            mainText = `MySQL ${dbSrvNum(s.threads_running)}/${dbSrvNum(s.threads_connected)}`;
+        }
+        if ((data.recent_slow_count || 0) > 0 && srvCls === 'healthy') srvCls = 'warning';
+        level = Math.max(level, levelOf(srvCls));
+    }
+
+    const dbAbnormal = health.ready && health.unhealthy > 0;
+    if (dbAbnormal) level = Math.max(level, 1);
+
+    // 账套状态短文本：无服务端数据时作为主文本，账套异常时作为 MySQL 摘要后的追加标记
+    let dbStatusText = healthyText;
+    if (health.ready) {
+        if (health.total > 0) {
+            dbStatusText = dbAbnormal
+                ? `${unhealthyText} ${health.unhealthy}/${health.total}`
+                : `${healthyText} ${health.total}/${health.total}`;
+        } else {
+            dbStatusText = dbAbnormal ? unhealthyText : healthyText;
+        }
+    }
+
+    if (!s) {
+        mainText = health.ready ? dbStatusText : checkingText;
+    } else if (dbAbnormal) {
+        mainText += ` · ${dbStatusText}`;
+    }
+
+    const cls = level === 2 ? 'error' : (level === 1 ? 'warning' : 'healthy');
     el.className = `badge ${cls}`;
-    el.textContent = text;
+    el.textContent = mainText;
     el.style.display = 'inline-block';
-    el.title = [
-        `${s.instance_host || ''}:${s.instance_port || ''} · ${s.db_version || ''}`,
-        `${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null ? dbSrvT('monitor.status.insufficient_sample_hint', '样本不足（窗口新连接低于阈值）') : pct.toFixed(2) + '%'}`,
-        `${dbSrvT('monitor.digest.tab_recent', '近24h告警候选')}: ${data.recent_slow_count || 0}`,
-        dbSrvT('monitor.mini.click_hint', '点击查看数据库页')
-    ].join('\n');
+
+    const tipLines = [];
+    if (health.ready) {
+        tipLines.push(`${dbSrvT('monitor.card.db_status', '账套状态')}: ${dbStatusText}`);
+    }
+    if (s) {
+        // tooltip 不展示实例 host:port（内网连接坐标不应随悬停/截图外泄）；仅保留非敏感的版本号
+        if (s.db_version) tipLines.push(`MySQL ${s.db_version}`);
+        tipLines.push(`${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null ? dbSrvT('monitor.status.insufficient_sample_hint', '样本不足（窗口新连接低于阈值）') : pct.toFixed(2) + '%'}`);
+        tipLines.push(`${dbSrvT('monitor.digest.tab_recent', '近24h告警候选')}: ${data.recent_slow_count || 0}`);
+    }
+    tipLines.push(dbSrvT('monitor.mini.click_hint', '点击查看数据库页'));
+    el.title = tipLines.filter(Boolean).join('\n');
 }
 
 function switchDigestTab(tab) {
@@ -7400,6 +7517,10 @@ function refreshDbServerOnPage() {
 }
 
 function initDbServerMetricsUI() {
+    // 数据到达前先用当前语言渲染中性“检查中”徽章，避免静态中文残留
+    updateDbServerMiniBadge(null);
+    // Redis 头部徽章同理：数据到达前按当前语言渲染“检查中”
+    updateRedisBadge();
     initDbServerTrendChart();
     fetchDbServerLatest();
     setTimeout(fetchDbServerHistory, 300);

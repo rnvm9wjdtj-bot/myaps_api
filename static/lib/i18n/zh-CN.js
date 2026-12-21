@@ -43,7 +43,7 @@ window.__i18n_zh_CN__ = {
     'monitor.card.redis': 'Redis状态',
     'monitor.card.event_listener': '事件监听',
     'monitor.card.recent_alerts': '最近告警',
-    'monitor.card.mysql': 'MySQL',
+    'monitor.card.mysql': 'MySQL 运行时状态（应用侧）',
     'monitor.card.http_requests_log': '接收请求记录',
     'monitor.card.scheduler_detail': '定时任务详情',
     'monitor.card.outbound_requests_log': '发送请求记录',
