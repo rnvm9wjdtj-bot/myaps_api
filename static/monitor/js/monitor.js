@@ -2734,14 +2734,16 @@ function updateRedisCharts(data) {
     }
 }
 
-// 格式化字节大小（单位省略 B，补零 2 位小数）
+// 格式化字节大小：B 档取整数，K/M/G/T 档除以 1024 并保留两位小数
 function formatBytes(bytes) {
-    if (bytes === 0) return '0';
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value <= 0) return '0 B';
     const k = 1024;
-    const sizes = ['', 'K', 'M', 'G'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    const num = (bytes / Math.pow(k, i)).toFixed(2);
-    return num + (sizes[i] ? ' ' + sizes[i] : '');
+    const sizes = ['B', 'K', 'M', 'G', 'T'];
+    const i = Math.min(sizes.length - 1, Math.floor(Math.log(value) / Math.log(k)));
+    // B 档为整数字节，避免出现 “256.00 B”；K 及以上保留两位小数
+    const text = i === 0 ? String(Math.round(value)) : (value / Math.pow(k, i)).toFixed(2);
+    return text + ' ' + sizes[i];
 }
 
 // 数值补零到 2 位小数（整数补 .00，小数位数不足补零）
@@ -5797,6 +5799,59 @@ Chart.register(hoverBandPlugin);
 // 此处仅用作"首次初始化 / 后端无数据时"的兜底占位。
 const HTTP_IO_TREND_DEFAULT_BUCKETS = 12;
 
+/**
+ * HTTP I/O 趋势图错误柱顶数值标注（Chart.js 原生不支持，afterDatasetsDraw 自绘）。
+ * 只标注两个错误请求 dataset：
+ *   [1] 入站错误（负值、柱体向零轴下方延伸，标签置于柱体下外端，琥珀深色）
+ *   [3] 出站错误（正值、柱体向零轴上方延伸，标签置于柱体上外端，深红色）
+ * 正常请求柱 [0]/[2] 不标注；错误数为 0 时柱高为 0，同样不标注，避免满屏数字。
+ */
+const httpIoErrorBarLabelsPlugin = {
+    id: 'httpIoErrorBarLabels',
+    afterDatasetsDraw(chart) {
+        const labelSpecs = [
+            { datasetIndex: 1, color: '#a16207', placement: 'bottom' },
+            { datasetIndex: 3, color: '#b91c1c', placement: 'top' },
+        ];
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        ctx.textAlign = 'center';
+        for (const spec of labelSpecs) {
+            // 图例点击隐藏该 dataset 后柱体不再绘制，但 Chart.js 仍会更新其元素几何，
+            // 不加可见性检查标签会残留悬浮；与柱体同步隐藏
+            if (!chart.isDatasetVisible(spec.datasetIndex)) continue;
+            const meta = chart.getDatasetMeta(spec.datasetIndex);
+            const values = (chart.data.datasets[spec.datasetIndex] && chart.data.datasets[spec.datasetIndex].data) || [];
+            if (!meta || !meta.data) continue;
+            meta.data.forEach((el, index) => {
+                const raw = Number(values[index]);
+                if (!Number.isFinite(raw) || raw === 0) return;
+                // 纵向 bar：y/base 为柱体两端像素；堆叠错误段的外端用 min/max 取，方向符号变化时仍成立
+                const top = Math.min(el.y, el.base);
+                const bottom = Math.max(el.y, el.base);
+                const x = el.x;
+                let y;
+                if (spec.placement === 'top') {
+                    y = top - 3;
+                    ctx.textBaseline = 'bottom';
+                } else {
+                    y = bottom + 3;
+                    ctx.textBaseline = 'top';
+                }
+                const text = String(Math.abs(raw));
+                // 白色描边垫底，避免文字与网格线、柱体边缘重叠时发虚
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+                ctx.strokeText(text, x, y);
+                ctx.fillStyle = spec.color;
+                ctx.fillText(text, x, y);
+            });
+        }
+        ctx.restore();
+    },
+};
+
 function initHttpIoTrendChart() {
     const ctx = document.getElementById('http-io-trend-chart');
     if (!ctx) return;
@@ -5868,7 +5923,11 @@ function initHttpIoTrendChart() {
                     borderWidth: 2,
                     pointRadius: 2,
                     pointHoverRadius: 4,
-                    tension: 0.35,
+                    // 节点之间始终用直线段直连（tension:0 关闭平滑曲线）；
+                    // spanGaps 让个别桶字节值缺失(null)时也跨接，不产生孤立节点
+                    showLine: true,
+                    tension: 0,
+                    spanGaps: true,
                     fill: false,
                     yAxisID: 'y2',
                 },
@@ -5882,7 +5941,11 @@ function initHttpIoTrendChart() {
                     borderDash: RESPONSE_LINE_DASH,
                     pointRadius: 2,
                     pointHoverRadius: 4,
-                    tension: 0.35,
+                    // 节点之间始终用直线段直连（tension:0 关闭平滑曲线）；
+                    // spanGaps 让个别桶字节值缺失(null)时也跨接，不产生孤立节点
+                    showLine: true,
+                    tension: 0,
+                    spanGaps: true,
                     fill: false,
                     yAxisID: 'y2',
                 },
@@ -5895,7 +5958,11 @@ function initHttpIoTrendChart() {
                     borderWidth: 2,
                     pointRadius: 2,
                     pointHoverRadius: 4,
-                    tension: 0.35,
+                    // 节点之间始终用直线段直连（tension:0 关闭平滑曲线）；
+                    // spanGaps 让个别桶字节值缺失(null)时也跨接，不产生孤立节点
+                    showLine: true,
+                    tension: 0,
+                    spanGaps: true,
                     fill: false,
                     yAxisID: 'y2',
                 },
@@ -5909,7 +5976,11 @@ function initHttpIoTrendChart() {
                     borderDash: RESPONSE_LINE_DASH,
                     pointRadius: 2,
                     pointHoverRadius: 4,
-                    tension: 0.35,
+                    // 节点之间始终用直线段直连（tension:0 关闭平滑曲线）；
+                    // spanGaps 让个别桶字节值缺失(null)时也跨接，不产生孤立节点
+                    showLine: true,
+                    tension: 0,
+                    spanGaps: true,
                     fill: false,
                     yAxisID: 'y2',
                 },
@@ -6060,6 +6131,7 @@ function initHttpIoTrendChart() {
                 },
             },
         },
+        plugins: [httpIoErrorBarLabelsPlugin],
     });
 
     _renderHttpIoTrendLegend(httpIoTrendChart);
