@@ -61,12 +61,13 @@ Thumbs.db
 # Offline development
 .offline_dev/
 
-# Scripts - 只保留部署所需文件，排除其他
-scripts/*.bat
-scripts/*.ps1
-scripts/*.sh
-scripts/nssm.exe
-scripts/migrate/
+# Scripts - 只保留运行时必需文件（gunicorn.conf.py + .sql 迁移脚本 + .py 代码）
+scripts/*.bat               # 根目录 Windows 批处理
+scripts/*.ps1               # 根目录 PowerShell 脚本
+scripts/*.sh                # 根目录 shell 脚本（dev_server.sh 等，容器用 gunicorn 启动不需要）
+scripts/nssm.exe            # Windows 服务安装工具
+scripts/migrate/**/*.sh     # migrate 子目录的 shell 脚本（保留 .sql）
+scripts/deploy/*.bat        # deploy 子目录的 Windows 批处理
 
 # Documentation - 开发文档，不需要在容器中
 docs/
