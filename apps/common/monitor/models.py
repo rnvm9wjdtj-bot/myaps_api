@@ -303,6 +303,116 @@ class FailedOperation(Model):
         ]
 
 
+class DbServerStatusSnapshot(Model):
+    """MySQL 实例级服务端指标快照（SHOW GLOBAL STATUS / INNODB_METRICS 差分）。
+
+    口径要点：
+    - 累计计数器（connections_total 等）只用于审计与重启识别，速率/增量必须看 delta 列；
+    - aborted_connect_ratio 仅在窗口新连接数达到最小分母时才有值，否则为 None（样本不足）；
+    - 采集目标是 MYAPS_MAIN_DB 所在实例；共享实例上该快照全实例仅一份，不按账套拆分。
+    """
+
+    id = fields.IntField(primary_key=True, auto_generate=True)
+    timestamp = fields.DatetimeField(default=lambda: datetime.now(timezone.utc), description="采样时间(UTC)")
+
+    # 实例身份与配置基线
+    instance_host = fields.CharField(max_length=255, null=True, description="@@hostname")
+    instance_port = fields.IntField(null=True, description="@@port")
+    db_version = fields.CharField(max_length=64, null=True, description="VERSION()")
+    uptime_seconds = fields.BigIntField(null=True, description="Uptime 累计秒数")
+    managed_schemas = fields.TextField(null=True, description="本应用纳管账套列表(逗号分隔)")
+
+    # 瞬时连接/线程
+    threads_connected = fields.IntField(null=True)
+    threads_running = fields.IntField(null=True)
+    max_used_connections = fields.IntField(null=True)
+    max_connections = fields.IntField(null=True)
+
+    # 累计计数器原值（实例启动以来；禁止直接用于告警比率）
+    connections_total = fields.BigIntField(null=True)
+    aborted_connects_total = fields.BigIntField(null=True)
+    aborted_clients_total = fields.BigIntField(null=True)
+    questions_total = fields.BigIntField(null=True)
+    slow_queries_total = fields.BigIntField(null=True)
+
+    # 与上一采样周期的窗口差分（首条样本或实例重启后基线重建时为 None）
+    interval_seconds = fields.FloatField(null=True, description="与上一样本的实际间隔(秒)")
+    connections_delta = fields.IntField(null=True, description="窗口内新建连接数")
+    aborted_connects_delta = fields.IntField(null=True, description="窗口内中止连接尝试增量")
+    aborted_clients_delta = fields.IntField(null=True, description="窗口内异常断开客户端增量")
+    aborted_connect_ratio = fields.FloatField(null=True, description="窗口 Aborted_connects/Connections；样本不足为 null")
+    ratio_sample_eligible = fields.BooleanField(null=True, description="窗口新连接数是否达到最小分母")
+    questions_delta = fields.BigIntField(null=True)
+    questions_rate = fields.FloatField(null=True, description="窗口 Questions/s")
+    slow_queries_delta = fields.BigIntField(null=True)
+    deadlocks_delta = fields.BigIntField(null=True, description="INNODB_METRICS lock_deadlocks 增量")
+    lock_timeouts_delta = fields.BigIntField(null=True)
+    row_lock_waits_delta = fields.BigIntField(null=True)
+    buffer_pool_wait_free_delta = fields.BigIntField(null=True)
+
+    # 瞬时 InnoDB / 配置基线
+    data_pending_fsyncs = fields.IntField(null=True)
+    redo_pending_fsyncs = fields.IntField(null=True)
+    redo_pending_writes = fields.IntField(null=True)
+    buffer_pool_size_bytes = fields.BigIntField(null=True)
+    buffer_pool_pages_total = fields.IntField(null=True)
+    long_query_time = fields.FloatField(null=True)
+
+    # 采集状态
+    digest_collected = fields.BooleanField(default=False, description="本轮是否同时采集了 digest 榜单")
+    collect_error = fields.TextField(null=True, description="采集过程中的降级/错误信息")
+
+    class Meta:
+        table = "db_server_status_snapshots"
+        default_connection = SQLITE_FILE
+        indexes = [
+            ("timestamp",),
+        ]
+
+
+class DbDigestSnapshot(Model):
+    """performance_schema digest 模板快照（全来源 Top-N，按采样周期追加）。
+
+    与应用 hook 的 SQL 监控互补：本表来自 MySQL 服务端，覆盖事件调度器、
+    DBA 工具、外部客户端等所有来源；schema_name 为语句默认库（可能为 NULL）。
+    """
+
+    id = fields.IntField(primary_key=True, auto_generate=True)
+    timestamp = fields.DatetimeField(default=lambda: datetime.now(timezone.utc), description="采样时间(UTC)")
+    snapshot_id = fields.IntField(null=True, index=True, description="关联的 db_server_status_snapshots.id")
+
+    schema_name = fields.CharField(max_length=128, null=True, description="SCHEMA_NAME（语句默认库）")
+    managed = fields.BooleanField(default=False, description="schema 是否属于 MYAPS_DB_SET 纳管账套")
+    digest = fields.CharField(max_length=64, description="DIGEST 哈希")
+    digest_text = fields.TextField(null=True, description="归一化 SQL 模板（可能超长）")
+
+    count_star = fields.BigIntField(null=True, description="累计执行次数 COUNT_STAR")
+    avg_timer_ms = fields.FloatField(null=True, description="平均耗时(ms)")
+    max_timer_ms = fields.FloatField(null=True, description="最大耗时(ms)")
+    sum_timer_ms = fields.FloatField(null=True, description="累计耗时(ms)")
+
+    first_seen = fields.DatetimeField(null=True, description="FIRST_SEEN（MySQL 服务器时区）")
+    last_seen = fields.DatetimeField(null=True, description="LAST_SEEN（MySQL 服务器时区）")
+    last_seen_age_hours = fields.FloatField(null=True, description="距采样时 LAST_SEEN 的小时数（SQL 内 TIMESTAMPDIFF 计算，避免时区偏差）")
+
+    rows_examined = fields.BigIntField(null=True)
+    rows_sent = fields.BigIntField(null=True)
+    no_index_used = fields.BigIntField(null=True)
+
+    rank_avg = fields.IntField(null=True, description="本轮 AVG_TIMER_WAIT 榜单名次（从 1 开始）")
+    rank_sum = fields.IntField(null=True, description="本轮 SUM_TIMER_WAIT 榜单名次（从 1 开始）")
+
+    class Meta:
+        table = "db_digest_snapshots"
+        default_connection = SQLITE_FILE
+        indexes = [
+            ("timestamp",),
+            ("schema_name",),
+            ("digest",),
+            ("last_seen",),
+        ]
+
+
 # class APILog(Model):
 #     """API 相关日志模型"""
 #     id = fields.IntField(primary_key=True, auto_generate=True)

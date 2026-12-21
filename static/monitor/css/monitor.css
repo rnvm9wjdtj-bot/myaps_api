@@ -3666,3 +3666,163 @@ td {
     font-size: 13px;
     margin-top: 8px;
 }
+
+/* ==================== MySQL 服务端指标（实例级 digest 双榜） ==================== */
+.db-server-tools {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.db-server-hours-select {
+    padding: 4px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: var(--card-bg);
+    color: var(--text-primary);
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.db-server-chart-wrap {
+    height: 220px;
+}
+
+.digest-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.digest-tabs {
+    display: flex;
+    gap: 8px;
+}
+
+.digest-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    opacity: 0.72;
+}
+
+.digest-tab.active {
+    opacity: 1;
+    background: var(--primary-color);
+    border-color: var(--primary-color);
+    color: #fff;
+}
+
+.digest-count-badge {
+    display: inline-block;
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--error-color);
+    color: #fff;
+    font-size: 11px;
+    line-height: 16px;
+    text-align: center;
+}
+
+.digest-tab.active .digest-count-badge {
+    background: rgba(255, 255, 255, 0.28);
+}
+
+.digest-source-hint {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin: 4px 0 10px;
+    line-height: 1.5;
+}
+
+/* 9 列 + 长 SQL 模板：窄屏下保证列不被过度挤压，由外层容器横向滚动 */
+#db-digest-table {
+    min-width: 1180px;
+}
+
+.digest-sql-cell {
+    max-width: 460px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--mono-font);
+    font-size: 12px;
+    cursor: pointer;
+    color: var(--text-primary);
+}
+
+.digest-sql-cell:hover {
+    color: var(--primary-color);
+}
+
+tr.digest-row-open .digest-sql-cell {
+    white-space: normal;
+}
+
+.digest-detail-row > td {
+    padding: 0 12px 10px !important;
+    background: rgba(24, 144, 255, 0.04);
+}
+
+.digest-detail-sql {
+    margin: 0;
+    padding: 10px 12px;
+    max-height: 260px;
+    overflow: auto;
+    background: var(--bg-color);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    font-family: var(--mono-font);
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.digest-schema-tag {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 4px;
+    font-size: 11px;
+    background: rgba(82, 196, 26, 0.12);
+    color: #389e0d;
+    white-space: nowrap;
+}
+
+.digest-schema-external {
+    color: var(--text-secondary);
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.digest-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.digest-num-warn {
+    color: var(--error-color);
+    font-weight: 600;
+}
+
+.digest-age {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.digest-empty {
+    padding: 18px;
+    text-align: center;
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+
+#db-server-mini-badge {
+    font-weight: 500;
+}

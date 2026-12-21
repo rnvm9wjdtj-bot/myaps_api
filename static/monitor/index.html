@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n-page-title="page.title">MyAPI 系统监控面板</title>
     <link rel="icon" type="image/svg+xml" href="/static/monitor/favicon.svg">
-    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261220-bell">
+    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261221-dbsrv3">
     <link rel="stylesheet" href="/static/monitor/lib/prism.min.css">
     <script src="/static/monitor/lib/chart.min.js"></script>
     <script src="/static/monitor/lib/prism.min.js"></script>
     <script src="/static/monitor/lib/prism-json.min.js"></script>
     <script src="/static/monitor/lib/prism-sql.min.js"></script>
-    <script src="/static/lib/i18n/i18n.js"></script>
+    <script src="/static/lib/i18n/i18n.js?v=20261221-dbsrv1"></script>
 </head>
 <body>
     <div class="container">
@@ -161,6 +161,7 @@
                     <div class="card-header">
                         <h2 data-i18n="monitor.card.db_status">账套状态</h2>
                         <span class="badge" id="db-badge" data-i18n="monitor.status.checking">检查中</span>
+                        <span class="badge" id="db-server-mini-badge" style="display:none;cursor:pointer;margin-left:8px;" title="MySQL 服务端实例指标（点击查看数据库页）"></span>
                     </div>
                     <div class="card-body">
                         <canvas id="db-latency-chart"></canvas>
@@ -420,6 +421,93 @@
                     <div class="deadlock-alerts" id="deadlock-alerts" style="display: none;">
                         <h4 data-i18n="monitor.card.deadlock_alerts">🚨 告警信息</h4>
                         <div id="deadlock-alert-list"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- MySQL 服务端指标（实例级：窗口差分状态 + performance_schema digest 双榜） -->
+            <section class="card full-width" id="db-server-metrics-card">
+                <div class="card-header">
+                    <h2 data-i18n="monitor.card.db_server_metrics">MySQL 服务端指标（实例级）</h2>
+                    <span class="badge" id="db-server-badge" data-i18n="monitor.status.checking">检查中</span>
+                    <div class="db-server-tools">
+                        <select id="db-server-hours" class="db-server-hours-select" title="趋势时间范围">
+                            <option value="1" data-i18n="monitor.range.1h">近1小时</option>
+                            <option value="6" data-i18n="monitor.range.6h">近6小时</option>
+                            <option value="24" data-i18n="monitor.range.24h">近24小时</option>
+                        </select>
+                        <button class="btn btn-small" id="db-server-refresh-btn" type="button" data-i18n="monitor.btn.refresh">刷新</button>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <div class="sql-metrics-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;">
+                        <div class="metric-item" title="当前采样窗口内 Aborted_connects 增量 / Connections 增量；样本不足（新连接少于阈值）时不计算比率，避免用累计旧账误报">
+                            <div class="metric-label" data-i18n="monitor.metric.abort_ratio">窗口中止连接率</div>
+                            <div class="metric-value" id="db-srv-abort-ratio">--</div>
+                            <div class="metric-note" id="db-srv-abort-note" style="font-size:12px;color:#888;"></div>
+                        </div>
+                        <div class="metric-item">
+                            <div class="metric-label" data-i18n="monitor.metric.threads_running">运行/连接线程</div>
+                            <div class="metric-value" id="db-srv-threads">--</div>
+                            <div class="metric-note" id="db-srv-threads-note" style="font-size:12px;color:#888;"></div>
+                        </div>
+                        <div class="metric-item">
+                            <div class="metric-label" data-i18n="monitor.metric.conn_delta">窗口新建/中止</div>
+                            <div class="metric-value" id="db-srv-conn-delta">--</div>
+                            <div class="metric-note" id="db-srv-conn-note" style="font-size:12px;color:#888;"></div>
+                        </div>
+                        <div class="metric-item">
+                            <div class="metric-label" data-i18n="monitor.metric.deadlock_delta">死锁/行锁等待增量</div>
+                            <div class="metric-value" id="db-srv-deadlocks">--</div>
+                            <div class="metric-note" id="db-srv-deadlocks-note" style="font-size:12px;color:#888;"></div>
+                        </div>
+                        <div class="metric-item">
+                            <div class="metric-label" data-i18n="monitor.metric.pending_fsync">待 Fsync（数据/Redo）</div>
+                            <div class="metric-value" id="db-srv-fsync">--</div>
+                            <div class="metric-note" id="db-srv-fsync-note" style="font-size:12px;color:#888;"></div>
+                        </div>
+                        <div class="metric-item">
+                            <div class="metric-label" data-i18n="monitor.metric.buffer_pool">Buffer Pool</div>
+                            <div class="metric-value" id="db-srv-bp">--</div>
+                            <div class="metric-note" id="db-srv-bp-note" style="font-size:12px;color:#888;"></div>
+                        </div>
+                    </div>
+
+                    <div class="chart-container db-server-chart-wrap" style="height:220px;">
+                        <canvas id="db-server-trend-chart"></canvas>
+                    </div>
+
+                    <div class="digest-section" style="margin-top:14px;">
+                        <div class="digest-header-row">
+                            <h3 style="margin:0;" data-i18n="monitor.card.digest_top">服务端慢 SQL 摘要（全来源）</h3>
+                            <div class="digest-tabs" role="tablist">
+                                <button class="btn btn-small digest-tab active" id="digest-tab-recent" type="button" onclick="switchDigestTab('recent')">
+                                    <span data-i18n="monitor.digest.tab_recent">近24h告警候选</span>
+                                    <span class="digest-count-badge" id="digest-recent-count">0</span>
+                                </button>
+                                <button class="btn btn-small digest-tab" id="digest-tab-all" type="button" onclick="switchDigestTab('all')" data-i18n="monitor.digest.tab_all">全部榜单</button>
+                            </div>
+                        </div>
+                        <div class="digest-source-hint" data-i18n="monitor.digest.source_hint">口径：performance_schema 摘要，覆盖服务端全部来源（含事件调度器、DBA 会话、外部客户端），与上方应用 Hook 采集的 SQL 监控互补。点击任意行展开完整 SQL 模板。</div>
+                        <div class="db-detail-table-container">
+                            <table class="db-detail-table" id="db-digest-table">
+                                <thead>
+                                    <tr>
+                                        <th data-i18n="monitor.col.db_name">账套</th>
+                                        <th data-i18n="monitor.col.sql_template">SQL 模板</th>
+                                        <th data-i18n="monitor.col.count">次数</th>
+                                        <th data-i18n="monitor.col.avg_duration">平均耗时</th>
+                                        <th data-i18n="monitor.col.max_duration">最大耗时</th>
+                                        <th data-i18n="monitor.digest.last_seen">最近发生</th>
+                                        <th data-i18n="monitor.digest.rows_examined">扫描行</th>
+                                        <th data-i18n="monitor.digest.rows_sent">返回行</th>
+                                        <th data-i18n="monitor.digest.no_index">无索引</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="db-digest-tbody"></tbody>
+                            </table>
+                        </div>
+                        <div id="db-digest-empty" class="digest-empty" style="display:none;" data-i18n="monitor.digest.empty">当前榜单暂无记录</div>
                     </div>
                 </div>
             </section>
@@ -955,6 +1043,6 @@
         </div>
     </div>
 
-    <script src="/static/monitor/js/monitor.js?v=20261221-byteunit1"></script>
+    <script src="/static/monitor/js/monitor.js?v=20261221-dbsrv2"></script>
 </body>
 </html>

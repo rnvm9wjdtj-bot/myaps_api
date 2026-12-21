@@ -22,6 +22,13 @@ from .storage import (
     exclude_hidden_inbound_paths,
 )
 from .models import APIRequest, OutboundAPIRequest, SystemLog
+from .collectors.db_server_metrics_collector import (
+    get_latest_status,
+    list_latest_digests,
+    get_status_history,
+    status_to_dict,
+    filter_recent_slow,
+)
 from core.settings import TIMEZONE_OFFSET, SQLITE_FILE
 from apps.common.utils.redis_pool_manager import get_redis_client
 from globalobjects import logger as log_config
@@ -602,6 +609,70 @@ async def get_db_query_slow(limit: int = 20):
         return await monitor_service.db_collector.get_slow_queries(safe_limit)
     except Exception as e:
         return [{"error": str(e)}]
+
+
+@router.get("/database/server-metrics/latest",
+    tags=["监控 - 数据库服务端指标"],
+    summary="MySQL 实例级服务端指标最新快照（窗口差分 + digest 榜单）",
+)
+async def get_db_server_metrics_latest(
+    digest_limit: int = 50,
+    active_hours: float = 24.0,
+):
+    """返回最近一轮实例状态快照、最近一轮 digest Top-N 榜单与近因慢模板。
+
+    - status 内的 *_delta / *_ratio 为两次采样窗口差分，累计值仅作审计，禁止直接告警；
+    - recent_slow 已按“近 active_hours 内 LAST_SEEN + avg≥1s + calls≥5”过滤；
+    - digest 来自 MySQL 服务端全来源（含事件调度器/DBA/外部客户端），managed 标记是否纳管账套。
+    """
+    safe_digest_limit = max(1, min(200, digest_limit))
+    safe_active_hours = max(0.1, min(24 * 30, active_hours))
+    try:
+        status_obj = await get_latest_status()
+        snapshot_id, digests = await list_latest_digests(safe_digest_limit)
+        recent_slow = filter_recent_slow(digests, active_hours=safe_active_hours)
+        return {
+            "timestamp": time.time(),
+            "active_hours": safe_active_hours,
+            "status": status_to_dict(status_obj),
+            "digest_snapshot_id": snapshot_id,
+            "digests": digests,
+            "recent_slow": recent_slow,
+            "recent_slow_count": len(recent_slow),
+        }
+    except Exception as e:
+        logger.error(f"获取 MySQL 服务端指标最新快照失败: {e}", exc_info=True)
+        return {
+            "timestamp": time.time(),
+            "status": None,
+            "digest_snapshot_id": None,
+            "digests": [],
+            "recent_slow": [],
+            "recent_slow_count": 0,
+            "error": str(e),
+        }
+
+
+@router.get("/database/server-metrics/history",
+    tags=["监控 - 数据库服务端指标"],
+    summary="MySQL 实例级状态快照历史序列（供趋势图）",
+)
+async def get_db_server_metrics_history(
+    hours: float = 1.0,
+    limit: int = 2000,
+):
+    """返回最近 hours 小时的状态快照差分序列，按时间升序。"""
+    try:
+        history = await get_status_history(hours=hours, limit=limit)
+        return {
+            "timestamp": time.time(),
+            "hours": max(0.1, min(24 * 30, float(hours))),
+            "count": len(history),
+            "history": history,
+        }
+    except Exception as e:
+        logger.error(f"获取 MySQL 服务端指标历史失败: {e}", exc_info=True)
+        return {"timestamp": time.time(), "hours": hours, "count": 0, "history": [], "error": str(e)}
 
 
 @router.get("/env")

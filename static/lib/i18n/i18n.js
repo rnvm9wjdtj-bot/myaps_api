@@ -105,7 +105,8 @@ class I18n {
         
         return new Promise((resolve, reject) => {
             const script = document.createElement('script');
-            script.src = `/static/lib/i18n/${lang}.js`;
+            // 版本参数随语言包内容更新而升级，避免浏览器启发式缓存导致新 key 不生效
+            script.src = `/static/lib/i18n/${lang}.js?v=20261221-dbsrv1`;
             script.onload = () => {
                 if (window[varName]) {
                     this.messages = window[varName];

@@ -189,6 +189,82 @@ VALUES (
 );
 
 -- =====================================================
+-- 8. MySQL 实例级服务端指标快照表（SHOW GLOBAL STATUS / INNODB_METRICS 差分）
+-- =====================================================
+CREATE TABLE IF NOT EXISTS db_server_status_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+    instance_host VARCHAR(255),
+    instance_port INTEGER,
+    db_version VARCHAR(64),
+    uptime_seconds BIGINT,
+    managed_schemas TEXT,
+    threads_connected INTEGER,
+    threads_running INTEGER,
+    max_used_connections INTEGER,
+    max_connections INTEGER,
+    connections_total BIGINT,
+    aborted_connects_total BIGINT,
+    aborted_clients_total BIGINT,
+    questions_total BIGINT,
+    slow_queries_total BIGINT,
+    interval_seconds REAL,
+    connections_delta INTEGER,
+    aborted_connects_delta INTEGER,
+    aborted_clients_delta INTEGER,
+    aborted_connect_ratio REAL,
+    ratio_sample_eligible INTEGER,
+    questions_delta BIGINT,
+    questions_rate REAL,
+    slow_queries_delta BIGINT,
+    deadlocks_delta BIGINT,
+    lock_timeouts_delta BIGINT,
+    row_lock_waits_delta BIGINT,
+    buffer_pool_wait_free_delta BIGINT,
+    data_pending_fsyncs INTEGER,
+    redo_pending_fsyncs INTEGER,
+    redo_pending_writes INTEGER,
+    buffer_pool_size_bytes BIGINT,
+    buffer_pool_pages_total INTEGER,
+    long_query_time REAL,
+    digest_collected INTEGER DEFAULT 0,
+    collect_error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_db_srv_status_ts ON db_server_status_snapshots(timestamp);
+
+-- =====================================================
+-- 9. MySQL performance_schema digest 模板快照表（全来源 Top-N）
+-- =====================================================
+CREATE TABLE IF NOT EXISTS db_digest_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+    snapshot_id INTEGER,
+    schema_name VARCHAR(128),
+    managed INTEGER DEFAULT 0,
+    digest VARCHAR(64) NOT NULL,
+    digest_text TEXT,
+    count_star BIGINT,
+    avg_timer_ms REAL,
+    max_timer_ms REAL,
+    sum_timer_ms REAL,
+    first_seen DATETIME,
+    last_seen DATETIME,
+    last_seen_age_hours REAL,
+    rows_examined BIGINT,
+    rows_sent BIGINT,
+    no_index_used BIGINT,
+    rank_avg INTEGER,
+    rank_sum INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_db_digest_ts ON db_digest_snapshots(timestamp);
+CREATE INDEX IF NOT EXISTS idx_db_digest_schema ON db_digest_snapshots(schema_name);
+CREATE INDEX IF NOT EXISTS idx_db_digest_digest ON db_digest_snapshots(digest);
+CREATE INDEX IF NOT EXISTS idx_db_digest_last_seen ON db_digest_snapshots(last_seen);
+CREATE INDEX IF NOT EXISTS idx_db_digest_snapshot ON db_digest_snapshots(snapshot_id);
+
+-- =====================================================
 -- 完成提示与验证
 -- =====================================================
 -- 验证建表结果（执行此查询以确认所有表已创建）

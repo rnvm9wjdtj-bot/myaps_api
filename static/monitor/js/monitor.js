@@ -40,6 +40,16 @@ window.addEventListener('langchange', () => {
         redisBufferChart = null;
     }
     initRedisCharts();
+    // MySQL 服务端指标时序图随语言切换重建，并用缓存数据重绘
+    if (dbServerTrendChart) {
+        dbServerTrendChart.destroy();
+        dbServerTrendChart = null;
+    }
+    initDbServerTrendChart();
+    renderDbServerTrend();
+    updateDbServerCards(_dbServerLatest);
+    updateDbServerMiniBadge(_dbServerLatest);
+    renderDigestTable();
     refreshStatusIndicatorI18n();
 });
 
@@ -2880,6 +2890,8 @@ function switchPage(pageName) {
     // 处理其他页面的逻辑
     if (pageName === 'database') {
         fetchDatabaseDetail();
+        // MySQL 服务端实例指标（窗口差分状态 + digest 双榜 + 趋势图）
+        refreshDbServerOnPage();
     } else if (pageName === 'scheduler') {
         fetchSchedulerPage();
     } else if (pageName === 'event-helpers') {
@@ -6963,4 +6975,473 @@ document.addEventListener('keydown', function(e) {
 });
 
 checkAdminEnabled();
+
+// ==================== MySQL 服务端指标（实例级窗口差分 + digest 双榜） ====================
+// 数据来自独立只读接口 /monitor/api/database/server-metrics/*，
+// 与账套级 /database（应用 Hook 口径）互补：本模块是 MySQL 服务端全来源实例指标。
+const DB_SERVER_LATEST_URL = `${API_BASE}/database/server-metrics/latest?digest_limit=50&active_hours=24`;
+const DB_SERVER_HISTORY_BASE = `${API_BASE}/database/server-metrics/history`;
+const DB_SERVER_REFRESH_MS = 60000;
+
+let dbServerTrendChart = null;
+let _dbServerLatest = null;
+let _dbServerHistory = [];
+let _dbServerHistoryHours = 1;
+let _digestTab = 'recent';
+let _dbServerTimerStarted = false;
+
+function dbSrvT(key, fallback) {
+    return typeof i18n !== 'undefined' ? i18n.t(key) : fallback;
+}
+
+function dbSrvNum(value, digits = 0) {
+    if (value === null || value === undefined || value === '') return '--';
+    const n = Number(value);
+    if (Number.isNaN(n)) return '--';
+    return n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+function dbSrvFormatBytes(value) {
+    if (value === null || value === undefined) return '--';
+    const n = Number(value);
+    if (Number.isNaN(n)) return '--';
+    if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
+    if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(0)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
+    return `${n} B`;
+}
+
+function dbSrvFormatMs(value) {
+    if (value === null || value === undefined || value === '') return '--';
+    const n = Number(value);
+    if (Number.isNaN(n)) return '--';
+    if (n >= 1000) return `${(n / 1000).toFixed(2)} s`;
+    return `${n.toFixed(1)} ms`;
+}
+
+function dbSrvFormatAge(hours) {
+    if (hours === null || hours === undefined || hours === '') return '--';
+    const h = Number(hours);
+    if (Number.isNaN(h)) return '--';
+    if (h < 1) return `${Math.max(1, Math.round(h * 60))}m`;
+    if (h < 48) return `${h.toFixed(1)}h`;
+    return `${(h / 24).toFixed(1)}d`;
+}
+
+function dbSrvHm(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function dbSrvRatioPercent(status) {
+    if (!status || status.ratio_sample_eligible !== true) return null;
+    if (status.aborted_connect_ratio === null || status.aborted_connect_ratio === undefined) return null;
+    const pct = Number(status.aborted_connect_ratio) * 100;
+    return Number.isNaN(pct) ? null : pct;
+}
+
+// 初始化实例指标趋势图（柱：窗口新建连接；线：运行线程 / 窗口中止率双轴）
+function initDbServerTrendChart() {
+    const ctx = document.getElementById('db-server-trend-chart');
+    if (!ctx || dbServerTrendChart || typeof Chart === 'undefined') return;
+
+    dbServerTrendChart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+            labels: [],
+            datasets: [
+                {
+                    type: 'bar',
+                    label: dbSrvT('monitor.chart.conn_delta', '新建连接(窗口)'),
+                    data: [],
+                    yAxisID: 'y',
+                    backgroundColor: 'rgba(24, 144, 255, 0.25)',
+                    borderColor: '#1890ff',
+                    borderWidth: 1,
+                    barPercentage: 0.6,
+                    order: 3
+                },
+                {
+                    type: 'line',
+                    label: dbSrvT('monitor.chart.threads_running', '运行线程'),
+                    data: [],
+                    yAxisID: 'y',
+                    borderColor: '#fa8c16',
+                    backgroundColor: 'rgba(250, 140, 22, 0.10)',
+                    borderWidth: 2,
+                    pointRadius: 2,
+                    tension: 0.25,
+                    order: 2
+                },
+                {
+                    type: 'line',
+                    label: dbSrvT('monitor.chart.abort_ratio', '窗口中止率(%)'),
+                    data: [],
+                    yAxisID: 'y1',
+                    borderColor: '#ef4444',
+                    backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                    borderWidth: 2,
+                    pointRadius: 2,
+                    tension: 0.25,
+                    spanGaps: false,
+                    order: 1
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: {
+                legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11 } } },
+                tooltip: {
+                    callbacks: {
+                        label(item) {
+                            const label = item.dataset.label || '';
+                            const v = item.parsed.y;
+                            if (v === null || v === undefined) return `${label}: --`;
+                            if (item.dataset.yAxisID === 'y1') return `${label}: ${v.toFixed(3)}%`;
+                            return `${label}: ${v}`;
+                        }
+                    }
+                }
+            },
+            scales: {
+                x: {
+                    ticks: { font: { size: 10 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 12 }
+                },
+                y: {
+                    beginAtZero: true,
+                    position: 'left',
+                    title: { display: true, text: dbSrvT('monitor.chart.axis_count', '连接 / 线程'), font: { size: 11 } },
+                    ticks: { font: { size: 10 } }
+                },
+                y1: {
+                    beginAtZero: true,
+                    position: 'right',
+                    title: { display: true, text: '%', font: { size: 11 } },
+                    grid: { drawOnChartArea: false },
+                    ticks: { font: { size: 10 }, callback: (v) => `${v}%` }
+                }
+            }
+        }
+    });
+}
+
+function renderDbServerTrend() {
+    if (!dbServerTrendChart) return;
+    const rows = _dbServerHistory || [];
+    dbServerTrendChart.data.labels = rows.map((r) => dbSrvHm(r.timestamp));
+    const datasets = dbServerTrendChart.data.datasets;
+    datasets[0].data = rows.map((r) => (r.connections_delta === null || r.connections_delta === undefined) ? null : r.connections_delta);
+    datasets[1].data = rows.map((r) => (r.threads_running === null || r.threads_running === undefined) ? null : r.threads_running);
+    const ratioValues = rows.map((r) => {
+        if (r.ratio_sample_eligible !== true) return null;
+        if (r.aborted_connect_ratio === null || r.aborted_connect_ratio === undefined) return null;
+        const pct = Number(r.aborted_connect_ratio) * 100;
+        return Number.isNaN(pct) ? null : Number(pct.toFixed(3));
+    });
+    // 整个时间窗内都没有合格比率点（低流量实例常见）时，隐藏中止率数据集与右侧 % 轴，避免空轴误导
+    const hasRatio = ratioValues.some((v) => v !== null);
+    datasets[2].data = ratioValues;
+    datasets[2].hidden = !hasRatio;
+    if (dbServerTrendChart.options.scales && dbServerTrendChart.options.scales.y1) {
+        dbServerTrendChart.options.scales.y1.display = hasRatio;
+    }
+    dbServerTrendChart.update('none');
+}
+
+function _setCardText(id, text) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+}
+
+// 渲染 6 个实例指标卡 + 数据库页头部徽标
+function updateDbServerCards(data) {
+    const s = data ? data.status : null;
+
+    if (!s) {
+        _setCardText('db-srv-abort-ratio', '--');
+        _setCardText('db-srv-threads', '--');
+        _setCardText('db-srv-conn-delta', '--');
+        _setCardText('db-srv-deadlocks', '--');
+        _setCardText('db-srv-fsync', '--');
+        _setCardText('db-srv-bp', '--');
+        const note = document.getElementById('db-srv-abort-note');
+        if (note) {
+            note.textContent = data && data.error
+                ? dbSrvT('monitor.status.collect_failed', '采集异常')
+                : dbSrvT('monitor.status.no_data', '暂无数据');
+        }
+        updateDbServerBadge(data);
+        return;
+    }
+
+    // 窗口中止连接率：样本不足（窗口新连接低于分母阈值）必须显式提示，禁止展示 0% 或累计比率
+    const ratioEl = document.getElementById('db-srv-abort-ratio');
+    const pct = dbSrvRatioPercent(s);
+    if (ratioEl) {
+        if (pct === null) {
+            ratioEl.textContent = dbSrvT('monitor.status.insufficient_sample', '样本不足');
+            ratioEl.style.color = 'var(--text-secondary)';
+        } else {
+            ratioEl.textContent = `${pct.toFixed(2)}%`;
+            ratioEl.style.color = pct >= 5 ? 'var(--error-color)' : pct >= 1 ? 'var(--warning-color)' : 'var(--success-color)';
+        }
+    }
+    _setCardText('db-srv-abort-note',
+        `ΔAborted ${dbSrvNum(s.aborted_connects_delta)} / ΔConn ${dbSrvNum(s.connections_delta)} · ${dbSrvNum(s.interval_seconds, 0)}s`);
+
+    _setCardText('db-srv-threads', `${dbSrvNum(s.threads_running)} / ${dbSrvNum(s.threads_connected)}`);
+    _setCardText('db-srv-threads-note',
+        `max_used ${dbSrvNum(s.max_used_connections)} / max ${dbSrvNum(s.max_connections)}`);
+
+    _setCardText('db-srv-conn-delta',
+        `${dbSrvNum(s.connections_delta)} / ${dbSrvNum(s.aborted_connects_delta)}`);
+    _setCardText('db-srv-conn-note', `Aborted_clients Δ ${dbSrvNum(s.aborted_clients_delta)}`);
+
+    _setCardText('db-srv-deadlocks',
+        `${dbSrvNum(s.deadlocks_delta)} / ${dbSrvNum(s.row_lock_waits_delta)}`);
+    _setCardText('db-srv-deadlocks-note', `lock_timeout Δ ${dbSrvNum(s.lock_timeouts_delta)}`);
+
+    const fsyncEl = document.getElementById('db-srv-fsync');
+    const fsyncTotal = Number(s.data_pending_fsyncs || 0) + Number(s.redo_pending_fsyncs || 0);
+    if (fsyncEl) {
+        fsyncEl.textContent = `${dbSrvNum(s.data_pending_fsyncs)} / ${dbSrvNum(s.redo_pending_fsyncs)}`;
+        fsyncEl.style.color = fsyncTotal > 0 ? 'var(--error-color)' : '';
+    }
+    _setCardText('db-srv-fsync-note', `pending_writes ${dbSrvNum(s.redo_pending_writes)}`);
+
+    _setCardText('db-srv-bp', dbSrvFormatBytes(s.buffer_pool_size_bytes));
+    _setCardText('db-srv-bp-note', `wait_free Δ ${dbSrvNum(s.buffer_pool_wait_free_delta)}`);
+
+    updateDbServerBadge(data);
+}
+
+// 数据库页头部实例徽标（版本 + 连接质量着色，详情放 title）
+function updateDbServerBadge(data) {
+    const badge = document.getElementById('db-server-badge');
+    if (!badge) return;
+    const s = data ? data.status : null;
+    if (!s) {
+        badge.className = 'badge warning';
+        badge.textContent = dbSrvT('monitor.status.unavailable', '不可用');
+        badge.title = (data && data.error) ? String(data.error) : '';
+        return;
+    }
+    const pct = dbSrvRatioPercent(s);
+    let cls = 'healthy';
+    if (pct !== null && pct >= 5) cls = 'error';
+    else if (pct !== null && pct >= 1) cls = 'warning';
+    badge.className = `badge ${cls}`;
+    badge.textContent = s.db_version || 'MySQL';
+    badge.title = [
+        `${s.instance_host || ''}:${s.instance_port || ''}`,
+        `${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null ? dbSrvT('monitor.status.insufficient_sample', '样本不足') : pct.toFixed(2) + '%'}`,
+        `${dbSrvT('monitor.digest.tab_recent', '近24h告警候选')}: ${data.recent_slow_count || 0}`,
+        s.managed_schemas ? `managed: ${s.managed_schemas}` : ''
+    ].filter(Boolean).join('\n');
+}
+
+// 概览页账套卡旁的实例级小徽标，点击跳转数据库页
+function updateDbServerMiniBadge(data) {
+    const el = document.getElementById('db-server-mini-badge');
+    if (!el) return;
+    const s = data ? data.status : null;
+    if (!s) {
+        el.style.display = 'none';
+        return;
+    }
+    const pct = dbSrvRatioPercent(s);
+    let cls = 'healthy';
+    let text;
+    if (pct !== null) {
+        text = `MySQL ${pct.toFixed(2)}%`;
+        if (pct >= 5) cls = 'error';
+        else if (pct >= 1) cls = 'warning';
+    } else {
+        text = `MySQL ${dbSrvNum(s.threads_running)}/${dbSrvNum(s.threads_connected)}`;
+    }
+    if ((data.recent_slow_count || 0) > 0 && cls === 'healthy') cls = 'warning';
+
+    el.className = `badge ${cls}`;
+    el.textContent = text;
+    el.style.display = 'inline-block';
+    el.title = [
+        `${s.instance_host || ''}:${s.instance_port || ''} · ${s.db_version || ''}`,
+        `${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null ? dbSrvT('monitor.status.insufficient_sample_hint', '样本不足（窗口新连接低于阈值）') : pct.toFixed(2) + '%'}`,
+        `${dbSrvT('monitor.digest.tab_recent', '近24h告警候选')}: ${data.recent_slow_count || 0}`,
+        dbSrvT('monitor.mini.click_hint', '点击查看数据库页')
+    ].join('\n');
+}
+
+function switchDigestTab(tab) {
+    _digestTab = tab === 'all' ? 'all' : 'recent';
+    ['recent', 'all'].forEach((name) => {
+        const btn = document.getElementById(`digest-tab-${name}`);
+        if (btn) btn.classList.toggle('active', _digestTab === name);
+    });
+    renderDigestTable();
+}
+
+// digest 双榜渲染：recent=后端过滤的近 24h 告警候选；all=最近一轮完整 Top 榜
+function renderDigestTable() {
+    const tbody = document.getElementById('db-digest-tbody');
+    const empty = document.getElementById('db-digest-empty');
+    if (!tbody) return;
+
+    const countEl = document.getElementById('digest-recent-count');
+    if (countEl) countEl.textContent = _dbServerLatest ? String(_dbServerLatest.recent_slow_count || 0) : '0';
+
+    const rows = !_dbServerLatest ? [] : (_digestTab === 'recent'
+        ? (_dbServerLatest.recent_slow || [])
+        : (_dbServerLatest.digests || []));
+
+    tbody.innerHTML = '';
+    if (!rows.length) {
+        if (empty) {
+            empty.style.display = 'block';
+            empty.textContent = _digestTab === 'recent'
+                ? dbSrvT('monitor.digest.empty_recent', '近24h无满足条件（平均耗时≥1s 且 调用≥5次）的慢 SQL 模板')
+                : dbSrvT('monitor.digest.empty', '当前榜单暂无记录');
+        }
+        return;
+    }
+    if (empty) empty.style.display = 'none';
+
+    rows.forEach((d) => {
+        const tr = document.createElement('tr');
+        tr.className = 'digest-row';
+
+        const managed = d.managed === true || d.managed === 1;
+        let schemaCell = '--';
+        if (d.schema_name) {
+            const schema = escapeHtml(String(d.schema_name));
+            schemaCell = managed
+                ? `<span class="digest-schema-tag">${schema}</span>`
+                : `<span class="digest-schema-external" title="${escapeHtml(dbSrvT('monitor.digest.external_schema', '非本应用纳管账套'))}">${schema}</span>`;
+        }
+
+        const avg = Number(d.avg_timer_ms);
+        const max = Number(d.max_timer_ms);
+        const calls = Number(d.count_star);
+        const noIndex = Number(d.no_index_used);
+        // 全部执行都没走索引且有一定调用量才标红，避免累计计数导致满表飘红
+        const noIndexWarn = Number.isFinite(noIndex) && noIndex > 0 && Number.isFinite(calls) && calls >= 5 && noIndex >= calls;
+
+        tr.innerHTML =
+            `<td>${schemaCell}</td>` +
+            `<td><div class="digest-sql-cell" title="${escapeHtml(dbSrvT('monitor.digest.click_expand', '点击展开/收起完整 SQL 模板'))}">${escapeHtml(String(d.digest_text || d.digest || ''))}</div></td>` +
+            `<td class="digest-num">${dbSrvNum(d.count_star)}</td>` +
+            `<td class="digest-num ${Number.isFinite(avg) && avg >= 1000 ? 'digest-num-warn' : ''}">${dbSrvFormatMs(d.avg_timer_ms)}</td>` +
+            `<td class="digest-num ${Number.isFinite(max) && max >= 5000 ? 'digest-num-warn' : ''}">${dbSrvFormatMs(d.max_timer_ms)}</td>` +
+            `<td class="digest-age">${dbSrvFormatAge(d.last_seen_age_hours)}</td>` +
+            `<td class="digest-num">${dbSrvNum(d.rows_examined)}</td>` +
+            `<td class="digest-num">${dbSrvNum(d.rows_sent)}</td>` +
+            `<td class="digest-num ${noIndexWarn ? 'digest-num-warn' : ''}">${dbSrvNum(d.no_index_used)}</td>`;
+
+        const detailTr = document.createElement('tr');
+        detailTr.className = 'digest-detail-row';
+        detailTr.style.display = 'none';
+        const detailTd = document.createElement('td');
+        detailTd.colSpan = 9;
+        const pre = document.createElement('pre');
+        pre.className = 'digest-detail-sql';
+        pre.textContent = String(d.digest_text || d.digest || '');
+        detailTd.appendChild(pre);
+        detailTr.appendChild(detailTd);
+
+        // 点击行展开/收起完整模板（事件直接绑定，随重渲染回收）
+        tr.style.cursor = 'pointer';
+        tr.addEventListener('click', () => {
+            const willOpen = detailTr.style.display === 'none';
+            detailTr.style.display = willOpen ? 'table-row' : 'none';
+            tr.classList.toggle('digest-row-open', willOpen);
+        });
+
+        tbody.appendChild(tr);
+        tbody.appendChild(detailTr);
+    });
+}
+
+async function fetchDbServerLatest() {
+    try {
+        const resp = await fetch(DB_SERVER_LATEST_URL);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        _dbServerLatest = await resp.json();
+        updateDbServerCards(_dbServerLatest);
+        updateDbServerMiniBadge(_dbServerLatest);
+        renderDigestTable();
+    } catch (error) {
+        // 瞬时失败保留上一轮数据，避免页面闪烁成空态
+        console.error('获取 MySQL 服务端指标失败:', error);
+    }
+}
+
+async function fetchDbServerHistory() {
+    try {
+        const resp = await fetch(`${DB_SERVER_HISTORY_BASE}?hours=${encodeURIComponent(_dbServerHistoryHours)}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        _dbServerHistory = Array.isArray(data.history) ? data.history : [];
+        renderDbServerTrend();
+    } catch (error) {
+        console.error('获取 MySQL 服务端指标历史失败:', error);
+    }
+}
+
+// 切到数据库页时调用：立即拉取最新快照与趋势
+function refreshDbServerOnPage() {
+    initDbServerTrendChart();
+    fetchDbServerLatest();
+    fetchDbServerHistory();
+}
+
+function initDbServerMetricsUI() {
+    initDbServerTrendChart();
+    fetchDbServerLatest();
+    setTimeout(fetchDbServerHistory, 300);
+
+    // 实例指标后端 60s 采样一次，前端 60s 轮询即可；趋势仅在停留数据库页时跟随刷新
+    if (!_dbServerTimerStarted) {
+        _dbServerTimerStarted = true;
+        setInterval(() => {
+            fetchDbServerLatest();
+            if (typeof currentPage !== 'undefined' && currentPage === 'database') {
+                fetchDbServerHistory();
+            }
+        }, DB_SERVER_REFRESH_MS);
+    }
+
+    const hoursSelect = document.getElementById('db-server-hours');
+    if (hoursSelect) {
+        hoursSelect.addEventListener('change', () => {
+            _dbServerHistoryHours = Number(hoursSelect.value) || 1;
+            fetchDbServerHistory();
+        });
+    }
+
+    const refreshBtn = document.getElementById('db-server-refresh-btn');
+    if (refreshBtn) {
+        refreshBtn.addEventListener('click', () => {
+            fetchDbServerLatest();
+            fetchDbServerHistory();
+        });
+    }
+
+    const miniBadge = document.getElementById('db-server-mini-badge');
+    if (miniBadge) {
+        miniBadge.addEventListener('click', () => {
+            if (typeof switchPage === 'function') switchPage('database');
+        });
+    }
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initDbServerMetricsUI);
+} else {
+    initDbServerMetricsUI();
+}
 

@@ -10,6 +10,7 @@ import time
 from typing import Dict, Any, Optional
 from globalobjects import logger as log_config, RemindType, remind_manager
 from .collectors import DatabaseCollector
+from .collectors.db_server_metrics_collector import DbServerMetricsCollector
 
 from .failed_operation_recovery import FailedOperationRecovery
 
@@ -41,6 +42,9 @@ class DatabaseHealthChecker:
         self._task: Optional[asyncio.Task] = None
 
         self._db_collector = DatabaseCollector()
+        # MySQL 服务端实例指标采样器（STATUS 差分 + digest 快照）；
+        # 随本检查器一起在 gunicorn 领导锁保护下启动，保证多 Worker 只采一份。
+        self._server_metrics_collector = DbServerMetricsCollector()
 
         self._last_alert_time: Dict[str, float] = {}
 
@@ -67,8 +71,20 @@ class DatabaseHealthChecker:
         self._task = asyncio.create_task(self._check_loop())
         logger.info(f"数据库健康检查器已启动（检查间隔: {self._interval}秒, 告警冷却: {self._alert_cooldown}秒）")
 
+        # 同步启动 MySQL 服务端指标采样器（内部有独立开关与节奏，失败不影响健康检查）
+        try:
+            await self._server_metrics_collector.start()
+        except Exception as e:
+            logger.error(f"MySQL 服务端指标采样器启动失败: {e}")
+
     async def stop(self):
         """停止后台检查任务"""
+        # 先停止服务端指标采样循环
+        try:
+            await self._server_metrics_collector.stop()
+        except Exception as e:
+            logger.error(f"MySQL 服务端指标采样器停止异常: {e}")
+
         if not self._running:
             return
 

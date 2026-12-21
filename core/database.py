@@ -653,6 +653,8 @@ REQUIRED_SQLITE_TABLES = [
     "processed_events",
     "failed_operations",
     "schema_version",
+    "db_server_status_snapshots",
+    "db_digest_snapshots",
 ]
 
 
