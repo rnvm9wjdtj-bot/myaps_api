@@ -314,6 +314,12 @@ class ResourceCollector:
         """
         from core.settings import BASE_DIR
         try:
+            boot_ts = None
+            try:
+                # psutil.boot_time() 跨平台可用：Linux/macOS/Windows/FreeBSD
+                boot_ts = psutil.boot_time()
+            except Exception:
+                boot_ts = None
             return {
                 "platform": platform.system(),
                 "cpu_count": self._cpu_count,
@@ -322,6 +328,7 @@ class ResourceCollector:
                 "disk_usage": {
                     str(BASE_DIR): psutil.disk_usage(str(BASE_DIR))._asdict()
                 },
+                "boot_time": boot_ts,  # Unix 时间戳（秒），None 表示不可用
             }
         except Exception as e:
             logger.error(f"获取系统信息失败: {e}")

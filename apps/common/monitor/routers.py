@@ -9,7 +9,7 @@ import hmac
 import json
 import asyncio
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, HTTPException, WebSocket, Request
+from fastapi import APIRouter, HTTPException, WebSocket, Request, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from typing import Dict, Any, List, Optional
 from tortoise import Tortoise
@@ -569,10 +569,12 @@ async def get_pool_leak_detection():
     tags=["监控 - 数据库查询"],
     summary="SQL 查询监测聚合统计",
 )
-async def get_db_query_stats():
+async def get_db_query_stats(
+    since_ts: Optional[float] = Query(None, description="可选，Unix 秒级时间戳；只返回 timestamp >= since_ts 的记录聚合。不传则返回进程启动以来累计。"),
+):
     """获取 SQL 查询监测聚合统计（按 operation/connection 分组的次数/平均/最大耗时/慢查询数/错误数）"""
     try:
-        return await monitor_service.db_collector.get_query_metrics()
+        return await monitor_service.db_collector.get_query_metrics(since_ts=since_ts)
     except Exception as e:
         return {"error": str(e), "stats": [], "history_size": 0}
 

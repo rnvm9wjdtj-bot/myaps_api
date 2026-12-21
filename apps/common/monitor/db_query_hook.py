@@ -339,17 +339,36 @@ class DBQueryCollector:
                 break
         return results
 
-    def get_stats(self) -> Dict[str, Any]:
+    def get_stats(self, since: Optional[float] = None) -> Dict[str, Any]:
         """返回聚合统计。
 
-        - total_count/slow_count/error_count：累计计数器（从启动至今，不封顶），用于统计卡片
-        - stats：从内存队列 _history 重新聚合的操作分布（最近 N 条快照），用于操作分布表格
+        - stats / total_count / slow_count / error_count：
+            since=None  → 进程启动以来累计（total_count/slow_count/error_count 来自自增计数器；stats 来自全队列聚合）
+            since=ts    → 仅统计 timestamp >= ts 的记录（三个计数与操作分布均从过滤后的队列重算）
         - history_size：当前内存队列长度（<= maxlen）
         """
+        now_ts = time.time()
+        # 选取要聚合的 history 快照：since 过滤 OR 全量
+        filtered_history = (
+            [r for r in self._history if since is None or r.get('timestamp', 0) >= since]
+            if since is not None
+            else list(self._history)
+        )
+
+        #累计计数器 / 窗口计数器：since=None 用自增计数器；否则从过滤后的 history 重算
+        if since is None:
+            total_count = self._total_count
+            slow_count = self._slow_count
+            error_count = self._error_count
+        else:
+            total_count = len(filtered_history)
+            slow_count = sum(1 for r in filtered_history if r.get('is_slow'))
+            error_count = sum(1 for r in filtered_history if not r.get('success', True))
+
         db_order = {name: i for i, name in enumerate(MYAPS_DBSET_LIST)}
         fallback = len(db_order)
         stats_map: Dict[tuple, Dict[str, Any]] = {}
-        for r in self._history:
+        for r in filtered_history:
             key = (r['operation'], r['connection'])
             s = stats_map.setdefault(
                 key, {'count': 0, 'total_time': 0.0, 'max_time': 0.0, 'slow': 0, 'errors': 0}
@@ -374,13 +393,18 @@ class DBQueryCollector:
         raw.sort(key=lambda s: (db_order.get(s['connection'], fallback), -s.get('count', 0)))
         return {
             'stats': raw,
-            'total_count': self._total_count,
-            'slow_count': self._slow_count,
-            'error_count': self._error_count,
-            'history_size': len(self._history),
+            'total_count': total_count,
+            'slow_count': slow_count,
+            'error_count': error_count,
+            'history_size': len(filtered_history),
             'history_max': DB_QUERY_HISTORY_SIZE,
             'slow_threshold': DB_QUERY_SLOW_THRESHOLD,
             'connections': list(_ALL_CONNECTION_NAMES),
+            # 采集模式标志：false = 非全记录模式（_history 只含慢查询+错误），
+            # 此时 since 窗口重算的 total_count 只是慢/错误子集，前端需对总数卡片降级提示
+            'log_all_mode': DB_QUERY_LOG_ALL,
+            'window_start': since,
+            'now_ts': now_ts,
         }
 
     @staticmethod

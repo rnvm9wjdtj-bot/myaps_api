@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n-page-title="page.title">MyAPI 系统监控面板</title>
     <link rel="icon" type="image/svg+xml" href="/static/monitor/favicon.svg">
-    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261221-badge4">
+    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261221-headergrad2">
     <link rel="stylesheet" href="/static/monitor/lib/prism.min.css">
     <script src="/static/monitor/lib/chart.min.js"></script>
     <script src="/static/monitor/lib/prism.min.js"></script>
     <script src="/static/monitor/lib/prism-json.min.js"></script>
     <script src="/static/monitor/lib/prism-sql.min.js"></script>
-    <script src="/static/lib/i18n/i18n.js?v=20261221-i18n1"></script>
+    <script src="/static/lib/i18n/i18n.js?v=20261221-rediscombined1"></script>
 </head>
 <body>
     <div class="container">
@@ -53,7 +53,7 @@
                 <div class="card-header">
                     <h2 data-i18n="monitor.card.resource">资源使用</h2>
                     <span class="badge" id="resource-badge">
-                        <span id="resource-badge-text" title="宿主机硬件配置">🖥️ --</span>
+                        <span id="resource-badge-text" title="宿主机硬件配置及开机时刻">🖥️ --</span>
                         <span id="header-uptime" class="header-uptime" data-i18n-title="monitor.metric.uptime">
                             <span class="header-uptime-icon">🕐</span>
                             <span id="uptime-usage">--</span>
@@ -307,7 +307,14 @@
 
                     <!-- SQL 监控统计指标区 -->
                     <div class="sql-monitor-summary" id="sql-monitor-summary" style="margin-top:16px;">
-                        <h3 data-i18n="monitor.card.sql_monitor">SQL 监控</h3>
+                        <div class="digest-header-row">
+                            <h3 style="margin:0;" data-i18n="monitor.card.sql_monitor">SQL 监控</h3>
+                            <div class="digest-tabs" role="tablist">
+                                <button class="btn btn-small digest-tab active" id="sql-op-tab-24h" type="button" onclick="switchSqlOpWindow('24h')" data-i18n="monitor.sql_op.tab_24h">近24小时</button>
+                                <button class="btn btn-small digest-tab" id="sql-op-tab-all" type="button" onclick="switchSqlOpWindow('all')" data-i18n="monitor.sql_op.tab_all">全部</button>
+                            </div>
+                        </div>
+                        <div class="digest-source-hint" data-i18n="monitor.sql_monitor.source_hint">口径：本应用进程发出的全部数据库查询（含日志库写入），不含事件调度器、DBA 会话或外部客户端 SQL。与下方「服务端慢 SQL 摘要」互补。</div>
                         <div class="sql-metrics-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;">
                             <div class="metric-item" onclick="openRecentQueryModal()" style="cursor:pointer;" title="点击查看最近查询列表">
                                 <div class="metric-label" data-i18n="monitor.metric.total_queries">总查询数</div>
@@ -323,20 +330,23 @@
                                 <div class="metric-value" id="sql-error-count" style="color:#ef4444;">0</div>
                             </div>
                         </div>
-                        <table class="db-detail-table" id="sql-operation-stats" style="margin-top:12px;">
-                            <thead>
-                                <tr>
-                                    <th data-i18n="monitor.col.operation">操作</th>
-                                    <th data-i18n="monitor.col.connection">连接</th>
-                                    <th data-i18n="monitor.col.count">次数</th>
-                                    <th data-i18n="monitor.col.avg_duration">平均耗时</th>
-                                    <th data-i18n="monitor.col.max_duration">最大耗时</th>
-                                    <th data-i18n="monitor.col.slow_count">慢查询</th>
-                                    <th data-i18n="monitor.col.error_count">错误</th>
-                                </tr>
-                            </thead>
-                            <tbody id="sql-operation-tbody"></tbody>
-                        </table>
+                        <div class="db-detail-table-container" style="margin-top:12px;">
+                            <table class="db-detail-table" id="sql-operation-stats">
+                                <thead>
+                                    <tr>
+                                        <th data-i18n="monitor.col.operation">操作</th>
+                                        <th data-i18n="monitor.col.connection">连接</th>
+                                        <th data-i18n="monitor.col.count">次数</th>
+                                        <th data-i18n="monitor.col.avg_duration">平均耗时</th>
+                                        <th data-i18n="monitor.col.max_duration">最大耗时</th>
+                                        <th data-i18n="monitor.col.slow_count">慢查询</th>
+                                        <th data-i18n="monitor.col.error_count">错误</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="sql-operation-tbody"></tbody>
+                            </table>
+                        </div>
+                        <div id="sql-op-empty" class="digest-empty" style="display:none;" data-i18n="monitor.sql_op.empty">当前筛选下暂无操作记录</div>
                     </div>
 
                     <!-- 慢查询列表模态框 -->
@@ -560,12 +570,8 @@
                         </div>
                     </div>
                     <div class="chart-container">
-                        <h3 data-i18n="monitor.chart.redis_connections">Redis 连接池使用情况</h3>
-                        <canvas id="redis-connections-chart"></canvas>
-                    </div>
-                    <div class="chart-container">
-                        <h3 data-i18n="monitor.chart.redis_buffer">Redis 缓冲大小变化</h3>
-                        <canvas id="redis-buffer-chart"></canvas>
+                        <h3 data-i18n="monitor.chart.redis_combined">Redis 连接池 & 缓冲实时</h3>
+                        <canvas id="redis-combined-chart"></canvas>
                     </div>
 
                 </div>
@@ -982,6 +988,28 @@
  </main>
     </div>
     
+    <!-- 后端断连提示模态框（非阻塞，点击遮罩/关闭按钮可暂时关闭；下一轮轮询仍失败会再次显示） -->
+    <div class="modal" id="offline-modal" style="display: none;">
+        <div class="modal-overlay" onclick="hideOfflineModal()"></div>
+        <div class="modal-content offline-modal-content">
+            <div class="modal-header">
+                <h3 data-i18n="monitor.offline.modal_title">⛔ 监控服务连接中断</h3>
+                <button class="btn btn-small close-btn" onclick="hideOfflineModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p data-i18n="monitor.offline.modal_body_1">无法连接到后端监控服务，数据可能已过时。</p>
+                <p data-i18n="monitor.offline.modal_body_2">请检查服务是否正常运行，服务恢复后监控面板将自动重新连接。</p>
+                <div class="offline-status-hint">
+                    <span data-i18n="monitor.offline.reconnecting">正在重新连接...</span>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-primary" onclick="retryOfflineNow()" data-i18n="monitor.offline.btn_retry">立即重试</button>
+                <button class="btn btn-secondary" onclick="hideOfflineModal()" data-i18n="monitor.offline.btn_close">知道了</button>
+            </div>
+        </div>
+    </div>
+
     <!-- 超时提示模态框 -->
     <div class="modal" id="inactivity-modal" style="display: none;">
         <div class="modal-overlay"></div>
@@ -1041,6 +1069,6 @@
         </div>
     </div>
 
-    <script src="/static/monitor/js/monitor.js?v=20261221-badge7"></script>
+    <script src="/static/monitor/js/monitor.js?v=20261221-boot1"></script>
 </body>
 </html>

@@ -31,13 +31,9 @@ window.addEventListener('langchange', () => {
         httpIoTrendChart.destroy();
     }
     initHttpIoTrendChart();
-    if (redisConnectionsChart) {
-        redisConnectionsChart.destroy();
-        redisConnectionsChart = null;
-    }
-    if (redisBufferChart) {
-        redisBufferChart.destroy();
-        redisBufferChart = null;
+    if (redisCombinedChart) {
+        redisCombinedChart.destroy();
+        redisCombinedChart = null;
     }
     initRedisCharts();
     // MySQL 服务端指标时序图随语言切换重建，并用缓存数据重绘
@@ -701,8 +697,17 @@ async function fetchSystemInfo() {
         const platform = data.platform;
         const cpu = data.cpu_count ? `${data.cpu_count}C` : '';
         const ram = data.memory_total != null ? `${data.memory_total}GB RAM` : '';
-        // 紧凑格式：🖥️ Linux · 2C · 3.42GB RAM
-        el.textContent = `🖥️ ${[platform, cpu, ram].filter(Boolean).join(' · ')}`;
+        // 开机时刻：YYYY-MM-DD HH:mm:ss（本地时区，跨平台）
+        let boot = '';
+        if (data.boot_time) {
+            try {
+                const d = new Date(data.boot_time * 1000);
+                const p = (n) => String(n).padStart(2, '0');
+                boot = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+            } catch (_) {}
+        }
+        // 紧凑格式：🖥️ Linux · 2C · 3.42GB RAM · 2026-12-21 08:15:03
+        el.textContent = `🖥️ ${[platform, cpu, ram, boot].filter(Boolean).join(' · ')}`;
     } catch (_) {
         // 硬件信息属于装饰性展示，失败静默降级
     }
@@ -756,14 +761,9 @@ async function refreshAll() {
         // 先检查健康状态
         await fetchHealth();
         
-        // 检查系统状态是否为错误（只有连接失败才算是系统错误）
-        const statusIndicator = getElement('status-indicator');
-        const statusText = statusIndicator ? statusIndicator.textContent : '';
-        const failedText = typeof i18n !== 'undefined' ? i18n.t('monitor.connection.failed') : '连接失败';
-        const isSystemError = statusIndicator && statusIndicator.classList.contains('error') && statusText.includes(failedText);
-        
-        // 如果系统状态不是连接失败，继续获取其他数据
-        if (!isSystemError) {
+        // fetchHealth 已更新 healthChannelOffline；断连时跳过后续 fetch，
+        // 以免各 fetch 的 catch 把徽章文案从 "后端离线" 覆盖回 "失败"/"加载异常" 等。
+        if (!healthChannelOffline) {
             // 基础数据，无论哪个页面都需要刷新
             await Promise.all([
                 fetchResource(),
@@ -815,6 +815,180 @@ async function refreshAll() {
 // 不依赖已被注释屏蔽的 #status-indicator，作为“后端失连红灯”的独立事实源。
 let healthChannelOffline = false;
 
+// ============ 后端离线态统一管理 ============
+// 上一轮是否处于离线态（用于检测状态翻转，避免重复 show/hide）
+let _previousHealthOffline = false;
+// 模态框是否被用户手动关闭过（仅在本次断连周期内有效；下次断连重新弹）
+let _offlineModalDismissed = false;
+
+// 需要统一置为 "后端离线" 文案的卡片徽章 ID（非 nav-badge，非 #alerts-badge / #resource-badge-text 这种子元素）
+// 注意：resource-badge 有子元素结构（#resource-badge-text + #header-uptime），不能被一刀切 textContent，
+// 因此从列表中移除，在离线态/恢复态函数里单独处理。
+const _OFFLINE_BADGE_IDS = [
+    'db-server-mini-badge',
+    'http-io-badge',
+    'scheduler-badge',
+    'event-overview-badge',
+    'db-detail-badge',
+    'db-server-badge',
+    'redis-badge',
+    'scheduler-detail-badge',
+    'callback-badge',
+    'deduplicator-badge',
+];
+// 导航栏红点角标 + 铃铛角标：断连时隐藏（无数据可未读）
+const _OFFLINE_NAV_BADGE_IDS = [
+    'database-badge',
+    'api-requests-badge',
+    'outbound-requests-badge',
+    'logs-badge',
+    'alerts-badge',
+];
+
+const _t = (key, fallback) => (typeof i18n !== 'undefined' ? i18n.t(key) : fallback);
+
+/**
+ * 进入离线态：body 加类、所有卡片徽章置"后端离线"文案、数值置 stale、弹出模态框、
+ * 后续轮询周期自动重连。幂等：healthChannelOffline 未翻转时不会重复执行。
+ */
+function _applyOfflineStateIfChanged() {
+    if (_previousHealthOffline) {
+        // 已离线 → 再次调用只保证模态框维持（用户关闭的话尊重；若未关闭则不动）
+        if (!_offlineModalDismissed) showOfflineModal();
+        return;
+    }
+    _previousHealthOffline = true;
+    _offlineModalDismissed = false;
+
+    // 1. body 标记离线
+    document.body.classList.add('is-offline');
+
+    // 2. 所有卡片徽章 → offline 文案 + 类
+    const badgeText = _t('monitor.offline.badge_text', '后端离线');
+    _OFFLINE_BADGE_IDS.forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.classList.remove('healthy', 'warning', 'error', 'disabled');
+        el.classList.add('offline');
+        // 保留原 tooltip，但显式覆盖 textContent
+        el.textContent = badgeText;
+    });
+
+    // 2a. resource-badge 单独处理：有子元素结构（#resource-badge-text + #header-uptime），
+    // 不能一刀切 textContent；只保存内层宿主机配置，临时改为离线文案，保留 uptime 结构
+    {
+        const rb = document.getElementById('resource-badge');
+        if (rb) {
+            rb.classList.remove('healthy', 'warning', 'error', 'disabled');
+            rb.classList.add('offline');
+            const rbText = document.getElementById('resource-badge-text');
+            if (rbText) {
+                if (!rbText.dataset.offlineOrig) rbText.dataset.offlineOrig = rbText.textContent;
+                rbText.textContent = badgeText;
+            }
+        }
+    }
+
+    // 3. nav-badge / alerts-badge → 隐藏（没有未读内容）
+    _OFFLINE_NAV_BADGE_IDS.forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = 'none';
+    });
+
+    // 4. 所有 .metric-value → stale 标记（数值保持显示，但整体灰色 + 删除线提示过时）
+    document.querySelectorAll('.metric-value').forEach((el) => {
+        if (!el.hasAttribute('data-offline-stale-bak')) {
+            // 保存当前文本，便于恢复后 WS 推送自然覆盖；不在这里清空数据以免闪烁
+            el.setAttribute('data-offline-stale-bak', el.textContent || '');
+        }
+        el.setAttribute('data-offline-stale', 'true');
+    });
+
+    // 5. 弹出断连模态
+    showOfflineModal();
+}
+
+/**
+ * 清除离线态：翻转 body class、徽章/数值恢复（靠下一轮 WS 推送 + refreshAll 自然填充）、
+ * 关闭模态框。幂等。
+ */
+function _clearOfflineStateIfChanged() {
+    if (!_previousHealthOffline) return;
+    _previousHealthOffline = false;
+    _offlineModalDismissed = false;
+
+    document.body.classList.remove('is-offline');
+
+    // 移除 stale 标记（WS 推送 + refreshAll 会用真实数据覆盖）
+    document.querySelectorAll('.metric-value').forEach((el) => {
+        el.removeAttribute('data-offline-stale');
+        el.removeAttribute('data-offline-stale-bak');
+    });
+
+    // 徽章类恢复：移除 offline 类并清空文本，让下一轮 WS/fetch 用真实状态重写。
+    _OFFLINE_BADGE_IDS.forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.classList.remove('offline');
+        el.textContent = '';  // 先置空，后续 updateXXX 会在拿到真实数据时填回正确文案
+    });
+
+    // resource-badge 单独还原：移除 offline 类、恢复 #resource-badge-text 原宿主机配置文本
+    {
+        const rb = document.getElementById('resource-badge');
+        if (rb) {
+            rb.classList.remove('offline');
+            rb.classList.add('healthy');  // 正常态默认 healthy，updateResourceDisplay 会覆盖
+            const rbText = document.getElementById('resource-badge-text');
+            if (rbText && rbText.dataset.offlineOrig) {
+                rbText.textContent = rbText.dataset.offlineOrig;
+                delete rbText.dataset.offlineOrig;
+            }
+        }
+    }
+
+    // nav-badge 恢复显示（下次 fetch 更新时会决定是否显示）
+    _OFFLINE_NAV_BADGE_IDS.forEach((id) => {
+        const el = document.getElementById(id);
+        if (el && !el.dataset.offlineWasHidden) {
+            // 留着 display:none——下轮 updateAlertsBadge/checkUnreadXXX 会根据真实未读计数重算；
+            // 不必硬编码 inline style，避免覆盖掉 updateXXX 自身的 show() 时机
+        }
+    });
+
+    hideOfflineModal();
+    // 不在这里递归调用 refreshAll——调用方（通常就是 refreshAll 自己）会自然走后面的 fetchResource/fetchDatabase/...
+    // 用真实数据覆盖徽章与数值；模态关闭后页面仍停留在当前刷新周期，下一条数据到来即可。
+}
+
+/** 显示后端断连模态框（非阻塞）。若已被用户 dismiss 过本次断连周期内不再自动弹。 */
+function showOfflineModal() {
+    if (_offlineModalDismissed) return;
+    const modal = document.getElementById('offline-modal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+}
+
+/** 关闭模态框。dismissed=true 时标记本次断连周期不再自动弹。 */
+function hideOfflineModal() {
+    const modal = document.getElementById('offline-modal');
+    if (!modal) return;
+    modal.style.display = 'none';
+    _offlineModalDismissed = true;
+}
+
+/** 手动立即重试——立即打一轮 fetchHealth + refreshAll；模态框会因后续状态翻转自动关闭。 */
+async function retryOfflineNow() {
+    hideOfflineModal();
+    if (typeof refreshAll === 'function') await refreshAll();
+    if (typeof initWebSocket === 'function') initWebSocket();
+}
+
+// 暴露到 window 供模态框 onclick 属性使用
+window.showOfflineModal = showOfflineModal;
+window.hideOfflineModal = hideOfflineModal;
+window.retryOfflineNow = retryOfflineNow;
+
 // 检查告警条件并更新title
 function checkAlertConditions() {
     const hasDbError = checkDatabaseError();
@@ -833,7 +1007,8 @@ function checkAlertConditions() {
         || hasSystemError || healthChannelOffline;
 
     if (hasAnyAlert) {
-        startTitleAlert(isCritical);
+        // 仅 healthChannelOffline（后端断连）使用 ⛔️↔⚪️ 模式，其余场景保留原 🟡/🔴 规则
+        startTitleAlert(isCritical, /*offlineMode=*/ healthChannelOffline);
     } else {
         stopTitleAlert();
     }
@@ -901,8 +1076,9 @@ function checkUnreadLogs() {
     return hasUnread;
 }
 
-// 开始title闪烁；isCritical=true 时红灯/白灯交替（严重错误），否则黄灯/白灯交替（普通未读）
-function startTitleAlert(isCritical) {
+// 开始title闪烁；isCritical=true 时红灯/白灯交替（严重错误），否则黄灯/白灯交替（普通未读）；
+// offlineMode=true（后端断连）时使用 ⛔️/⚪️ 专属模式，与其他场景隔离。
+function startTitleAlert(isCritical, offlineMode = false) {
     if (titleAlertInterval) {
         clearInterval(titleAlertInterval);
     }
@@ -910,8 +1086,16 @@ function startTitleAlert(isCritical) {
     let blinkState = 0;
     let blinkPattern;
 
-    if (isCritical) {
-        // 后端失连或数据库离线时的闪烁模式：红灯与白灯交替，始终保留完整标题
+    if (offlineMode) {
+        // 后端断连专属模式：⛔️ 与白灯交替（仅断连场景使用，与严重错误的 🔴 区分）
+        blinkPattern = [
+            `⛔️ ${originalTitle}`,
+            `⚪️ ${originalTitle}`,
+            `⛔️ ${originalTitle}`,
+            `⚪️ ${originalTitle}`
+        ];
+    } else if (isCritical) {
+        // 其他严重错误（数据库离线、未读 error 级告警等）：红灯/白灯交替
         blinkPattern = [
             `🔴 ${originalTitle}`,
             `⚪️ ${originalTitle}`,
@@ -927,12 +1111,12 @@ function startTitleAlert(isCritical) {
             `⚪️ ${originalTitle}`
         ];
     }
-    
+
     titleAlertInterval = setInterval(() => {
         // 循环切换闪烁状态
         blinkState = (blinkState + 1) % blinkPattern.length;
         document.title = blinkPattern[blinkState];
-        
+
         // 每完成一轮闪烁（4次）后暂停一下，形成节律
         if (blinkState === 0) {
             clearInterval(titleAlertInterval);
@@ -961,9 +1145,13 @@ async function fetchHealth() {
         const data = await response.json();
         healthChannelOffline = false;
         updateHealthStatus(data);
+        // 通道恢复 → 清除所有断连 UI（徽章/数值/模态）
+        _clearOfflineStateIfChanged();
     } catch (error) {
         console.error('获取健康状态失败:', error);
         healthChannelOffline = true;
+        // 通道断开 → 统一进入离线态（body class、徽章、模态、WS 重连保持原有链路）
+        _applyOfflineStateIfChanged();
         setSystemStatus(
             'error',
             typeof i18n !== 'undefined' ? i18n.t('monitor.connection.failed') : '连接失败',
@@ -1267,9 +1455,13 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
     const diskUtilPercent = data.disk_io?.util_percent ?? 0;
     updateResourceChart(cpuValue, memPercent, networkUpload, networkDownload, procMemPercent, diskUtilPercent);
 
-    // 更新徽章（仅更新状态文本，保留内嵌的运行时长）
+    // 更新徽章：正常态只写 className，不写 textContent——resource-badge 有子元素结构
+    // （#resource-badge-text 装宿主机配置、#header-uptime 装运行时长），
+    // 这些子元素的文案分别由 fetchSystemInfo 和 uptime 逻辑独立负责。
     const badge = getElement('resource-badge');
-    if (badge) badge.className = 'badge healthy';
+    if (badge && !badge.classList.contains('offline')) {
+        badge.className = 'badge healthy';
+    }
 }
 
 // 获取进度条颜色类
@@ -1331,27 +1523,73 @@ function _buildDivergingAxisTicks(negativeMax, positiveMax, segmentsPerSide = 2,
     return ticks.sort((a, b) => a - b);
 }
 
-// 按入站（负向）/出站（正向）各自峰值设置原生线性轴的非对称 min/max。
-// afterBuildTicks 是 Chart.js 原生刻度扩展点，用于分别生成两侧友好刻度。
-function _applyDivergingScaleRange(scaleOptions, negativePeak, positivePeak) {
+
+/**
+ * 让 y（请求数）和 y2（流量）两个轴共享相同的零位比例，保证 0 刻度在 canvas 上对齐。
+ * 两个轴的单位不同，各自的入站/出站峰值比例也可能不同；本函数先算出各自的 nice 量程，
+ * 再取较大的入站占比作为 target ratio，让较小 ratio 的那个轴扩展其正向侧来对齐。
+ * 两侧数据均不会被截断（最终 min/max 的绝对值始终 >= 原始 nice 量程）。
+ * 当某侧峰值为 0 时，强制对称（min = -max），避免零位贴边。
+ *
+ * @param {object} yScale   - 请求数轴的 scale options 引用
+ * @param {object} y2Scale  - 字节流量轴的 scale options 引用
+ * @param {number} yNegPeak  - 请求数入站侧峰值（正整数）
+ * @param {number} yPosPeak  - 请求数出站侧峰值（正整数）
+ * @param {number} y2NegPeak - 字节流量入站侧峰值（正整数）
+ * @param {number} y2PosPeak - 字节流量出站侧峰值（正整数）
+ */
+function _applyAlignedDivergingScales(yScale, y2Scale, yNegPeak, yPosPeak, y2NegPeak, y2PosPeak) {
     const niceSideMax = (peak) => {
         const value = Math.max(0, Number(peak) || 0);
         return value > 0 ? _niceCeil(value * 1.1) : 0;
     };
-    let negativeMax = niceSideMax(negativePeak);
-    let positiveMax = niceSideMax(positivePeak);
-    if (negativeMax === 0 && positiveMax === 0) {
-        negativeMax = 1;
-        positiveMax = 1;
-    }
-
-    scaleOptions.min = -negativeMax;
-    scaleOptions.max = positiveMax;
-    scaleOptions.afterBuildTicks = (scale) => {
-        const axisHeight = Math.max(1, Number(scale.bottom) - Number(scale.top) || 120);
-        scale.ticks = _buildDivergingAxisTicks(negativeMax, positiveMax, 2, axisHeight)
-            .map((value) => ({ value }));
+    const safeRatio = (neg, pos) => {
+        const total = neg + pos;
+        return total > 0 ? neg / total : 0.5;
     };
+
+    // 先分别 nice 化
+    let yNeg = niceSideMax(yNegPeak);
+    let yPos = niceSideMax(yPosPeak);
+    let y2Neg = niceSideMax(y2NegPeak);
+    let y2Pos = niceSideMax(y2PosPeak);
+
+    // 全零兜底（两侧都没数据）
+    if (yNeg === 0 && yPos === 0) { yNeg = 1; yPos = 1; }
+    if (y2Neg === 0 && y2Pos === 0) { y2Neg = 1; y2Pos = 1; }
+    // 单侧为零：强制对称（min = -max），保证零位在 canvas 中间
+    if (yNeg === 0) yNeg = yPos;
+    if (yPos === 0) yPos = yNeg;
+    if (y2Neg === 0) y2Neg = y2Pos;
+    if (y2Pos === 0) y2Pos = y2Neg;
+
+    // 计算各自的入站占比（0 位从 canvas 底部算起的比例）
+    const ratioY = safeRatio(yNeg, yPos);
+    const ratioY2 = safeRatio(y2Neg, y2Pos);
+
+    // 取较大的 ratio 作为 target（入站侧占比大的那个），让另一侧扩展正向侧来对齐
+    const targetRatio = Math.max(ratioY, ratioY2);
+
+    // 对每个轴：按 targetRatio 分配正负侧，range 取两侧约束的较大值，保证数据不截断
+    const adjustScale = (scale, neg, pos) => {
+        const rangeFromNeg = neg / targetRatio;          // 入站侧约束：range 至少要这么大
+        const rangeFromPos = pos / (1 - targetRatio);     // 出站侧约束
+        const scaleRange = Math.max(rangeFromNeg, rangeFromPos);
+
+        const finalNeg = scaleRange * targetRatio;
+        const finalPos = scaleRange * (1 - targetRatio);
+
+        scale.min = -finalNeg;
+        scale.max = finalPos;
+        scale.afterBuildTicks = (s) => {
+            const h = Math.max(1, Number(s.bottom) - Number(s.top) || 120);
+            s.ticks = _buildDivergingAxisTicks(finalNeg, finalPos, 2, h)
+                .map((v) => ({ value: v }));
+        };
+    };
+
+    adjustScale(yScale, yNeg, yPos);
+    adjustScale(y2Scale, y2Neg, y2Pos);
 }
 
 // 延迟阈值颜色（ms）：返回 Chart.js 颜色
@@ -2587,77 +2825,76 @@ async function clearAlerts() {
     }
 }
 
-// Redis 图表实例
-let redisConnectionsChart = null;
-let redisBufferChart = null;
+// Redis 图表实例（合并为单画布双 Y 轴：左轴连接数，右轴缓冲 MB）
+let redisCombinedChart = null;
 
 // 初始化 Redis 图表
 function initRedisCharts() {
-    // 初始化连接池使用情况图表
-    const connectionsCtx = document.getElementById('redis-connections-chart');
-    if (connectionsCtx) {
-        redisConnectionsChart = new Chart(connectionsCtx, {
-            type: 'line',
-            data: {
-                labels: [],
-                datasets: [{
-                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.used_connections') : '使用连接数',
+    const ctx = document.getElementById('redis-combined-chart');
+    if (!ctx) return;
+    const usedLabel = typeof i18n !== 'undefined' ? i18n.t('monitor.chart.used_connections') : '使用连接数';
+    const bufLabel = typeof i18n !== 'undefined' ? i18n.t('monitor.chart.buffer_size_mb') : '缓冲大小 (MB)';
+    redisCombinedChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+            labels: [],
+            datasets: [
+                {
+                    label: usedLabel,
                     data: [],
                     borderColor: '#1890ff',
-                    backgroundColor: 'rgba(24, 144, 255, 0.1)',
+                    backgroundColor: 'rgba(24, 144, 255, 0.15)',
                     fill: true,
-                    tension: 0.4
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                scales: {
-                    y: {
-                        beginAtZero: true
-                    }
+                    tension: 0.4,
+                    pointRadius: 1,
+                    yAxisID: 'y'
                 },
-                plugins: {
-                    legend: {
-                        position: 'top'
-                    }
-                }
-            }
-        });
-    }
-    
-    // 初始化缓冲大小变化图表
-    const bufferCtx = document.getElementById('redis-buffer-chart');
-    if (bufferCtx) {
-        redisBufferChart = new Chart(bufferCtx, {
-            type: 'line',
-            data: {
-                labels: [],
-                datasets: [{
-                    label: typeof i18n !== 'undefined' ? i18n.t('monitor.chart.buffer_size_mb') : '缓冲大小 (MB)',
+                {
+                    label: bufLabel,
                     data: [],
                     borderColor: '#52c41a',
-                    backgroundColor: 'rgba(82, 196, 26, 0.1)',
+                    backgroundColor: 'rgba(82, 196, 26, 0.12)',
                     fill: true,
-                    tension: 0.4
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                scales: {
-                    y: {
-                        beginAtZero: true
-                    }
-                },
-                plugins: {
-                    legend: {
-                        position: 'top'
-                    }
+                    tension: 0.4,
+                    pointRadius: 1,
+                    yAxisID: 'y1'
                 }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            layout: { padding: { top: 0, right: 6, bottom: 4, left: 6 } },
+            scales: {
+                x: {
+                    ticks: { maxTicksLimit: 10, maxRotation: 0, padding: 4, font: { size: 10 } },
+                    grid: { display: false }
+                },
+                y: {
+                    type: 'linear',
+                    position: 'left',
+                    beginAtZero: true,
+                    ticks: { color: '#1890ff', font: { size: 10 }, padding: 4 },
+                    grid: { color: 'rgba(0,0,0,0.04)' }
+                },
+                y1: {
+                    type: 'linear',
+                    position: 'right',
+                    beginAtZero: true,
+                    ticks: { color: '#52c41a', font: { size: 10 }, padding: 4 },
+                    grid: { drawOnChartArea: false }
+                }
+            },
+            plugins: {
+                legend: {
+                    position: 'top',
+                    labels: { usePointStyle: true, padding: 10, font: { size: 11 }, boxWidth: 8 }
+                },
+                tooltip: { axis: 'y' }
             }
-        });
-    }
+        }
+    });
 }
 
 // Redis 徽章最近一次健康状态缓存：null=数据未到达，true/false=最近一次 /redis 结果。
@@ -2726,40 +2963,24 @@ function updateRedisDisplay(data) {
     updateRedisCharts(data);
 }
 
-// 更新 Redis 图表
+// 更新 Redis 图表（合并版：单画布双 Y 轴，左连接数 / 右缓冲 MB）
 function updateRedisCharts(data) {
+    if (!redisCombinedChart) return;
     const now = new Date();
     const timeLabel = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}`;
-    
-    // 更新连接池使用情况图表
-    if (redisConnectionsChart) {
-        redisConnectionsChart.data.labels.push(timeLabel);
-        redisConnectionsChart.data.datasets[0].data.push(data.connections_used || 0);
-        
-        // 保持最多20个数据点
-        if (redisConnectionsChart.data.labels.length > 20) {
-            redisConnectionsChart.data.labels.shift();
-            redisConnectionsChart.data.datasets[0].data.shift();
-        }
-        
-        redisConnectionsChart.update('none');
+    const bufMB = (data.buffer_size || 0) / (1024 * 1024);
+
+    const chart = redisCombinedChart;
+    chart.data.labels.push(timeLabel);
+    chart.data.datasets[0].data.push(data.connections_used || 0);
+    chart.data.datasets[1].data.push(bufMB);
+
+    if (chart.data.labels.length > 20) {
+        chart.data.labels.shift();
+        chart.data.datasets[0].data.shift();
+        chart.data.datasets[1].data.shift();
     }
-    
-    // 更新缓冲大小变化图表
-    if (redisBufferChart) {
-        // 将字节转换为MB
-        const bufferSizeMB = (data.buffer_size || 0) / (1024 * 1024);
-        redisBufferChart.data.labels.push(timeLabel);
-        redisBufferChart.data.datasets[0].data.push(bufferSizeMB);
-        
-        // 保持最多20个数据点
-        if (redisBufferChart.data.labels.length > 20) {
-            redisBufferChart.data.labels.shift();
-            redisBufferChart.data.datasets[0].data.shift();
-        }
-        
-        redisBufferChart.update('none');
-    }
+    chart.update('none');
 }
 
 // 格式化字节大小：B 档取整数，K/M/G/T 档除以 1024 并保留两位小数
@@ -3160,7 +3381,8 @@ async function fetchDatabaseDetail() {
         const data = await response.json();
         _dbDetailData = data;
         updateDatabaseDetailDisplay(data);
-        await fetchDbQueryStats();
+        // SQL 监控两个时间窗口同时刷新，保持 tab 切换即时
+        await Promise.all([fetchDbQueryStats('24h'), fetchDbQueryStats('all')]);
 
     } catch (error) {
         console.error('获取数据库详情失败:', error);
@@ -3209,16 +3431,6 @@ function closeRecentQueryModal() {
     if (_recentQueryRefreshTimer) { clearTimeout(_recentQueryRefreshTimer); _recentQueryRefreshTimer = null; }
 }
 
-async function fetchDbQueryStats() {
-    try {
-        const response = await fetch(`${API_BASE}/database/query/stats`);
-        const data = await response.json();
-        updateSqlMonitorSummary(data);
-    } catch (error) {
-        console.error('获取 SQL 监控统计失败:', error);
-    }
-}
-
 async function fetchDbSlowQueries() {
     try {
         const response = await fetch(`${API_BASE}/database/query/slow?limit=10`);
@@ -3227,6 +3439,86 @@ async function fetchDbSlowQueries() {
     } catch (error) {
         console.error('获取慢查询列表失败:', error);
     }
+}
+
+// SQL 监控时间跨度 tab：'24h' | 'all'；默认 24h（与 digest "近24h告警候选" 主动态对齐）
+let _sqlOpWindow = '24h';
+// 缓存两份 stats（分别对应 24h / all 拉到的原始后端响应），切 tab 即时切换，不发请求
+let _sqlOpWindowCache = { '24h': null, all: null };
+// 上一次 fetch 正在请求的窗口，防止并发重复请求
+let _sqlOpWindowFetching = { '24h': false, all: false };
+
+function _sqlOpSinceTs(window) {
+    if (window === '24h') return Math.floor(Date.now() / 1000) - 24 * 3600;
+    return null;
+}
+
+/** 切换 SQL 监控时间跨度 tab：缓存命中 → 立即切换；未命中 → 异步请求后再切换 */
+async function switchSqlOpWindow(window) {
+    if (!['24h', 'all'].includes(window)) return;
+    _sqlOpWindow = window;
+    // tab 激活态切换
+    ['24h', 'all'].forEach((w) => {
+        const el = document.getElementById(`sql-op-tab-${w}`);
+        if (el) el.classList.toggle('active', w === window);
+    });
+
+    // 先渲染缓存里的（若有），保证响应即时
+    const cached = _sqlOpWindowCache[window];
+    if (cached) {
+        updateSqlMonitorSummary(cached);
+        return;
+    }
+    // 没有缓存 → 发起请求（只发当前 tab 所需 since_ts）
+    await fetchDbQueryStats(window);
+}
+
+async function fetchDbQueryStats(window) {
+    if (_sqlOpWindowFetching[window]) return; // 已有同窗口请求在飞
+    _sqlOpWindowFetching[window] = true;
+    try {
+        const sinceTs = _sqlOpSinceTs(window);
+        const url = sinceTs !== null
+            ? `${API_BASE}/database/query/stats?since_ts=${sinceTs}`
+            : `${API_BASE}/database/query/stats`;
+        const response = await fetch(url);
+        const data = await response.json();
+        // 存入窗口缓存；同时更新当前激活的窗口
+        _sqlOpWindowCache[window] = data;
+        if (_sqlOpWindow === window) {
+            updateSqlMonitorSummary(data);
+        } else {
+            // 后台静默刷新另一窗口的缓存；当前激活的不直接用它
+            // （badge 已移除，无需额外刷新）
+        }
+    } catch (error) {
+        console.error(`获取 SQL 监控统计 [${window}] 失败:`, error);
+    } finally {
+        _sqlOpWindowFetching[window] = false;
+    }
+}
+
+function _renderSqlOpRows(rawStats) {
+    const tbody = document.getElementById('sql-operation-tbody');
+    const emptyEl = document.getElementById('sql-op-empty');
+    if (!tbody) return;
+
+    if (!rawStats || !rawStats.length) {
+        tbody.innerHTML = '';
+        if (emptyEl) emptyEl.style.display = 'block';
+        return;
+    }
+    if (emptyEl) emptyEl.style.display = 'none';
+
+    tbody.innerHTML = rawStats.map((s) => `<tr>
+        <td>${escapeHtml(s.operation || '')}</td>
+        <td>${escapeHtml(s.connection || '')}</td>
+        <td>${s.count || 0}</td>
+        <td>${((s.avg_time || 0) * 1000).toFixed(1)}ms</td>
+        <td>${((s.max_time || 0) * 1000).toFixed(1)}ms</td>
+        <td style="color:${(s.slow || 0) > 0 ? '#ef4444' : ''}">${s.slow || 0}</td>
+        <td style="color:${(s.errors || 0) > 0 ? '#ef4444' : ''}">${s.errors || 0}</td>
+    </tr>`).join('');
 }
 
 function updateSqlMonitorSummary(data) {
@@ -3249,7 +3541,19 @@ function updateSqlMonitorSummary(data) {
     const slowEl = document.getElementById('sql-slow-count');
     const errEl = document.getElementById('sql-error-count');
     const thrNoteEl = document.getElementById('sql-slow-threshold-note');
-    if (totalEl) totalEl.textContent = totalCount;
+    if (totalEl) {
+        totalEl.textContent = totalCount;
+        // 非全记录模式（DB_QUERY_LOG_ALL=false）下 _history 只含慢查询+错误，
+        // since 窗口重算的 total_count 是子集而非真实总查询数，需显式降级提示防止口径误读
+        if (data.log_all_mode === false && data.window_start !== null && data.window_start !== undefined) {
+            totalEl.title = _t('monitor.sql_op.partial_total_hint',
+                '非全记录模式：窗口内仅统计慢查询与错误记录，总数偏小');
+            totalEl.classList.add('metric-value--note');
+        } else {
+            totalEl.title = '';
+            totalEl.classList.remove('metric-value--note');
+        }
+    }
     if (slowEl) slowEl.textContent = slowCount;
     if (errEl) errEl.textContent = errorCount;
     if (thrNoteEl) {
@@ -3257,22 +3561,8 @@ function updateSqlMonitorSummary(data) {
         thrNoteEl.textContent = `${label}: ${(data.slow_threshold || 1.0)}s`;
     }
 
-    const tbody = document.getElementById('sql-operation-tbody');
-    if (!tbody) return;
-    if (!stats.length) {
-        const noData = typeof i18n !== 'undefined' ? i18n.t('monitor.status.no_data') : '暂无数据';
-        tbody.innerHTML = `<tr><td colspan="7" class="empty-state">${noData}</td></tr>`;
-        return;
-    }
-    tbody.innerHTML = stats.map(s => `<tr>
-        <td>${escapeHtml(s.operation || '')}</td>
-        <td>${escapeHtml(s.connection || '')}</td>
-        <td>${s.count || 0}</td>
-        <td>${((s.avg_time || 0) * 1000).toFixed(1)}ms</td>
-        <td>${((s.max_time || 0) * 1000).toFixed(1)}ms</td>
-        <td style="color:${(s.slow || 0) > 0 ? '#ef4444' : ''}">${s.slow || 0}</td>
-        <td style="color:${(s.errors || 0) > 0 ? '#ef4444' : ''}">${s.errors || 0}</td>
-    </tr>`).join('');
+    // 渲染表格：直接用当前窗口的原始 stats（后端已按 since 过滤好）
+    _renderSqlOpRows(stats);
 }
 
 function updateSqlSlowList(data) {
@@ -6358,10 +6648,8 @@ function updateHttpIoTrendChart(inboundHourly, outboundHourly) {
     // 请求柱按入站/出站各自峰值设置非对称 Y 轴。
     const requestInPeak = Math.max(0, ...inbound.map((h) => Number(h && h.requests) || 0));
     const requestOutPeak = Math.max(0, ...outbound.map((h) => Number(h && h.requests) || 0));
-    const requestYScale = httpIoTrendChart.options.scales.y;
-    _applyDivergingScaleRange(requestYScale, requestInPeak, requestOutPeak);
 
-    // 流量线按方向使用独立的 y2 非对称量程；y 与 y2 单位不同，零位可能不在同一水平线。
+    // 流量线按方向使用 y2 轴的非对称量程。
     const byteInPeak = Math.max(
         0,
         ...inbound.map((h) => Math.max(Number(h && h.inbound_bytes) || 0, Number(h && h.outbound_bytes) || 0))
@@ -6370,8 +6658,14 @@ function updateHttpIoTrendChart(inboundHourly, outboundHourly) {
         0,
         ...outbound.map((h) => Math.max(Number(h && h.inbound_bytes) || 0, Number(h && h.outbound_bytes) || 0))
     );
-    const byteYScale = httpIoTrendChart.options.scales.y2;
-    _applyDivergingScaleRange(byteYScale, byteInPeak, byteOutPeak);
+
+    // 让 y（请求数）和 y2（流量）两个轴共享相同的零位比例，保证 0 刻度在 canvas 上对齐。
+    _applyAlignedDivergingScales(
+        httpIoTrendChart.options.scales.y,
+        httpIoTrendChart.options.scales.y2,
+        requestInPeak, requestOutPeak,
+        byteInPeak, byteOutPeak,
+    );
 
     httpIoTrendChart.update('active');
 }
@@ -7249,14 +7543,19 @@ function updateDbServerCards(data) {
         return;
     }
 
-    // 窗口中止连接率：样本不足（窗口新连接低于分母阈值）必须显式提示，禁止展示 0% 或累计比率
+    // 窗口中止连接率：样本不足（窗口新连接低于分母阈值）必须显式提示，禁止展示 0% 或累计比率；
+    // 同时把窗口内实际新建连接数带出来，让用户一眼看懂不是 bug，而是"长连接池复用下分母太小"。
     const ratioEl = document.getElementById('db-srv-abort-ratio');
     const pct = dbSrvRatioPercent(s);
     if (ratioEl) {
         if (pct === null) {
-            ratioEl.textContent = dbSrvT('monitor.status.insufficient_sample', '样本不足');
+            const cDelta = dbSrvNum(s.connections_delta);
+            ratioEl.textContent = dbSrvT('monitor.status.insufficient_sample_with_conn',
+                '样本不足（窗口仅新建 {n} 条连接）').replace('{n}', cDelta);
+            ratioEl.classList.add('metric-value--note');
             ratioEl.style.color = 'var(--text-secondary)';
         } else {
+            ratioEl.classList.remove('metric-value--note');
             ratioEl.textContent = `${pct.toFixed(2)}%`;
             ratioEl.style.color = pct >= 5 ? 'var(--error-color)' : pct >= 1 ? 'var(--warning-color)' : 'var(--success-color)';
         }
@@ -7309,7 +7608,9 @@ function updateDbServerBadge(data) {
     badge.textContent = s.db_version || 'MySQL';
     badge.title = [
         // 不在 tooltip 展示实例 host:port（内网连接坐标不应随悬停/截图外泄）；版本号已直接显示在徽章文本中
-        `${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null ? dbSrvT('monitor.status.insufficient_sample', '样本不足') : pct.toFixed(2) + '%'}`,
+        `${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null
+            ? dbSrvT('monitor.status.insufficient_sample_hint_with_conn', '样本不足（窗口新建 {n} / 阈值 20）').replace('{n}', dbSrvNum(s.connections_delta))
+            : pct.toFixed(2) + '%'}`,
         `${dbSrvT('monitor.digest.tab_recent', '近24h告警候选')}: ${data.recent_slow_count || 0}`,
         s.managed_schemas ? `managed: ${s.managed_schemas}` : ''
     ].filter(Boolean).join('\n');
@@ -7387,7 +7688,9 @@ function updateDbServerMiniBadge(data) {
     if (s) {
         // tooltip 不展示实例 host:port（内网连接坐标不应随悬停/截图外泄）；仅保留非敏感的版本号
         if (s.db_version) tipLines.push(`MySQL ${s.db_version}`);
-        tipLines.push(`${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null ? dbSrvT('monitor.status.insufficient_sample_hint', '样本不足（窗口新连接低于阈值）') : pct.toFixed(2) + '%'}`);
+        tipLines.push(`${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null
+            ? dbSrvT('monitor.status.insufficient_sample_hint_with_conn', '样本不足（窗口新建 {n} / 阈值 20）').replace('{n}', dbSrvNum(s.connections_delta))
+            : pct.toFixed(2) + '%'}`);
         tipLines.push(`${dbSrvT('monitor.digest.tab_recent', '近24h告警候选')}: ${data.recent_slow_count || 0}`);
     }
     tipLines.push(dbSrvT('monitor.mini.click_hint', '点击查看数据库页'));

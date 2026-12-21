@@ -38,35 +38,39 @@ body {
     padding: 20px;
 }
 
-/* 头部样式 */
+/* 头部样式 —— 渐变背景与 favicon.svg 配色对齐 */
 .header {
     position: sticky;
     top: 0;
     z-index: 100;
-    background: var(--card-bg);
+    background: linear-gradient(135deg, #1d4ed8 0%, #0f2f6f 55%, #0b1220 100%);
     padding: 20px 24px;
     border-radius: 8px;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+    box-shadow: 0 4px 16px rgba(11, 18, 32, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
     margin-bottom: 20px;
     display: flex;
     justify-content: space-between;
     align-items: center;
+    color: #e2e8f0;
 }
 
 .header h1 {
     font-size: 24px;
     font-weight: 600;
+    color: #ffffff;
 }
 
 .header-info {
     display: flex;
     align-items: center;
     gap: 16px;
+    color: #e2e8f0;
 }
 
 .status {
     font-size: 14px;
     font-weight: 500;
+    color: #e2e8f0;
 }
 
 .status.healthy { color: var(--success-color); }
@@ -74,7 +78,7 @@ body {
 .status.error { color: var(--error-color); }
 
 #last-update {
-    color: var(--text-secondary);
+    color: rgba(226, 232, 240, 0.75);
     font-size: 13px;
     font-family: var(--mono-font);
 }
@@ -85,7 +89,7 @@ body {
     align-items: center;
     gap: 4px;
     font-size: 13px;
-    color: var(--text-secondary);
+    color: rgba(226, 232, 240, 0.75);
     font-family: var(--mono-font);
 }
 
@@ -393,6 +397,14 @@ body {
     line-height: 1.2;
 }
 
+/* 指标值处于"非数值占位态"（样本不足 / 不可用 / 未采集）时，用半号字体防止换行 */
+.metric-value--note {
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.3;
+    white-space: normal !important;
+}
+
 /* metric-value 内的小字辅助指标，单独占一行 */
 .metric-value > .memory-percent,
 .metric-value > span.memory-percent {
@@ -443,6 +455,16 @@ body {
     height: 200px;
     margin-top: 16px;
     min-width: 0;
+}
+
+/* Redis 卡片保持 overflow:visible 兜底；chart-container 底部多留一段装 X 轴刻度 */
+.card:has(.redis-pool-metrics) {
+    overflow: visible;
+    height: auto !important;
+}
+
+.card:has(.redis-pool-metrics) .chart-container {
+    padding-bottom: 28px;
 }
 
 /* 数据库状态 */
@@ -1044,31 +1066,33 @@ body {
     margin-top: 20px;
 }
 
-/* 导航菜单样式 */
+/* 导航菜单样式 —— 适配深色渐变 header */
 .nav-menu {
     display: flex;
-    gap: 8px;
+    gap: 6px;
 }
 
 .nav-item {
     padding: 8px 16px;
     text-decoration: none;
-    color: var(--text-secondary);
-    border-radius: 4px;
+    color: rgba(226, 232, 240, 0.85);
+    border-radius: 6px;
     font-size: 14px;
     font-weight: 500;
-    transition: all 0.3s;
+    transition: all 0.25s ease;
+    border-bottom: 2px solid transparent;
 }
 
 .nav-item:hover {
-    color: var(--primary-color);
-    background: #e6f7ff;
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.12);
 }
 
 .nav-item.active {
-    color: var(--primary-color);
-    background: #e6f7ff;
-    border-bottom: 2px solid var(--primary-color);
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.18);
+    border-bottom-color: #67e8f9;
+    box-shadow: inset 0 -2px 0 #67e8f9;
 }
 
 .nav-item {
@@ -2114,6 +2138,127 @@ code[class*="language-"] {
 #inactivity-modal .modal-footer .btn {
     font-size: 16px;
     padding: 12px 32px;
+}
+
+/* 后端断连模态框样式（与 #inactivity-modal 同构，使用 danger 色强调严重性） */
+#offline-modal .modal-content {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 480px;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
+    background: var(--card-bg);
+    border-radius: 8px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+}
+
+#offline-modal .modal-header {
+    background: var(--error-color);
+    color: white;
+    justify-content: center;
+    border-bottom: none;
+    padding: 16px 20px;
+}
+
+#offline-modal .modal-header h3 {
+    font-size: 18px;
+    font-weight: 600;
+    margin: 0;
+}
+
+#offline-modal .modal-header .close-btn {
+    color: white;
+}
+
+#offline-modal .modal-header .close-btn:hover {
+    background: rgba(255, 255, 255, 0.2);
+    color: white;
+}
+
+#offline-modal .modal-body {
+    padding: 28px 30px 20px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+}
+
+#offline-modal .modal-body p {
+    font-size: 14px;
+    margin-bottom: 12px;
+    line-height: 1.6;
+    color: var(--text-primary);
+}
+
+#offline-modal .offline-status-hint {
+    margin-top: 8px;
+    padding: 8px 14px;
+    border-radius: 4px;
+    background: #fff1f0;
+    color: var(--error-color);
+    font-size: 12px;
+    border: 1px solid #ffa39e;
+    animation: offline-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes offline-pulse {
+    0%, 100% { opacity: 1; }
+    50%      { opacity: 0.55; }
+}
+
+#offline-modal .modal-footer {
+    padding: 16px 30px;
+    border-top: 1px solid var(--border-color);
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    background: var(--bg-color);
+}
+
+#offline-modal .modal-footer .btn {
+    font-size: 14px;
+    padding: 8px 20px;
+}
+
+/* 所有 .badge 统一的 offline 态（后端断连时全局生效） */
+.badge.offline {
+    background: #fff1f0;
+    color: var(--error-color);
+    border: 1px solid #ffa39e;
+    --badge-glow: rgba(245, 34, 45, 0.35);
+}
+
+/* 后端离线态全局降暗：数值字体变灰 + 红色波浪删除线暗示"该值可能过时"。
+   覆盖所有承载运行时数据的常见容器：metric-value / info-value / status div / 卡片内 td。 */
+body.is-offline .metric-value,
+body.is-offline .info-value,
+body.is-offline .status,
+body.is-offline .card-body td[id],
+body.is-offline .card-body .card-value {
+    color: #bbb !important;
+    text-decoration: line-through wavy rgba(245, 34, 45, 0.55);
+    text-decoration-thickness: 1px;
+    text-decoration-skip-ink: none;
+    /* 被删除线覆盖的彩色 emoji 保持本色，但整体容器降暗 */
+}
+
+/* 状态指示性 emoji（🟢🔴🟡）在离线时弱化，避免误导为"当前状态" */
+body.is-offline .info-value.success,
+body.is-offline .info-value.error,
+body.is-offline .info-value.warning,
+body.is-offline .status.healthy,
+body.is-offline .status.error,
+body.is-offline .status.warning {
+    opacity: 0.45;
+}
+
+/* 离线态隐藏 resource-badge 里的运行时长 —— 运行时长也属于依赖后端的实时数据，
+   断连后继续跳秒会误导用户以为"服务还活着只是卡住" */
+body.is-offline #resource-badge #header-uptime {
+    display: none !important;
 }
 
 .modal-header {
@@ -3417,6 +3562,30 @@ td {
 .lang-selector option {
     padding: 8px 12px;
     font-size: 13px;
+}
+
+/* header 内的语言选择器 & 按钮 —— 深色渐变背景上的适配 */
+.header .lang-selector {
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+}
+
+.header .lang-selector option {
+    color: #0b1220;
+    background: #ffffff;
+}
+
+.header .btn,
+.header .btn-alerts {
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+}
+
+.header .btn:hover,
+.header .btn-alerts:hover {
+    background: rgba(255, 255, 255, 0.24);
 }
 
 /* ==================== 死锁监控样式 ==================== */

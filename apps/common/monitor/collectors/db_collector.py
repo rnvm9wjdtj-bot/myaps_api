@@ -152,10 +152,10 @@ class DatabaseCollector:
             "connections": connections,
             "pool": pool,
         }
-    async def get_query_metrics(self) -> Dict[str, Any]:
+    async def get_query_metrics(self, since_ts: Optional[float] = None) -> Dict[str, Any]:
         """获取 SQL 查询监测聚合统计（委托给 db_query_hook.collector 单例）"""
         from ..db_query_hook import collector
-        return collector.get_stats()
+        return collector.get_stats(since=since_ts)
 
     async def get_recent_queries(
         self,
