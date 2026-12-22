@@ -375,7 +375,7 @@ class ImeWorkUnitTypePushModel(PydanticModel):
     workUnitTypeName: str = Field()                                      # 作业单元类型名称，同时作作业单元名称，≤100
     workshopCode: str = Field()                                          # 车间编号（作业单元所属车间）
     standardCapacity: float = Field()                                    # 标准产能（小数位数受系统配置约束）
-    # factoryId: Optional[int] = Field(None)                               # 工厂id；系统开启集团化管理时必填
+    factoryId: Optional[int] = Field(None)                               # 工厂id；系统开启集团化管理时必填
     # standardHours: Optional[float] = Field(None)                         # 标准工时；有值时 timeUnit 必填
     # timeUnit: Optional[str] = Field(None, enum=["DAY", "HOUR", "MINUTE", "SECOND"])   # 时间单位
     # perHourPrice: Optional[float] = Field(None)                          # 单价/小时
@@ -393,8 +393,9 @@ class ImeWorkUnitTypePushModel(PydanticModel):
         cleaned_values['workUnitTypeName'] = values.get('workcentername', '')
         cleaned_values['workshopCode'] = values.get('location', '')
         cleaned_values['standardCapacity'] = values.get('worker', 0)
-        # if values.get('plant') is not None:
-        #     cleaned_values['factoryId'] = values.get('factoryId')
+        factory_id = CACHE_IME.get("$factoryId")
+        if factory_id not in ["", None]:
+            cleaned_values['factoryId'] = int(factory_id)
         # if values.get('standardHours') is not None:
         #     cleaned_values['standardHours'] = values.get('standardHours')
         # if values.get('timeUnit') is not None:
