@@ -616,9 +616,9 @@ class MonitorService:
                 checks["outbound_http"] = {
                     "status": "warning",
                     "affects_overall": False,
-                    "message": f"对外 HTTP 请求错误率较高: {error_rate}%（仅告警提示，不计入系统健康度）",
+                    "message": f"对外 HTTP 请求错误率较高: {error_rate}%（仅健康检查明细展示，不计入系统健康度，不进告警列表）",
                 }
-                self._add_alert("warning", f"对外 HTTP 请求错误率较高: {error_rate}%", "outbound_http")
+                # 出站错误率受外部系统/网络影响，按需求不再推送小铃铛告警，仅保留健康检查明细展示。
         except Exception as e:
             error_msg = f"对外 HTTP 请求检查失败: {str(e)}"
             checks["outbound_http"] = {"status": "error", "affects_overall": False, "message": error_msg}
