@@ -698,7 +698,8 @@ async def ensure_sqlite_monitor_tables() -> bool:
         if not missing_tables:
             log_config.debug("✅ SQLite 监控表检查通过，所有表已存在")
         else:
-            log_config.warning(f"⚠️ SQLite 监控表缺失: {missing_tables}")
+            # 首次部署/升级时表缺失是正常情况，立即自动迁移，用 info 等级避免用户误判
+            log_config.info(f"📦 SQLite 监控表缺失，将自动迁移: {missing_tables}")
 
             migration_script = BASE_DIR / "scripts" / "migrate" / "monitor" / "monitor_tables.sql"
             if migration_script.exists():
