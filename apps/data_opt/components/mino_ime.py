@@ -145,17 +145,17 @@ class ImeConnection(ExternalBaseConnection):
     async def _get(self, endpoint: str, params: Dict[str, Any] = None) -> Dict[str, Any]:
         """
         异步发送 GET 请求到明珞 MES
-        
+
         Args:
             endpoint: API 端点路径（如 "/erp/V1/getReceiveOrder"）
             params: URL 参数
-            
+
         Returns:
             响应 JSON 数据
         """
         headers = await self.auth("GET", params=params)
         async_session = await self._get_async_session()
-        
+
         url = f"{self.base_url}{endpoint}"
         response = await async_session.get(
             url,
@@ -163,8 +163,8 @@ class ImeConnection(ExternalBaseConnection):
             params=params,
             timeout=self._read_timeout
         )
-        
-        return response.json()
+
+        return await self._parse_response(response, url, "GET")
     
     async def _post(self, endpoint: str, data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -187,8 +187,8 @@ class ImeConnection(ExternalBaseConnection):
             json=data,
             timeout=self._read_timeout
         )
-        
-        return response.json()
+
+        return await self._parse_response(response, url, "POST")
     
     async def _put(self, endpoint: str, data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -211,8 +211,8 @@ class ImeConnection(ExternalBaseConnection):
             json=data,
             timeout=self._read_timeout
         )
-        
-        return response.json()
+
+        return await self._parse_response(response, url, "PUT")
     
     async def _delete(self, endpoint: str, data: Dict[str, Any] = None) -> Dict[str, Any]:
         """
@@ -235,8 +235,8 @@ class ImeConnection(ExternalBaseConnection):
             json=data,
             timeout=self._read_timeout
         )
-        
-        return response.json()
+
+        return await self._parse_response(response, url, "DELETE")
 
 
 

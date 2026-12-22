@@ -646,6 +646,48 @@ class ExternalBaseConnection(ABC):
         """熔断期间是否仍有可用的缓存凭证，子类按需覆写（默认无缓存，必须快速失败）"""
         return False
 
+    async def _parse_response(self, response, url: str = "", method: str = ""):
+        """
+        统一校验并解析外部系统 HTTP 响应体（基类守卫，子类共用）。
+
+        原裸 response.json() 在响应体为空时直接抛 "Expecting value: line 1 column 1 (char 0)"，
+        无法区分网关空响应 / 非JSON错误页 / 业务校验失败。本方法分两层保护：
+        1. body 为空字符串/纯空白 → 明确报"网关返回空响应"（如502/504/网关重启）
+        2. body 非合法 JSON（如Nginx错误页HTML）→ 带 body 片段的解析错误
+        3. body 是合法 JSON → 正常返回 dict，无论 HTTP 状态码多少
+           （多数外部系统对业务校验失败常返回 4xx/5xx + JSON body，
+            上游按 JSON 内 success/errorCode 字段自行判定，本守卫不拦截）
+
+        适配两类响应对象（自动识别）：
+        - httpx.Response / requests.Response：text 为属性、json() 为同步方法
+        - aiohttp.ClientResponse：text()/json() 为协程方法，自动 await
+        """
+        # text：httpx/requests 为属性，aiohttp 为协程方法（属性访问得到协程函数）
+        raw_text = response.text
+        if inspect.iscoroutinefunction(raw_text):
+            raw_text = await raw_text()
+        elif inspect.isawaitable(raw_text):
+            raw_text = await raw_text
+        body_text = (raw_text or "").strip()
+        http_status = getattr(response, "status_code", None) or getattr(response, "status", None)
+
+        if not body_text:
+            raise Exception(
+                f"[{method}] 网关返回空响应（HTTP {http_status}）: {url}，"
+                f"可能为网关瞬时不可用/502/504，稍后可重推"
+            )
+
+        try:
+            result = response.json()
+            if inspect.isawaitable(result):
+                result = await result
+            return result
+        except Exception as e:
+            snippet = body_text[:500]
+            raise Exception(
+                f"[{method}] 响应非合法JSON（HTTP {http_status}）: {url}，"
+                f"解析错误: {e}，响应片段: {snippet}"
+            )
 
     def _get_sync_session(self):
         """
