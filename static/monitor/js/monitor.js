@@ -7602,11 +7602,20 @@ function updateDbServerCards(data) {
     const pct = dbSrvRatioPercent(s);
     if (ratioEl) {
         if (pct === null) {
-            const cDelta = dbSrvNum(s.connections_delta);
-            ratioEl.textContent = dbSrvT('monitor.status.insufficient_sample_with_conn',
-                '样本不足（窗口仅新建 {n} 条连接）').replace('{n}', cDelta);
-            ratioEl.classList.add('metric-value--note');
-            ratioEl.style.color = 'var(--text-secondary)';
+            const cDelta = Number(s.connections_delta || 0);
+            const aDelta = Number(s.aborted_connects_delta || 0);
+            if (aDelta === 0) {
+                // 零中止：0% 是确定结论，按正常大字渲染，与其他比率卡片字号字重对齐
+                ratioEl.classList.remove('metric-value--note');
+                ratioEl.textContent = '0%';
+                ratioEl.style.color = 'var(--success-color)';
+            } else {
+                // 有中止但分母低于阈值（<20）：小样本比率波动大不可信，显式提示
+                ratioEl.classList.add('metric-value--note');
+                ratioEl.textContent = dbSrvT('monitor.status.insufficient_sample_with_conn',
+                    '样本不足（窗口仅新建 {n} 条连接）').replace('{n}', dbSrvNum(cDelta));
+                ratioEl.style.color = 'var(--text-secondary)';
+            }
         } else {
             ratioEl.classList.remove('metric-value--note');
             ratioEl.textContent = `${pct.toFixed(2)}%`;
