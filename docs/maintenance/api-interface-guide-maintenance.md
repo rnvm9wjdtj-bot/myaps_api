@@ -13,8 +13,8 @@
 - **数据库来源**：schema 由 APS 系统 inspect 而来，本系统不建表、不运算，只读写 APS 已有表/视图。
 - **文档受众分工（重要）**：
   - `static/help/resource/api-interface-guide.md`（接口知识库）面向**外部三方调用方**，供其调用接口备查，**不得出现任何源码/技术细节**（表名、视图名、PascalCase 列名、存储过程名、装饰器参数、锁键格式、内部函数/类名等）。
-  - `docs/guide/api-interface-guide-maintenance.md`（本维护指南）面向**我方人员及 AI agent**，便于快速接手维护，**可含技术细节**（源码文件名、类名、表名、字段映射等）。
-- **权威性**：原《数据对接指引.pdf》已弃用，**以本 md 文档为准**。PDF 中 `GET /t_demand` 已由 `GET /api/v_demand/{demandno}` 替代。
+  - `docs/maintenance/api-interface-guide-maintenance.md`（本维护指南）面向**我方人员及 AI agent**，便于快速接手维护，**可含技术细节**（源码文件名、类名、表名、字段映射等）。
+- **权威性**：**以本 md 文档为唯一权威来源**。旧接口 `GET /t_demand` 已由 `GET /api/v_demand/{demandno}` 替代。
 - **MRP 产物**：`DM/RS/SS/PL/MO/PO/PR` 由 APS 生成，外部系统不应自行产生，只读或由 APS 推送。
 
 ---
@@ -24,7 +24,7 @@
 | 章节 | 内容 | 数据来源 |
 |---|---|---|
 | 〇、项目定位 | 实施方/集成/inspect/受众 | 本指南第一节 |
-| 一、核心业务概念 | 需求vs供应、编号共用、主数据与生产数据定义、主数据依赖链、多账套、通用约定 | PDF + 业务知识 |
+| 一、核心业务概念 | 需求vs供应、编号共用、主数据与生产数据定义、主数据依赖链、多账套、通用约定 | 业务知识 |
 | 二、场景速查表 | 用户场景→接口映射表（按主数据/供应/需求/报工/报表/内部分组） | routers.py 路由清单 |
 | 三、接口详解 | 每个接口的标签/入参/语义/注意事项 | routers.py 路由签名 + summary |
 | 四、DTO 字段定义 | 每个写入 DTO 的字段表（必填/约束/说明/示例） | schemas.py 的 Accept* 类 |
@@ -184,7 +184,6 @@ grep -nE '^## ' static/help/resource/api-interface-guide.md
 4. **`type` 字段条件必填**：AcceptMaterial 的 `type` 仅 `MYAPS_VERSION=P` 时必填。
 5. **AcceptSupply 内部转换**：外部传 `type=MO` 会强制转 `PL` 适配工单推送逻辑。
 6. **AcceptDemand 数量符号**：`req_qty` 须为负数，正数自动转负。
-7. **PDF 弃用**：md 为权威，PDF 仅作历史参考。
 
 ---
 
@@ -200,11 +199,11 @@ grep -nE '^## ' static/help/resource/api-interface-guide.md
 
 ## 九、字段映射文档（FieldMapping-*.md）书写标准
 
-本节规范 `docs/guide/FieldMapping-{连接器名称}.md` 系列文档的书写，适用于所有连接器（`yonyou_tplus`/`kingdee_k3`/`ecerp_jky`/`qingflow`/`simple_hap` 等）。
+本节规范 `docs/maintenance/FieldMapping-{连接器名称}.md` 系列文档的书写，适用于所有连接器（`yonyou_tplus`/`kingdee_k3`/`ecerp_jky`/`qingflow`/`simple_hap` 等）。
 
 ### 1. 命名与位置
 - **命名**：`FieldMapping-{连接器名称}.md`，`{连接器名称}` 与 `apps/data_opt/components/` 下连接器模块名一致（如 `FieldMapping-yonyou_tplus.md`）
-- **位置**：`docs/guide/`
+- **位置**：`docs/maintenance/`
 
 ### 2. 文档定位
 - **双方共用**：既供我方实施人员抓取对接参考，也供三方系统服务商推送对接参考
@@ -225,16 +224,16 @@ grep -nE '^## ' static/help/resource/api-interface-guide.md
 ### 5. 检查清单
 ```bash
 # 1. 无我方源码细节泄漏（以下均应无输出）
-grep -nE 'apps/data_opt/components' docs/guide/FieldMapping-*.md
-grep -nE 'PullModel|PushModel|model_validator' docs/guide/FieldMapping-*.md
-grep -nE '\bpdv\b|convert_timeunit|clean_value' docs/guide/FieldMapping-*.md
+grep -nE 'apps/data_opt/components' docs/maintenance/FieldMapping-*.md
+grep -nE 'PullModel|PushModel|model_validator' docs/maintenance/FieldMapping-*.md
+grep -nE '\bpdv\b|convert_timeunit|clean_value' docs/maintenance/FieldMapping-*.md
 
 # 2. 无方向元数据声明（应无输出）
-grep -nE '^\*\*方向\*\*' docs/guide/FieldMapping-*.md
+grep -nE '^\*\*方向\*\*' docs/maintenance/FieldMapping-*.md
 ```
 
 ---
 
 **最后更新**：2026-10-30
 **维护对象**：`static/help/resource/api-interface-guide.md`
-**本指南位置**：`docs/guide/api-interface-guide-maintenance.md`
+**本指南位置**：`docs/maintenance/api-interface-guide-maintenance.md`
