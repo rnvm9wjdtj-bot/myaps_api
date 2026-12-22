@@ -188,6 +188,19 @@ _INNODB_METRIC_NAMES = (
     "buffer_pool_wait_free",
 )
 
+
+def _is_process_priv_error(exc: Exception) -> bool:
+    """识别 MySQL 1227 PROCESS 权限缺失错误。
+
+    该错误是环境性配置问题（DBA 未授全局 PROCESS 权限），而非采集代码缺陷，
+    反复打 ERROR 只会刷屏且无法通过代码修复，因此单独识别做静默降级。
+
+    MySQL 1227 错误是 PROCESS 权限专属错误码，只要同时出现错误码 1227
+    与 PROCESS 关键字即可判定，不依赖完整英文文案模板。
+    """
+    text = str(exc)
+    return "1227" in text and "PROCESS" in text.upper()
+
 # digest 榜单查询的时间列（5.7.9+ / 8.0 支持；失败时自动降级为不含时间列的版本）
 _DIGEST_COLUMNS_WITH_TIME = """
             SCHEMA_NAME AS schema_name,
@@ -239,6 +252,11 @@ class DbServerMetricsCollector:
         self._last_digest_ts: float = 0.0
         self._running = False
         self._task: Optional[asyncio.Task] = None
+
+        # 1227 PROCESS 权限缺失的静默标志：首次命中记一次 WARNING 后不再刷屏。
+        # SHOW GLOBAL STATUS 命中时不落快照（前端无本轮数据，也无 collect_error 标注）；
+        # 仅 digest 榜单命中时在快照 collect_error 字段标注"缺少 PROCESS 权限"供前端识别。
+        self._process_priv_warned: bool = False
 
         self.managed_schemas = frozenset(s.strip() for s in MYAPS_DBSET_LIST if s and s.strip())
 
@@ -346,10 +364,23 @@ class DbServerMetricsCollector:
         now_mono = time.monotonic()
         sample_dt = datetime.now(timezone.utc)
 
-        # 1) SHOW GLOBAL STATUS（核心来源，失败则本轮不落快照）
+        # 1) SHOW GLOBAL STATUS（核心来源）
+        #    - 1227 PROCESS 权限缺失：环境配置问题，静默降级为本轮全 None，
+        #      不落空快照也不推进基线，避免差分口径污染；首次命中只记一次 WARNING。
+        #    - 其他异常：保持原逻辑（本轮不落快照），但打 ERROR 便于发现真实故障。
         try:
-            status = await asyncio.wait_for(self._fetch_global_status(manager), timeout=self.collect_timeout)
+            status: Dict[str, str] = await asyncio.wait_for(self._fetch_global_status(manager), timeout=self.collect_timeout)
         except Exception as exc:
+            if _is_process_priv_error(exc):
+                if not self._process_priv_warned:
+                    self._process_priv_warned = True
+                    logger.warning(
+                        "MySQL 服务端指标采集：当前账号缺少全局 PROCESS 权限（1227），"
+                        "SHOW GLOBAL STATUS / performance_schema 等系统查询将静默降级。"
+                        "如需启用，请 DBA 执行 GRANT PROCESS ON *.* TO '<账号>'@'<主机段>'。"
+                        f"原始错误: {exc}"
+                    )
+                return None
             logger.fail("MySQL 服务端指标采集", "SHOW GLOBAL STATUS", str(exc))
             return None
 
@@ -482,10 +513,25 @@ class DbServerMetricsCollector:
                 snapshot.digest_collected = True
                 await snapshot.save(update_fields=["digest_collected"])
             except Exception as exc:
-                logger.fail("MySQL 服务端指标采集", "digest 榜单", str(exc))
-                snapshot.collect_error = (
-                    (snapshot.collect_error + "; " if snapshot.collect_error else "") + f"digest: {exc}"
-                )[:2000]
+                if _is_process_priv_error(exc):
+                    # 与 SHOW GLOBAL STATUS 同一权限问题，已在首次命中时统一 WARNING，
+                    # 这里只在快照里标注一次，不再重复打 ERROR。
+                    if not self._process_priv_warned:
+                        self._process_priv_warned = True
+                        logger.warning(
+                            "MySQL 服务端指标采集：当前账号缺少全局 PROCESS 权限（1227），"
+                            "performance_schema digest 榜单将静默降级。"
+                            f"原始错误: {exc}"
+                        )
+                    snapshot.collect_error = (
+                        (snapshot.collect_error + "; " if snapshot.collect_error else "")
+                        + "digest: 缺少 PROCESS 权限（1227），performance_schema 不可用"
+                    )[:2000]
+                else:
+                    logger.fail("MySQL 服务端指标采集", "digest 榜单", str(exc))
+                    snapshot.collect_error = (
+                        (snapshot.collect_error + "; " if snapshot.collect_error else "") + f"digest: {exc}"
+                    )[:2000]
                 await snapshot.save(update_fields=["collect_error"])
 
         # 提交本轮基线（只有核心 STATUS 成功才推进，保证下轮差分连续）
