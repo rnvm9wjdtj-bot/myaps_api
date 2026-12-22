@@ -1,6 +1,6 @@
 # api-interface-guide.md 维护交接指南
 
-> 本文档供后续接手维护 `docs/guide/api-interface-guide.md` 的 AI Agent 阅读。读完本指南即可无缝接手该知识库文档的新增/修改/校验工作。
+> 本文档供后续接手维护 `static/help/resource/api-interface-guide.md` 的 AI Agent 阅读。读完本指南即可无缝接手该知识库文档的新增/修改/校验工作。
 >
 > **维护目标**：保持 `api-interface-guide.md` 与源码（`routers.py` + `schemas.py` + `protomodels.py`）一致，使其能准确回答"哪种场景调哪个接口"。
 
@@ -12,7 +12,7 @@
 - **项目性质**：本系统用于**集成外部系统与 APS**，仅做数据集成（写入/查询），**不含 APS 运算逻辑**。
 - **数据库来源**：schema 由 APS 系统 inspect 而来，本系统不建表、不运算，只读写 APS 已有表/视图。
 - **文档受众分工（重要）**：
-  - `docs/guide/api-interface-guide.md`（接口知识库）面向**外部三方调用方**，供其调用接口备查，**不得出现任何源码/技术细节**（表名、视图名、PascalCase 列名、存储过程名、装饰器参数、锁键格式、内部函数/类名等）。
+  - `static/help/resource/api-interface-guide.md`（接口知识库）面向**外部三方调用方**，供其调用接口备查，**不得出现任何源码/技术细节**（表名、视图名、PascalCase 列名、存储过程名、装饰器参数、锁键格式、内部函数/类名等）。
   - `docs/guide/api-interface-guide-maintenance.md`（本维护指南）面向**我方人员及 AI agent**，便于快速接手维护，**可含技术细节**（源码文件名、类名、表名、字段映射等）。
 - **权威性**：原《数据对接指引.pdf》已弃用，**以本 md 文档为准**。PDF 中 `GET /t_demand` 已由 `GET /api/v_demand/{demandno}` 替代。
 - **MRP 产物**：`DM/RS/SS/PL/MO/PO/PR` 由 APS 生成，外部系统不应自行产生，只读或由 APS 推送。
@@ -152,25 +152,25 @@ grep -nE '^class Accept' apps/io_api/schemas.py  # 定位类
 python3 -c "import ast; ast.parse(open('apps/io_api/routers.py').read()); print('语法OK')"
 
 # 2. 所有端点带 /api 前缀（不应有 /t_ /v_ 开头的不带前缀端点）
-grep -nE '`(GET|POST|PUT|DELETE) /(t_|v_)' docs/guide/api-interface-guide.md  # 应无输出
+grep -nE '`(GET|POST|PUT|DELETE) /(t_|v_)' static/help/resource/api-interface-guide.md  # 应无输出
 
 # 3. 无源码细节泄漏（以下均应无输出）
-grep -nE 'List\[Accept' docs/guide/api-interface-guide.md                  # DTO 源码类名
-grep -nE 'include_in_schema' docs/guide/api-interface-guide.md             # FastAPI 装饰器参数
-grep -nE ':\{db_name\}' docs/guide/api-interface-guide.md                  # 分布式锁键名格式
-grep -nE 'SupplyDeleteAll|SupplyConvert' docs/guide/api-interface-guide.md # 存储过程名
-grep -nE '视图' docs/guide/api-interface-guide.md                          # "视图"字样（全文禁用，附录以"数据源/严格关联"替代）
+grep -nE 'List\[Accept' static/help/resource/api-interface-guide.md                  # DTO 源码类名
+grep -nE 'include_in_schema' static/help/resource/api-interface-guide.md             # FastAPI 装饰器参数
+grep -nE ':\{db_name\}' static/help/resource/api-interface-guide.md                  # 分布式锁键名格式
+grep -nE 'SupplyDeleteAll|SupplyConvert' static/help/resource/api-interface-guide.md # 存储过程名
+grep -nE '视图' static/help/resource/api-interface-guide.md                          # "视图"字样（全文禁用，附录以"数据源/严格关联"替代）
 # PascalCase 数据库列名：仅限正文（〇~五章），附录「六、主数据关联与常见问题排障」合法使用表名/字段名
-sed -n '1,/^## 六、附录/p' docs/guide/api-interface-guide.md | grep -nE '\b(DemandNo|SupplyNo|MaterialNo|ItemNo|ProductNo|WorkCenter|MatVer)\b'
+sed -n '1,/^## 六、附录/p' static/help/resource/api-interface-guide.md | grep -nE '\b(DemandNo|SupplyNo|MaterialNo|ItemNo|ProductNo|WorkCenter|MatVer)\b'
 
 # 4. 接口详解中每个 #### 标题都有对应的 - **入参** 行
 # （接口数 == 入参行数）
-grep -cE '^#### ' docs/guide/api-interface-guide.md
-grep -cE '^- \*\*入参\*\*' docs/guide/api-interface-guide.md
+grep -cE '^#### ' static/help/resource/api-interface-guide.md
+grep -cE '^- \*\*入参\*\*' static/help/resource/api-interface-guide.md
 # 两者应相等
 
 # 5. 章节结构完整
-grep -nE '^## ' docs/guide/api-interface-guide.md
+grep -nE '^## ' static/help/resource/api-interface-guide.md
 # 应有：〇项目定位 / 一核心概念 / 二速查表 / 三接口详解 / 四DTO字段 / 五Agent决策指引 / 六附录(主数据关联与常见问题排障)
 ```
 
@@ -236,5 +236,5 @@ grep -nE '^\*\*方向\*\*' docs/guide/FieldMapping-*.md
 ---
 
 **最后更新**：2026-10-30
-**维护对象**：`docs/guide/api-interface-guide.md`
+**维护对象**：`static/help/resource/api-interface-guide.md`
 **本指南位置**：`docs/guide/api-interface-guide-maintenance.md`

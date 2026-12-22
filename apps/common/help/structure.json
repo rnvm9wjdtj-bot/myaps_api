@@ -40,10 +40,10 @@
                     },
                     {
                         "name": "数据对接指引",
-                        "url": "https://docs.qq.com/aio/DWGJBSXdMRHJnb1ZL",
+                        "url": "/static/help/md-viewer.html?md=/static/help/resource/api-interface-guide.md&title=数据对接指引",
                         "icon": "📄",
-                        "description": "数据对接指引文档",
-                        "updateAt": "2026-03-01"
+                        "description": "API 接口知识库：核心业务概念、场景速查表与接口详解",
+                        "updateAt": "2026-12-22"
                     },
                     {
                         "name": "接口规范",
