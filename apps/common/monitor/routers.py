@@ -3006,8 +3006,9 @@ async def deploy_bundle(request: Request):
                 )
             elif env["mode"] == "windows":
                 if env["windows_variant"] == "nssm":
-                    # NSSM 服务：用 shell=True 让 Windows 搜索 PATH 里的 nssm.exe
-                    subprocess.Popen("nssm restart MyAPS_API", shell=True)
+                    # NSSM 服务：nssm.exe 不在系统 PATH，需用项目内完整路径调用
+                    nssm_exe = str(BASE_DIR / "scripts" / "nssm.exe")
+                    subprocess.Popen([nssm_exe, "restart", "MyAPS_API"])
                 else:
                     # dev_run.bat：进程以非 0 退出码退出，由 bat 循环拉起（退出码 0 会被 bat 视为正常退出而终止循环）
                     os._exit(1)
