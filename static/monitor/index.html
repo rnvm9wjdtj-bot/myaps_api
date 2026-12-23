@@ -52,7 +52,10 @@
             <section class="card col-span-2">
                 <div class="card-header">
                     <h2 data-i18n="monitor.card.resource">资源使用</h2>
-                    <span class="badge" id="resource-badge">
+                    <span class="badge" id="resource-badge"
+                          style="cursor:pointer;"
+                          title="点击打开轻量运维页面"
+                          onclick="window.open('/static/monitor/om.html', '_blank')">
                         <span id="resource-badge-text" title="宿主机硬件配置及开机时刻">🖥️ --</span>
                         <span id="header-uptime" class="header-uptime" data-i18n-title="monitor.metric.uptime">
                             <span class="header-uptime-icon">🕐</span>

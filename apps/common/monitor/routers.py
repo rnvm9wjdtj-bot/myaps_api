@@ -750,6 +750,279 @@ async def get_environment():
     }
 
 
+# ---------------------------------------------------------------------------
+# 配置文件只读查看（config.html 使用）
+# 当前只做只读展示；后期扩展修改/上传/启停等运维功能时在此端点族下扩展
+# ---------------------------------------------------------------------------
+
+
+@router.get("/runtime-mode", tags=["om"])
+async def get_runtime_mode():
+    """
+    检测当前服务运行方式（docker / linux-script / windows-script）。
+    供 om.html 导航栏展示。
+    """
+    import os
+    import sys
+    import platform
+    from pathlib import Path
+
+    # 1) Docker 环境：容器内 /.dockerenv 文件存在，或 cgroup 含 docker
+    in_docker = Path("/.dockerenv").exists()
+    if not in_docker:
+        try:
+            cgroup = Path("/proc/1/cgroup").read_text(errors="ignore")
+            if "docker" in cgroup or "containerd" in cgroup:
+                in_docker = True
+        except Exception:
+            pass
+
+    # 2) Windows 环境（bat 脚本 dev_run.bat / simple_deploy.bat）
+    is_windows = sys.platform.startswith("win") or platform.system() == "Windows"
+
+    # 3) Linux 脚本（dev_server.sh）：端口 8001 + venv 内 gunicorn/uvicorn
+    #    与 docker 的区分：docker 已在 1) 命中；这里兜底 linux 直跑
+    is_linux_native = (not in_docker) and (not is_windows)
+
+    # 运行进程信息
+    pid = os.getpid()
+    process_name = "unknown"
+    try:
+        from globalobjects.logger import logger
+        process_name = "gunicorn" if "gunicorn" in " ".join(open(f"/proc/{pid}/cmdline", errors="ignore").read().split("\x00")) else "uvicorn"
+    except Exception:
+        process_name = "uvicorn/gunicorn"
+
+    if in_docker:
+        mode = "docker"
+        mode_label = "🐳 Docker"
+        hint = "docker-compose 容器化部署"
+    elif is_windows:
+        mode = "windows"
+        mode_label = "🪟 Windows"
+        hint = "dev_run.bat / simple_deploy.bat 脚本启动"
+    else:
+        mode = "linux"
+        mode_label = "🐧 Linux"
+        hint = "dev_server.sh 脚本启动"
+
+    return {
+        "success": True,
+        "data": {
+            "mode": mode,
+            "mode_label": mode_label,
+            "hint": hint,
+            "os": platform.system(),
+            "pid": pid,
+            "process": process_name,
+        },
+    }
+
+
+# 允许的文件种类白名单：kind -> 相对项目根的路径模板
+_CONFIG_FILE_KINDS = {
+    "env": {
+        "rel_path": ".env",
+        "lang": "bash",
+        "label": "环境变量 (.env)",
+    },
+    "project_json": {
+        # 路径在运行时按 PROJECT_DIR / PROJECT_JSON 拼接
+        "lang": "json",
+        "label": "项目 JSON",
+    },
+    "client_py": {
+        # 路径在运行时按 PROJECT_DIR 拼接
+        "lang": "python",
+        "label": "项目 client.py",
+    },
+}
+
+
+def _resolve_config_file_path(kind: str) -> "Path":
+    """把 kind 解析成绝对路径；越界或文件不存在时抛 HTTPException(404/400)。"""
+    from core.settings import BASE_DIR, PROJECT_DIR, PROJECT_JSON
+
+    spec = _CONFIG_FILE_KINDS.get(kind)
+    if spec is None:
+        raise HTTPException(status_code=400, detail=f"未知的文件种类: {kind}，可选: {list(_CONFIG_FILE_KINDS)}")
+
+    if kind == "env":
+        path = (BASE_DIR / ".env").resolve()
+    elif kind == "project_json":
+        if not PROJECT_DIR or not PROJECT_JSON:
+            raise HTTPException(status_code=500, detail="PROJECT_DIR / PROJECT_JSON 未配置，无法定位项目 JSON 文件")
+        # PROJECT_JSON 在 settings.py 已含 .json 后缀（如 "dev.json"），直接拼接即可
+        path = (BASE_DIR / "project_files" / PROJECT_DIR / PROJECT_JSON).resolve()
+    elif kind == "client_py":
+        if not PROJECT_DIR:
+            raise HTTPException(status_code=500, detail="PROJECT_DIR 未配置，无法定位 client.py")
+        path = (BASE_DIR / "project_files" / PROJECT_DIR / "client.py").resolve()
+    else:  # pragma: no cover
+        raise HTTPException(status_code=400, detail=f"未知的文件种类: {kind}")
+
+    # 越界校验：解析后路径必须仍在 BASE_DIR 之内，防穿越
+    try:
+        path.relative_to(BASE_DIR)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"非法路径: {path}")
+
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"文件不存在: {path}")
+
+    return path
+
+
+@router.get("/config-files/{kind}")
+async def get_config_file(kind: str):
+    """
+    读取配置文件内容（只读）。
+
+    kind:
+      - env           项目根 .env
+      - project_json  project_files/<PROJECT_DIR>/<PROJECT_JSON>.json （当前环境）
+      - client_py     project_files/<PROJECT_DIR>/client.py
+
+    返回: { kind, label, path, lang, size, mtime, content }
+    """
+    import os
+    from core.settings import BASE_DIR, PROJECT_DIR, PROJECT_JSON
+
+    spec = _CONFIG_FILE_KINDS.get(kind, {})
+    path = _resolve_config_file_path(kind)
+
+    stat = path.stat()
+    # 防止误读超大文件（>5MB），给前端明确错误
+    if stat.st_size > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"文件过大 ({stat.st_size} 字节)，超过 5MB 只读阈值")
+
+    content = path.read_text(encoding="utf-8", errors="replace")
+
+    return {
+        "kind": kind,
+        "label": spec.get("label", kind),
+        "path": str(path.relative_to(BASE_DIR)),
+        "abs_path": str(path),
+        "lang": spec.get("lang", "plain"),
+        "size": stat.st_size,
+        "mtime": int(stat.st_mtime),
+        "project_dir": PROJECT_DIR,
+        "project_json": PROJECT_JSON,
+        "content": content,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 配置文件编辑保存（按运行环境区分权限）
+# ---------------------------------------------------------------------------
+
+def _detect_docker() -> bool:
+    """检测当前是否运行在 Docker 容器内。"""
+    from pathlib import Path as _P
+    if _P("/.dockerenv").exists():
+        return True
+    try:
+        cgroup = _P("/proc/1/cgroup").read_text(errors="ignore")
+        return "docker" in cgroup or "containerd" in cgroup
+    except Exception:
+        return False
+
+
+# 各 kind 允许编辑的环境：
+#   docker 下允许全部（env / project_json / client_py）
+#   非 docker 下仅允许 env 和 project_json
+_EDITABLE_BY_ENV = {
+    "docker": {"env", "project_json", "client_py"},
+    "native": {"env", "project_json"},
+}
+
+
+@router.get("/config-editable/{kind}")
+async def get_config_editable(kind: str):
+    """返回当前环境下某 kind 是否允许编辑（供前端 disable 按钮 + tooltip）。"""
+    spec = _CONFIG_FILE_KINDS.get(kind)
+    if spec is None:
+        raise HTTPException(status_code=400, detail=f"未知的文件种类: {kind}")
+
+    in_docker = _detect_docker()
+    env_key = "docker" if in_docker else "native"
+    editable_kinds = _EDITABLE_BY_ENV.get(env_key, set())
+    editable = kind in editable_kinds
+
+    if not editable:
+        reason = ("当前非 Docker 环境，client.py 为 Git 托管代码，"
+                  "禁止通过运维页修改（请走 Git 提交流程）")
+    else:
+        reason = ""
+
+    return {
+        "kind": kind,
+        "editable": editable,
+        "in_docker": in_docker,
+        "reason": reason,
+    }
+
+
+@router.post("/config-files/{kind}")
+async def save_config_file(kind: str, request: "Request"):
+    """
+    保存配置文件内容（覆盖写）。
+    权限：docker 环境允许全部 kind；非 docker 仅允许 env / project_json。
+    请求体: { "content": "..." }
+    """
+    import os as _os
+    from core.settings import BASE_DIR, PROJECT_DIR, PROJECT_JSON
+
+    spec = _CONFIG_FILE_KINDS.get(kind)
+    if spec is None:
+        raise HTTPException(status_code=400, detail=f"未知的文件种类: {kind}")
+
+    # 权限校验
+    in_docker = _detect_docker()
+    env_key = "docker" if in_docker else "native"
+    editable_kinds = _EDITABLE_BY_ENV.get(env_key, set())
+    if kind not in editable_kinds:
+        raise HTTPException(
+            status_code=403,
+            detail=f"当前环境({'docker' if in_docker else 'native'})下不允许编辑 {kind}；"
+                   f"仅 {'/'.join(sorted(editable_kinds))} 可编辑"
+        )
+
+    # 解析请求体
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON")
+    content = body.get("content")
+    if content is None:
+        raise HTTPException(status_code=400, detail="缺少 content 字段")
+    if not isinstance(content, str):
+        raise HTTPException(status_code=400, detail="content 必须是字符串")
+
+    # 大小限制（写入不超过 2MB）
+    if len(content.encode("utf-8")) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="内容超过 2MB，拒绝写入")
+
+    path = _resolve_config_file_path(kind)
+
+    # 原子写：先写临时文件再 rename，避免半写状态
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    try:
+        tmp_path.write_text(content, encoding="utf-8")
+        _os.replace(str(tmp_path), str(path))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"写入失败: {e}")
+
+    stat = path.stat()
+    return {
+        "success": True,
+        "kind": kind,
+        "path": str(path.relative_to(BASE_DIR)),
+        "size": stat.st_size,
+        "mtime": int(stat.st_mtime),
+    }
+
+
 
 
 
@@ -2290,4 +2563,362 @@ async def restart_service(request: Request):
         status_code=200,
         content={"success": True, "cooldown_seconds": _RESTART_COOLDOWN}
     )
+
+
+# ============================================================
+# 轻量运维（om.html）：部署更新
+# ============================================================
+
+# 部署进度全局状态（供前端轮询）
+_deploy_progress = {
+    "active": False,        # 是否有部署进行中
+    "step": "idle",         # 当前步骤
+    "step_label": "",       # 当前步骤中文描述
+    "percent": 0,           # 完成百分比 0-100
+    "message": "",          # 附加信息
+    "done": False,          # 是否已结束
+    "success": None,        # 结束结果 True/False
+    "error": "",            # 错误信息
+}
+
+# 部署步骤定义（百分比分配）
+_BUNDLE_STEPS = [
+    ("verify", "校验 bundle 完整性", 10),
+    ("fetch", "拉取代码到本地", 40),
+    ("conflict_check", "检测合并冲突", 60),
+    ("merge", "合并代码", 80),
+    ("restart", "重启服务", 95),
+    ("finished", "完成", 100),
+]
+_DOCKER_STEPS = [
+    ("pull", "拉取镜像", 40),
+    ("update_env", "更新 .env 配置", 60),
+    ("recreate", "重建容器", 95),
+    ("finished", "完成", 100),
+]
+
+
+def _set_deploy_step(step_key: str, steps: list, message: str = ""):
+    """更新部署进度状态。"""
+    for i, (key, label, percent) in enumerate(steps):
+        if key == step_key:
+            _deploy_progress["active"] = True
+            _deploy_progress["step"] = step_key
+            _deploy_progress["step_label"] = label
+            _deploy_progress["percent"] = percent
+            _deploy_progress["message"] = message
+            break
+
+
+def _finish_deploy(success: bool, error: str = ""):
+    """标记部署结束。"""
+    _deploy_progress["active"] = False
+    _deploy_progress["done"] = True
+    _deploy_progress["success"] = success
+    _deploy_progress["error"] = error
+    if success:
+        _deploy_progress["percent"] = 100
+
+
+def _detect_runtime_env() -> dict:
+    """检测运行环境（docker / linux / windows），供部署端点复用。"""
+    import os
+    import sys
+    import platform
+    from pathlib import Path
+
+    in_docker = Path("/.dockerenv").exists()
+    if not in_docker:
+        try:
+            cgroup = Path("/proc/1/cgroup").read_text(errors="ignore")
+            if "docker" in cgroup or "containerd" in cgroup:
+                in_docker = True
+        except Exception:
+            pass
+
+    is_windows = sys.platform.startswith("win") or platform.system() == "Windows"
+
+    # Windows 下进一步区分 NSSM 服务（simple_deploy.bat）还是 bat 前台（dev_run.bat）
+    windows_variant = None
+    if is_windows:
+        try:
+            import subprocess
+            r = subprocess.run(
+                ["sc", "query", "MyAPS_API"],
+                capture_output=True, text=True, timeout=5,
+            )
+            windows_variant = "nssm" if r.returncode == 0 else "dev_bat"
+        except Exception:
+            windows_variant = "dev_bat"
+
+    if in_docker:
+        mode = "docker"
+    elif is_windows:
+        mode = "windows"
+    else:
+        mode = "linux"
+
+    return {
+        "mode": mode,
+        "windows_variant": windows_variant,
+        "pid": os.getpid(),
+        "is_windows": is_windows,
+    }
+
+
+@router.get("/deploy/current", tags=["om"])
+async def deploy_current():
+    """
+    返回当前部署状态：运行环境 + git 版本（非 docker）/ 当前镜像 tag（docker）。
+    供 om.html「🚀 部署更新」页签展示。
+    """
+    from core.settings import BASE_DIR
+
+    env = _detect_runtime_env()
+    data = {
+        "mode": env["mode"],
+        "windows_variant": env["windows_variant"],
+    }
+
+    if env["mode"] == "docker":
+        # Docker 场景：读取当前 DOCKER_IMAGE 环境变量（由 docker-compose.yml 注入）
+        import os
+        data["docker_image"] = os.environ.get("DOCKER_IMAGE", "")
+        # 检测容器内是否有 docker CLI + sock（决定能否全自动）
+        import shutil
+        data["docker_cli_available"] = bool(shutil.which("docker"))
+        data["docker_sock_available"] = __import__("pathlib").Path("/var/run/docker.sock").exists()
+    else:
+        # Linux/Windows 场景：读取 git 版本
+        import subprocess
+        try:
+            r = subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                capture_output=True, text=True, cwd=str(BASE_DIR), timeout=5,
+            )
+            data["git_version"] = r.stdout.strip() if r.returncode == 0 else "unknown"
+        except Exception:
+            data["git_version"] = "unknown"
+
+    return {"success": True, "data": data}
+
+
+@router.get("/deploy/status", tags=["om"])
+async def deploy_status():
+    """返回部署进度状态，供前端轮询。"""
+    return {"success": True, "data": dict(_deploy_progress)}
+
+
+@router.post("/deploy/bundle", tags=["om"])
+async def deploy_bundle(request: Request):
+    """
+    接收 git bundle 文件，执行：verify → fetch → merge-tree 试合并 → 无冲突才 merge → 重启。
+    仅 Linux / Windows 场景可用（Docker 无 .git 目录）。
+    """
+    import os
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from core.settings import BASE_DIR
+
+    env = _detect_runtime_env()
+    if env["mode"] == "docker":
+        raise HTTPException(status_code=400, detail="Docker 场景不支持 bundle 更新，请使用镜像拉取")
+
+    # 读取上传文件
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="未收到文件内容")
+    if len(body) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="bundle 文件超过 50MB 限制")
+
+    # 写入临时文件
+    tmp_bundle = BASE_DIR / "storage" / "tmp_deploy.bundle"
+    tmp_bundle.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        tmp_bundle.write_bytes(body)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"写入临时文件失败: {e}")
+
+    def _git(args: list, timeout: int = 30):
+        """执行 git 命令，返回 (returncode, stdout, stderr)。"""
+        return subprocess.run(
+            ["git"] + args,
+            capture_output=True, text=True, cwd=str(BASE_DIR), timeout=timeout,
+        )
+
+    # 重置进度状态
+    _deploy_progress["done"] = False
+    _deploy_progress["success"] = None
+    _deploy_progress["error"] = ""
+
+    try:
+        # 1) 完整性校验
+        _set_deploy_step("verify", _BUNDLE_STEPS)
+        r = _git(["bundle", "verify", str(tmp_bundle)])
+        if r.returncode != 0:
+            _finish_deploy(False, f"bundle 校验失败: {r.stderr.strip()}")
+            raise HTTPException(status_code=400, detail=f"bundle 校验失败: {r.stderr.strip()}")
+
+        # 2) fetch 到 FETCH_HEAD（不动工作区）
+        _set_deploy_step("fetch", _BUNDLE_STEPS)
+        r = _git(["fetch", str(tmp_bundle), "master"], timeout=120)
+        if r.returncode != 0:
+            _finish_deploy(False, f"git fetch 失败: {r.stderr.strip()}")
+            raise HTTPException(status_code=400, detail=f"git fetch 失败: {r.stderr.strip()}")
+
+        # 3) 试合并检测冲突
+        _set_deploy_step("conflict_check", _BUNDLE_STEPS)
+        head = _git(["rev-parse", "HEAD"]).stdout.strip()
+        merge_result = _git(["merge-tree", head, "FETCH_HEAD"])
+        if "<<<<<<<" in merge_result.stdout:
+            _finish_deploy(False, "检测到合并冲突，已中止")
+            raise HTTPException(status_code=409, detail="检测到合并冲突，已中止，请人工处理")
+
+        # 4) 执行合并
+        _set_deploy_step("merge", _BUNDLE_STEPS)
+        r = _git(["merge", "FETCH_HEAD", "--no-edit"])
+        if r.returncode != 0:
+            _finish_deploy(False, f"git merge 失败: {r.stderr.strip()}")
+            raise HTTPException(status_code=400, detail=f"git merge 失败: {r.stderr.strip()}")
+
+        new_version = _git(["rev-parse", "--short", "HEAD"]).stdout.strip()
+        _set_deploy_step("restart", _BUNDLE_STEPS, f"新版本 {new_version}")
+    finally:
+        # 清理临时文件
+        try:
+            tmp_bundle.unlink()
+        except Exception:
+            pass
+
+    # 5) 触发重启（延迟 0.5s，先返回响应）
+    async def _restart_after_deploy():
+        await asyncio.sleep(0.5)
+        try:
+            if env["mode"] == "linux":
+                # Linux sh：调用 dev_server.sh restart
+                subprocess.Popen(
+                    ["bash", str(BASE_DIR / "scripts" / "dev_server.sh"), "restart"],
+                    cwd=str(BASE_DIR),
+                )
+            elif env["mode"] == "windows":
+                if env["windows_variant"] == "nssm":
+                    # NSSM 服务
+                    subprocess.Popen(["nssm", "restart", "MyAPS_API"])
+                else:
+                    # dev_run.bat：进程退出由 bat 循环拉起
+                    os._exit(0)
+        except Exception as e:
+            logger.fail("部署重启", "restart", str(e))
+
+    asyncio.create_task(_restart_after_deploy())
+
+    return {
+        "success": True,
+        "message": f"代码已更新到 {new_version}，正在重启服务...",
+        "data": {"new_version": new_version},
+    }
+
+
+@router.post("/deploy/docker", tags=["om"])
+async def deploy_docker(request: Request):
+    """
+    Docker 场景：输入镜像 tag → 拉取 → 改 .env DOCKER_IMAGE → docker-compose up -d --no-deps app。
+    容器内无 docker CLI / sock 时降级为指引文本。
+    """
+    import os
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from core.settings import BASE_DIR
+
+    env = _detect_runtime_env()
+    if env["mode"] != "docker":
+        raise HTTPException(status_code=400, detail="当前环境非 Docker，请勿使用此端点")
+
+    # 解析请求体
+    try:
+        body = await request.json()
+        tag = body.get("tag", "").strip()
+    except Exception:
+        tag = ""
+
+    if not tag:
+        raise HTTPException(status_code=400, detail="请提供镜像 tag")
+
+    # tag 白名单校验（防注入）
+    if not re.match(r"^[A-Za-z0-9._\-:/]+$", tag):
+        raise HTTPException(status_code=400, detail="tag 包含非法字符")
+
+    # 检测 docker CLI + sock
+    if not shutil.which("docker") or not Path("/var/run/docker.sock").exists():
+        # 降级：返回手动指引
+        current_image = os.environ.get("DOCKER_IMAGE", "")
+        if not current_image:
+            raise HTTPException(status_code=500, detail="未配置 DOCKER_IMAGE 环境变量，无法生成手动指引")
+        return {
+            "success": True,
+            "auto_available": False,
+            "manual_command": (
+                f"docker pull {current_image.split(':')[0]}:{tag} && "
+                f"DOCKER_IMAGE={current_image.split(':')[0]}:{tag} docker-compose up -d --no-deps app"
+            ),
+        }
+
+    # 全自动流程
+    # 重置进度状态
+    _deploy_progress["done"] = False
+    _deploy_progress["success"] = None
+    _deploy_progress["error"] = ""
+
+    try:
+        # 1) 拉取镜像
+        _set_deploy_step("pull", _DOCKER_STEPS)
+        current_image = os.environ.get("DOCKER_IMAGE", "")
+        if not current_image:
+            _finish_deploy(False, "未配置 DOCKER_IMAGE 环境变量")
+            raise HTTPException(status_code=500, detail="未配置 DOCKER_IMAGE 环境变量，请检查 docker-compose.yml")
+        registry = current_image.rsplit(":", 1)[0]  # 去掉旧 tag
+        new_image = f"{registry}:{tag}"
+
+        r = subprocess.run(
+            ["docker", "pull", new_image],
+            capture_output=True, text=True, timeout=300,
+        )
+        if r.returncode != 0:
+            _finish_deploy(False, f"镜像拉取失败: {r.stderr.strip()}")
+            raise HTTPException(status_code=500, detail=f"镜像拉取失败: {r.stderr.strip()}")
+
+        # 2) 修改 .env 中的 DOCKER_IMAGE
+        _set_deploy_step("update_env", _DOCKER_STEPS)
+        env_path = BASE_DIR / ".env"
+        if env_path.is_file():
+            env_content = env_path.read_text()
+            if "DOCKER_IMAGE=" in env_content:
+                env_content = re.sub(r"^DOCKER_IMAGE=.*$", f"DOCKER_IMAGE={new_image}",
+                                     env_content, flags=re.MULTILINE)
+            else:
+                env_content += f"\nDOCKER_IMAGE={new_image}\n"
+            env_path.write_text(env_content)
+
+        # 3) 重建容器
+        _set_deploy_step("recreate", _DOCKER_STEPS, new_image)
+        subprocess.Popen(
+            ["docker-compose", "up", "-d", "--no-deps", "app"],
+            cwd=str(BASE_DIR),
+            env={**os.environ, "DOCKER_IMAGE": new_image},
+        )
+        _finish_deploy(True)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"部署失败: {e}")
+
+    return {
+        "success": True,
+        "auto_available": True,
+        "message": f"镜像已拉取 ({new_image})，容器正在重建...",
+        "data": {"new_image": new_image},
+    }
 

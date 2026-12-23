@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MyAPI 轻量运维</title>
+    <link rel="icon" type="image/svg+xml" href="/static/monitor/favicon.svg">
+    <link rel="stylesheet" href="/static/monitor/lib/prism.min.css">
+    <script src="/static/monitor/lib/prism.min.js"></script>
+    <script src="/static/monitor/lib/prism-bash.min.js"></script>
+    <script src="/static/monitor/lib/prism-python.min.js"></script>
+    <script src="/static/monitor/lib/prism-json.min.js"></script>
+    <script src="/static/monitor/lib/prism-sql.min.js"></script>
+    <style>
+        /* ============================================================
+           轻量运维页 - 独立样式（不再引用 monitor.css）
+           仅保留与监控主页一致的导航视觉风格（渐变蓝 header）
+           ============================================================ */
+        * { box-sizing: border-box; }
+        html, body { margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background-color: #f3f4f8;
+            color: #1f2937;
+            line-height: 1.6;
+        }
+        .container {
+            max-width: 90%;
+            margin: 0 auto;
+            padding: 20px;
+        }
+
+        /* ---------- Header / 导航（与监控主页风格一致） ---------- */
+        .header {
+            position: sticky;
+            top: 0;
+            z-index: 100;
+            background: linear-gradient(135deg, #1d4ed8 0%, #0f2f6f 55%, #0b1220 100%);
+            padding: 20px 24px;
+            border-radius: 8px;
+            box-shadow: 0 4px 16px rgba(11, 18, 32, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+            margin-bottom: 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 16px;
+        }
+        .nav-menu {
+            display: flex;
+            gap: 6px;
+            align-items: center;
+        }
+        .nav-item {
+            padding: 8px 16px;
+            text-decoration: none;
+            color: rgba(226, 232, 240, 0.85);
+            border-radius: 6px;
+            font-size: 14px;
+            font-weight: 500;
+            transition: all 0.25s ease;
+            border-bottom: 2px solid transparent;
+            cursor: pointer;
+            user-select: none;
+        }
+        .nav-item:hover {
+            color: #ffffff;
+            background: rgba(255, 255, 255, 0.12);
+        }
+        .nav-item.active {
+            color: #ffffff;
+            background: rgba(255, 255, 255, 0.18);
+            border-bottom-color: #67e8f9;
+            box-shadow: inset 0 -2px 0 #67e8f9;
+        }
+        .nav-divider {
+            color: rgba(255,255,255,0.3);
+            padding: 0 6px;
+            user-select: none;
+        }
+        .header-info {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            color: #e2e8f0;
+            font-size: 13px;
+        }
+        .header-info .badge {
+            background: rgba(255,255,255,0.12);
+            color: #e2e8f0;
+            padding: 4px 10px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-family: Consolas, monospace;
+        }
+        .header-info .btn {
+            padding: 6px 14px;
+            border: none;
+            border-radius: 6px;
+            font-size: 13px;
+            cursor: pointer;
+            font-weight: 500;
+        }
+        .header-info .btn-primary {
+            background: #10b981;
+            color: white;
+        }
+        .header-info .btn-primary:hover { background: #059669; }
+
+        /* ---------- 主内容：撑满 container 宽度 ---------- */
+        .main-content {
+            width: 100%;
+        }
+        .viewer-card {
+            background: #fff;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+            overflow: hidden;
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* ---------- 文件元信息条（暗色，与代码块呼应） ---------- */
+        .config-meta {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 8px 16px;
+            background: #21252b;
+            color: #5c6370;
+            font-size: 12px;
+            font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+            border-bottom: 1px solid #181a1f;
+        }
+        .config-meta .meta-path { color: #abb2bf; font-weight: 500; }
+        .config-meta .meta-actions { display: flex; gap: 8px; align-items: center; }
+        .config-meta button {
+            background: #282c34;
+            border: 1px solid #4b5263;
+            color: #abb2bf;
+            padding: 3px 10px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 12px;
+            font-family: inherit;
+        }
+        .config-meta button:hover { background: #3a3f4b; border-color: #6b7280; color: #fff; }
+
+        /* ---------- One Dark 代码块（深色底 + 浅色文字） ---------- */
+        .config-viewer pre[class*="language-"],
+        .config-viewer code[class*="language-"] {
+            background: #282c34 !important;
+            color: #abb2bf !important;
+            text-shadow: none !important;
+            padding: 16px 20px;
+            margin: 0;
+            font-size: 13px;
+            line-height: 1.6;
+            min-height: 400px;
+            max-height: calc(100vh - 200px);
+            border-radius: 0;
+            overflow: auto;
+            tab-size: 4;
+            font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+            white-space: pre;
+            word-wrap: normal;
+        }
+        .config-viewer code[class*="language-"] {
+            padding: 0;
+            background: transparent !important;
+            white-space: pre;
+        }
+        .config-viewer pre[class*="language-"] ::-webkit-scrollbar { width: 10px; height: 10px; }
+        .config-viewer pre[class*="language-"] ::-webkit-scrollbar-thumb { background: #4b5263; border-radius: 5px; }
+        .config-viewer pre[class*="language-"] ::-webkit-scrollbar-track { background: #21252b; }
+
+        /* 关键：禁用 prism 默认的白色 text-shadow 光晕 */
+        .config-viewer .token,
+        .config-viewer code[class*="language-"] *,
+        .config-viewer pre[class*="language-"] * {
+            text-shadow: none !important;
+        }
+
+        /* 编辑模式：textarea 填满 wrapper 自己滚；highlight 用 transform 跟随 */
+        .editor-wrapper {
+            position: relative;
+            background: #282c34;
+            height: calc(100vh - 200px);
+            overflow: hidden;         /* wrapper 不滚，只裁剪 */
+        }
+        .editor-highlight {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            margin: 0;
+            padding: 16px 20px;
+            font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+            font-size: 13px;
+            line-height: 1.6;
+            tab-size: 4;
+            white-space: pre;
+            word-wrap: normal;
+            background: transparent;
+            color: transparent;
+            pointer-events: none;
+            overflow: hidden;
+            box-sizing: border-box;
+            scrollbar-width: none;
+        }
+        .editor-highlight::-webkit-scrollbar { display: none; }
+        .editor-highlight code {
+            font-family: inherit;
+            font-size: inherit;
+            line-height: inherit;
+            tab-size: inherit;
+            background: transparent;
+            text-shadow: none !important;
+            display: block;
+        }
+        #config-editor {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;            /* 填满 wrapper，自己滚 */
+            margin: 0;
+            padding: 16px 20px;
+            background: transparent;
+            color: #abb2bf;          /* 真实浅色文字，不透明，保证任何情况都可见 */
+            caret-color: #e06c75;    /* 光标用醒目的红粉色 */
+            border: none;
+            outline: none;
+            font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+            font-size: 13px;
+            line-height: 1.6;
+            tab-size: 4;
+            white-space: pre;
+            overflow: auto;          /* textarea 唯一滚动条 */
+            resize: none;
+            box-sizing: border-box;
+            z-index: 2;              /* textarea 在上层 */
+        }
+        #config-editor::-webkit-scrollbar { width: 10px; height: 10px; }
+        #config-editor::-webkit-scrollbar-thumb { background: #4b5263; border-radius: 5px; }
+        #config-editor::-webkit-scrollbar-track { background: #21252b; }
+        /* 选区用半透明蓝色，不遮挡底层彩色高亮 */
+        #config-editor::selection { background: rgba(97,175,239,0.3); }
+        #config-editor::-moz-selection { background: rgba(97,175,239,0.3); }
+
+        /* 编辑按钮禁用态 */
+        #btn-edit:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+
+        /* One Dark 配色（与 Atom / VS Code One Dark 主题一致） */
+        .config-viewer .token.comment,
+        .config-viewer .token.prolog,
+        .config-viewer .token.doctype,
+        .config-viewer .token.cdata { color: #5c6370; font-style: italic; }
+        .config-viewer .token.punctuation { color: #abb2bf; }
+        .config-viewer .token.property,
+        .config-viewer .token.tag,
+        .config-viewer .token.boolean,
+        .config-viewer .token.number,
+        .config-viewer .token.constant,
+        .config-viewer .token.symbol,
+        .config-viewer .token.deleted { color: #d19a66; }
+        .config-viewer .token.selector,
+        .config-viewer .token.attr-name,
+        .config-viewer .token.string,
+        .config-viewer .token.char,
+        .config-viewer .token.builtin,
+        .config-viewer .token.inserted { color: #98c379; }
+        .config-viewer .token.operator,
+        .config-viewer .token.entity,
+        .config-viewer .token.url,
+        .config-viewer .language-css .token.string,
+        .config-viewer .style .token.string { color: #56b6c2; background: transparent; }
+        .config-viewer .token.atrule,
+        .config-viewer .token.attr-value,
+        .config-viewer .token.keyword { color: #c678dd; }
+        .config-viewer .token.function,
+        .config-viewer .token.class-name { color: #61afef; }
+        .config-viewer .token.regex,
+        .config-viewer .token.important,
+        .config-viewer .token.variable { color: #e06c75; }
+
+        /* ---------- 占位 / 错误态（与代码块同底色） ---------- */
+        .config-placeholder,
+        .config-error {
+            padding: 60px 20px;
+            text-align: center;
+            background: #282c34;
+            min-height: 400px;
+            font-size: 14px;
+            font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+        }
+        .config-placeholder { color: #5c6370; }
+        .config-error { color: #e06c75; }
+
+        /* 部署更新页签 */
+        .deploy-panel { padding: 24px 28px; }
+        .deploy-status { font-size: 14px; color: #828997; margin-bottom: 20px; }
+        .deploy-block { margin-bottom: 28px; padding: 16px 18px; border: 1px solid #3e4451; border-radius: 6px; transition: opacity .2s; }
+        .deploy-block.disabled { opacity: 0.4; pointer-events: none; filter: grayscale(0.6); border-style: dashed; }
+        .deploy-block.disabled::before {
+            content: attr(data-disabled-hint);
+            display: block; margin-bottom: 8px; font-size: 12px; color: #d19a66; font-family: monospace;
+        }
+        .deploy-block h3 { margin: 0 0 12px; font-size: 18px; color: #abb2bf; cursor: help; }
+        .deploy-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+        .deploy-row label { color: #5c6370; font-size: 13px; white-space: nowrap; }
+        .deploy-value { color: #61afef; font-family: monospace; font-size: 13px; }
+        .deploy-input {
+            flex: 1; max-width: 320px; padding: 6px 10px; border: 1px solid #3e4451;
+            border-radius: 4px; background: #282c34; color: #abb2bf; font-size: 13px;
+        }
+        .deploy-btn {
+            padding: 6px 14px; border: none; border-radius: 4px; cursor: pointer;
+            background: #61afef; color: #282c34; font-size: 13px; font-weight: 600;
+        }
+        .deploy-btn:hover { background: #82c8ff; }
+        .deploy-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .deploy-hint {
+            margin-top: 12px; padding: 10px 14px; border-radius: 4px;
+            background: #21252b; border: 1px solid #3e4451;
+            color: #d19a66; font-size: 12px; font-family: monospace; line-height: 1.6;
+        }
+        .deploy-result {
+            margin-top: 16px; padding: 12px 16px; border-radius: 4px;
+            font-size: 13px; line-height: 1.6;
+        }
+        .deploy-result.success { background: #2c3528; border: 1px solid #4b7a3e; color: #98c379; }
+        .deploy-result.error { background: #3a282c; border: 1px solid #8a3a4a; color: #e06c75; }
+        .deploy-nav-tab { border-bottom-color: transparent; }
+        .deploy-nav-tab.active { border-bottom-color: #4a9eff; }
+
+        /* 部署进度模态框 */
+        .deploy-modal-overlay {
+            position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+            display: flex; align-items: center; justify-content: center; z-index: 9999;
+        }
+        .deploy-modal-box {
+            background: #282c34; border: 1px solid #3e4451; border-radius: 8px;
+            padding: 28px 32px; width: 420px; max-width: 90vw;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+        }
+        .deploy-modal-title { font-size: 16px; font-weight: 600; color: #abb2bf; margin-bottom: 16px; }
+        .deploy-modal-step { font-size: 14px; color: #61afef; margin-bottom: 12px; }
+        .deploy-modal-bar-wrap {
+            background: #21252b; border-radius: 4px; height: 10px; overflow: hidden; margin-bottom: 8px;
+        }
+        .deploy-modal-bar {
+            background: linear-gradient(90deg, #61afef, #98c379); height: 100%;
+            border-radius: 4px; transition: width 0.4s ease;
+        }
+        .deploy-modal-bar.error { background: #e06c75; }
+        .deploy-modal-percent { font-size: 12px; color: #5c6370; text-align: right; margin-bottom: 8px; }
+        .deploy-modal-message { font-size: 12px; color: #828997; font-family: monospace; line-height: 1.5; min-height: 18px; }
+        .deploy-modal-close {
+            margin-top: 16px; padding: 8px 20px; border: none; border-radius: 4px;
+            background: #61afef; color: #282c34; font-size: 13px; font-weight: 600; cursor: pointer;
+            width: 100%;
+        }
+        .deploy-modal-close:hover { background: #82c8ff; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header class="header">
+            <nav class="nav-menu">
+                <a href="#" class="nav-item config-nav-tab active" data-kind="env">🌐 环境变量</a>
+                <a href="#" class="nav-item config-nav-tab" data-kind="project_json">📄 项目 JSON</a>
+                <a href="#" class="nav-item config-nav-tab" data-kind="client_py">👑 项目 client.py</a>
+                <a href="#" class="nav-item deploy-nav-tab" data-kind="deploy">🚀 部署更新</a>
+            </nav>
+            <div class="header-info">
+                <span class="badge" id="runtime-badge" title="当前运行方式">检测中…</span>
+                <span class="badge" id="config-badge-text" title="当前 PROJECT_DIR / PROJECT_JSON">--</span>
+            </div>
+        </header>
+
+        <main class="main-content">
+            <section class="viewer-card" id="config-card">
+                <div class="config-viewer">
+                    <div class="config-meta" id="config-meta" style="display:none;">
+                        <span class="meta-path" id="meta-path">--</span>
+                        <div class="meta-actions">
+                            <span id="meta-info">--</span>
+                            <button onclick="copyCurrentContent()">📋 复制</button>
+                            <button onclick="reloadCurrentTab()">🔄 重新加载</button>
+                            <button id="btn-edit" onclick="toggleEditMode()">🔓 编辑</button>
+                            <button id="btn-save" onclick="saveCurrentContent()" style="display:none;">💾 保存</button>
+                        </div>
+                    </div>
+                    <pre class="config-placeholder" id="config-content">点击上方页签加载配置文件…</pre>
+                    <div class="editor-wrapper" id="editor-wrapper" style="display:none;">
+                        <pre class="editor-highlight" id="editor-highlight"><code id="editor-code" class="language-bash"></code></pre>
+                        <textarea id="config-editor" spellcheck="false" wrap="off"></textarea>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 🚀 部署更新页签 -->
+            <section class="viewer-card" id="deploy-card" style="display:none;">
+                <div class="deploy-panel">
+                    <!-- Docker 场景：镜像 tag 表单 -->
+                    <div class="deploy-block" id="docker-block">
+                        <h3 title="输入新镜像 tag（如 v1.2.3 或 master），点击按钮后自动拉取镜像并重建容器。容器无 docker 权限时将显示手动操作指引。">🐳 镜像更新</h3>
+                        <div class="deploy-row">
+                            <label>当前镜像：</label>
+                            <span id="docker-current-image" class="deploy-value">--</span>
+                        </div>
+                        <div class="deploy-row">
+                            <input type="text" id="docker-tag-input" placeholder="输入新镜像 tag（如 v1.2.3）" class="deploy-input">
+                            <button onclick="deployDocker()" class="deploy-btn">🚀 拉取并重建</button>
+                        </div>
+                        <div class="deploy-hint" id="docker-manual-hint" style="display:none;"></div>
+                    </div>
+
+                    <!-- Linux/Windows 场景：bundle 上传 -->
+                    <div class="deploy-block" id="bundle-block">
+                        <h3 title="选择 git bundle 文件（git bundle create 生成的标准 master 分支包），上传后自动执行 verify → fetch → 冲突检测 → merge → 重启服务。存在冲突时会中止，不强制对齐。">📦 Bundle 更新</h3>
+                        <div class="deploy-row">
+                            <label>当前版本：</label>
+                            <span id="bundle-current-version" class="deploy-value">--</span>
+                        </div>
+                        <div class="deploy-row">
+                            <input type="file" id="bundle-file-input" accept=".bundle" class="deploy-input">
+                            <button onclick="deployBundle()" class="deploy-btn">📦 上传并重启</button>
+                        </div>
+                    </div>
+
+                    <!-- 部署结果 -->
+                    <div class="deploy-result" id="deploy-result" style="display:none;"></div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- 部署进度模态框 -->
+    <div class="deploy-modal-overlay" id="deploy-modal" style="display:none;">
+        <div class="deploy-modal-box">
+            <div class="deploy-modal-title">🚀 部署进度</div>
+            <div class="deploy-modal-step" id="deploy-modal-step">准备中…</div>
+            <div class="deploy-modal-bar-wrap">
+                <div class="deploy-modal-bar" id="deploy-modal-bar" style="width: 0%"></div>
+            </div>
+            <div class="deploy-modal-percent" id="deploy-modal-percent">0%</div>
+            <div class="deploy-modal-message" id="deploy-modal-message"></div>
+            <button class="deploy-modal-close" id="deploy-modal-close" style="display:none;" onclick="closeDeployModal()">关闭</button>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = '/monitor/api';
+        const LANG_CLASS = { bash: 'language-bash', json: 'language-json', python: 'language-python' };
+        let currentKind = 'env';
+        let currentContent = '';
+        let currentLang = 'plain';
+        let editing = false;
+        let editableInfo = { editable: false, reason: '' };
+
+        // 初始化：根据后端环境信息显示当前 PROJECT_DIR/PROJECT_JSON
+        async function initEnvInfo() {
+            try {
+                const resp = await fetch(`${API_BASE}/env`);
+                if (!resp.ok) return;
+                const env = await resp.json();
+                document.getElementById('config-badge-text').textContent =
+                    `${env.project_dir} / ${env.project_json}`;
+            } catch (e) { /* 忽略 */ }
+        }
+
+        // 检测当前运行方式（docker / linux / windows）
+        async function initRuntimeBadge() {
+            try {
+                const resp = await fetch('/monitor/api/runtime-mode');
+                if (!resp.ok) return;
+                const result = await resp.json();
+                if (result.success) {
+                    const d = result.data;
+                    const badge = document.getElementById('runtime-badge');
+                    badge.textContent = `${d.mode_label} · ${d.process}`;
+                    badge.title = `${d.hint}\nOS: ${d.os} · PID: ${d.pid}`;
+                }
+            } catch (e) {
+                document.getElementById('runtime-badge').textContent = '❓ 未知';
+            }
+        }
+
+        // 页签切换
+        document.querySelectorAll('.config-nav-tab, .deploy-nav-tab').forEach(tab => {
+            tab.addEventListener('click', (e) => {
+                e.preventDefault();
+                const kind = tab.dataset.kind;
+
+                // 所有页签取消 active
+                document.querySelectorAll('.config-nav-tab, .deploy-nav-tab').forEach(t => t.classList.remove('active'));
+                tab.classList.add('active');
+
+                if (kind === 'deploy') {
+                    // 切换到部署页签
+                    document.getElementById('config-card').style.display = 'none';
+                    document.getElementById('deploy-card').style.display = '';
+                    loadDeployInfo();
+                } else {
+                    // 切换回配置文件页签
+                    document.getElementById('deploy-card').style.display = 'none';
+                    document.getElementById('config-card').style.display = '';
+                    currentKind = kind;
+                    editing = false;
+                    applyViewMode();
+                    loadConfig(currentKind);
+                }
+            });
+        });
+
+        async function loadConfig(kind) {
+            const pre = document.getElementById('config-content');
+            pre.className = 'config-placeholder';
+            pre.textContent = '加载中…';
+            document.getElementById('config-meta').style.display = 'none';
+
+            try {
+                // 并行拉取文件内容 + 编辑权限
+                const [fileResp, editResp] = await Promise.all([
+                    fetch(`${API_BASE}/config-files/${kind}`),
+                    fetch(`${API_BASE}/config-editable/${kind}`),
+                ]);
+                if (!fileResp.ok) {
+                    const err = await fileResp.json().catch(() => ({}));
+                    pre.className = 'config-error';
+                    pre.textContent = `❌ 加载失败 (${fileResp.status}): ${err.detail || fileResp.statusText}`;
+                    return;
+                }
+                const data = await fileResp.json();
+                currentContent = data.content || '';
+                currentLang = data.lang || 'plain';
+
+                // 编辑权限
+                if (editResp.ok) {
+                    editableInfo = await editResp.json();
+                } else {
+                    editableInfo = { editable: false, reason: '权限接口不可用' };
+                }
+                applyEditButton();
+
+                // 渲染
+                pre.className = '';
+                pre.innerHTML = '';
+                const codeEl = document.createElement('code');
+                codeEl.className = LANG_CLASS[currentLang] || 'language-bash';
+                codeEl.textContent = currentContent;
+                pre.appendChild(codeEl);
+                Prism.highlightElement(codeEl);
+
+                // 元信息
+                document.getElementById('meta-path').textContent = data.path;
+                const sizeKb = (data.size / 1024).toFixed(1);
+                const mtime = new Date(data.mtime * 1000).toLocaleString('zh-CN');
+                document.getElementById('meta-info').textContent = `${sizeKb} KB · 修改于 ${mtime}`;
+                document.getElementById('config-meta').style.display = 'flex';
+
+                // 同步 textarea 内容（进入编辑模式时使用）
+                document.getElementById('config-editor').value = currentContent;
+            } catch (e) {
+                pre.className = 'config-error';
+                pre.textContent = `❌ 网络错误: ${e.message}`;
+            }
+        }
+
+        // 编辑按钮状态（禁用 + tooltip）
+        function applyEditButton() {
+            const btn = document.getElementById('btn-edit');
+            btn.disabled = !editableInfo.editable;
+            btn.title = editableInfo.editable ? '点击进入编辑模式' : (editableInfo.reason || '当前环境不允许编辑');
+            btn.textContent = editing ? '↩️ 放弃更改' : '🔓 编辑';
+        }
+
+        // 切换查看/编辑视图
+        function applyViewMode() {
+            const pre = document.getElementById('config-content');
+            const wrapper = document.getElementById('editor-wrapper');
+            const ta = document.getElementById('config-editor');
+            const btnSave = document.getElementById('btn-save');
+            if (editing) {
+                pre.style.display = 'none';
+                wrapper.style.display = 'block';
+                ta.value = currentContent;
+                renderHighlight(currentContent);
+                btnSave.style.display = 'inline-block';
+                // 光标移到末尾，不自动全选（避免蓝色选区遮罩）
+                ta.setSelectionRange(ta.value.length, ta.value.length);
+                ta.focus({ preventScroll: true });
+            } else {
+                pre.style.display = '';
+                wrapper.style.display = 'none';
+                btnSave.style.display = 'none';
+            }
+            applyEditButton();
+        }
+
+        // 渲染高亮层（与 textarea 内容同步）
+        function renderHighlight(content) {
+            const codeEl = document.getElementById('editor-code');
+            codeEl.className = LANG_CLASS[currentLang] || 'language-bash';
+            codeEl.textContent = content;
+            Prism.highlightElement(codeEl);
+        }
+
+        // textarea 输入时实时更新高亮层
+        document.addEventListener('input', (e) => {
+            if (e.target.id !== 'config-editor') return;
+            renderHighlight(e.target.value);
+        });
+
+        // textarea 滚动时，高亮层用 transform 跟随（保持彩色代码对齐）
+        document.addEventListener('scroll', (e) => {
+            if (e.target.id !== 'config-editor') return;
+            const hl = document.getElementById('editor-highlight');
+            hl.style.transform = `translate(${-e.target.scrollLeft}px, ${-e.target.scrollTop}px)`;
+        }, true);
+
+        function toggleEditMode() {
+            if (!editableInfo.editable) return;
+            if (editing) {
+                // 放弃更改前提示（如果 textarea 内容有改动）
+                const ta = document.getElementById('config-editor');
+                if (ta.value !== currentContent) {
+                    if (!confirm('放弃未保存的更改？\n（将恢复到上次加载/保存时的内容）')) return;
+                }
+            }
+            editing = !editing;
+            applyViewMode();
+        }
+
+        async function saveCurrentContent() {
+            const ta = document.getElementById('config-editor');
+            const newContent = ta.value;
+            if (!confirm(`确认保存到 ${currentKind}？\n（原文件将被直接覆盖）`)) return;
+            try {
+                const resp = await fetch(`${API_BASE}/config-files/${currentKind}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ content: newContent }),
+                });
+                if (!resp.ok) {
+                    const err = await resp.json().catch(() => ({}));
+                    alert(`保存失败 (${resp.status}): ${err.detail || resp.statusText}`);
+                    return;
+                }
+                const result = await resp.json();
+                currentContent = newContent;
+                editing = false;
+                applyViewMode();
+                await loadConfig(currentKind);
+                alert(`✅ 已保存到 ${result.path}`);
+            } catch (e) {
+                alert(`保存出错: ${e.message}`);
+            }
+        }
+
+        function reloadCurrentTab() {
+            editing = false;
+            applyViewMode();
+            loadConfig(currentKind);
+        }
+        // 元信息条上的「🔄 重新加载」按钮仍调用此函数
+
+        async function copyCurrentContent() {
+            try {
+                await navigator.clipboard.writeText(currentContent);
+                alert('已复制到剪贴板');
+            } catch (e) {
+                const ta = document.createElement('textarea');
+                ta.value = currentContent;
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+                alert('已复制到剪贴板');
+            }
+        }
+
+        // ========== 🚀 部署更新 ==========
+        let deployMode = null;
+
+        async function loadDeployInfo() {
+            try {
+                const resp = await fetch(`${API_BASE}/deploy/current`);
+                const result = await resp.json();
+                if (!result.success) throw new Error(result.detail || '未知错误');
+
+                const d = result.data;
+                deployMode = d.mode;
+
+                // 两个区块始终显示，按环境 enable/disable（不隐藏）
+                const dockerBlock = document.getElementById('docker-block');
+                const bundleBlock = document.getElementById('bundle-block');
+
+                if (d.mode === 'docker') {
+                    // Docker 环境：镜像更新可用，bundle 更新禁用
+                    dockerBlock.classList.remove('disabled');
+                    dockerBlock.removeAttribute('data-disabled-hint');
+                    bundleBlock.classList.add('disabled');
+                    bundleBlock.setAttribute('data-disabled-hint', '⚠️ Docker 环境不支持 bundle 部署（镜像内无 .git 目录），请使用镜像更新');
+                    document.getElementById('docker-current-image').textContent = d.docker_image;
+                } else {
+                    // Linux/Windows 环境：bundle 更新可用，镜像更新禁用
+                    bundleBlock.classList.remove('disabled');
+                    bundleBlock.removeAttribute('data-disabled-hint');
+                    dockerBlock.classList.add('disabled');
+                    dockerBlock.setAttribute('data-disabled-hint', '⚠️ 非 Docker 环境不支持镜像拉取，请使用 Bundle 更新');
+                    document.getElementById('bundle-current-version').textContent = d.git_version;
+                }
+            } catch (e) {
+                console.error('加载部署信息失败:', e);
+            }
+        }
+
+        function showDeployResult(success, msg) {
+            const el = document.getElementById('deploy-result');
+            el.style.display = '';
+            el.className = `deploy-result ${success ? 'success' : 'error'}`;
+            el.textContent = msg;
+        }
+
+        // ===== 部署进度模态框 =====
+        let _deployPollTimer = null;
+
+        function openDeployModal() {
+            const m = document.getElementById('deploy-modal');
+            m.style.display = 'flex';
+            document.getElementById('deploy-modal-step').textContent = '准备中…';
+            document.getElementById('deploy-modal-bar').style.width = '0%';
+            document.getElementById('deploy-modal-bar').classList.remove('error');
+            document.getElementById('deploy-modal-percent').textContent = '0%';
+            document.getElementById('deploy-modal-message').textContent = '';
+            document.getElementById('deploy-modal-close').style.display = 'none';
+            startDeployPoll();
+        }
+
+        function closeDeployModal() {
+            document.getElementById('deploy-modal').style.display = 'none';
+            if (_deployPollTimer) { clearInterval(_deployPollTimer); _deployPollTimer = null; }
+        }
+
+        function startDeployPoll() {
+            if (_deployPollTimer) clearInterval(_deployPollTimer);
+            _deployPollTimer = setInterval(async () => {
+                try {
+                    const resp = await fetch(`${API_BASE}/deploy/status`);
+                    const r = await resp.json();
+                    if (!r.success) return;
+                    const d = r.data;
+                    // 重启后状态被重置（step_label 为空），不覆盖 pollHealth 设置的文字
+                    if (d.step_label) {
+                        document.getElementById('deploy-modal-step').textContent = d.step_label;
+                        document.getElementById('deploy-modal-bar').style.width = (d.percent || 0) + '%';
+                        document.getElementById('deploy-modal-percent').textContent = (d.percent || 0) + '%';
+                    }
+                    if (d.message) {
+                        document.getElementById('deploy-modal-message').textContent = d.message;
+                    }
+
+                    if (d.done) {
+                        clearInterval(_deployPollTimer); _deployPollTimer = null;
+                        const bar = document.getElementById('deploy-modal-bar');
+                        if (d.success) {
+                            document.getElementById('deploy-modal-step').textContent = '✅ 部署完成';
+                            bar.style.width = '100%';
+                            document.getElementById('deploy-modal-percent').textContent = '100%';
+                        } else {
+                            bar.classList.add('error');
+                            document.getElementById('deploy-modal-step').textContent = '❌ 部署失败';
+                            document.getElementById('deploy-modal-message').textContent = d.error || '未知错误';
+                        }
+                        document.getElementById('deploy-modal-close').style.display = '';
+                        showDeployResult(d.success, d.success ? '✅ 部署完成' : `❌ ${d.error}`);
+                        if (d.success) pollHealth();
+                    }
+                } catch (e) {
+                    // 轮询失败（服务重启中），继续等
+                }
+            }, 1000);
+        }
+
+        async function deployDocker() {
+            const tag = document.getElementById('docker-tag-input').value.trim();
+            if (!tag) { alert('请输入镜像 tag'); return; }
+            if (!confirm(`确认拉取镜像 "${tag}" 并重建容器？`)) return;
+
+            openDeployModal();
+            try {
+                const resp = await fetch(`${API_BASE}/deploy/docker`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tag }),
+                });
+                const result = await resp.json();
+                if (result.auto_available === false) {
+                    // 降级：显示手动命令
+                    closeDeployModal();
+                    document.getElementById('docker-manual-hint').style.display = '';
+                    document.getElementById('docker-manual-hint').textContent =
+                        `⚠️ 容器内无 docker 操作权限，请在宿主机执行：\n${result.manual_command}`;
+                    showDeployResult(false, result.manual_command);
+                }
+                // auto_available === true 时，进度由轮询模态框处理
+            } catch (e) {
+                closeDeployModal();
+                showDeployResult(false, `❌ 部署失败: ${e.message}`);
+            }
+        }
+
+        async function deployBundle() {
+            const fileInput = document.getElementById('bundle-file-input');
+            if (!fileInput.files || !fileInput.files[0]) { alert('请选择 bundle 文件'); return; }
+
+            const file = fileInput.files[0];
+            if (!confirm(`确认上传 "${file.name}" 并更新代码 + 重启服务？`)) return;
+
+            openDeployModal();
+            try {
+                const resp = await fetch(`${API_BASE}/deploy/bundle`, {
+                    method: 'POST',
+                    body: file,
+                });
+                const result = await resp.json();
+                if (!result.success) {
+                    closeDeployModal();
+                    showDeployResult(false, `❌ ${result.detail || '未知错误'}`);
+                }
+                // success 时，进度由轮询模态框处理
+            } catch (e) {
+                closeDeployModal();
+                showDeployResult(false, `❌ ${e.message}`);
+            }
+        }
+
+        // 轮询健康检查，确认服务重启完成
+        // 注意：重启后后端内存进度状态已丢失（进程重启），模态框终态由本函数主动推送
+        async function pollHealth() {
+            showDeployResult(true, '⏳ 等待服务恢复…');
+            // 模态框推进到「等待服务恢复」阶段（95%）
+            const modalStep = document.getElementById('deploy-modal-step');
+            if (modalStep) modalStep.textContent = '⏳ 等待服务恢复…';
+            let attempts = 0;
+            const maxAttempts = 30;
+            const interval = setInterval(async () => {
+                attempts++;
+                try {
+                    const resp = await fetch('/health', { method: 'GET' });
+                    if (resp.ok) {
+                        clearInterval(interval);
+                        // 服务已恢复：主动把模态框推到 100% 完成
+                        if (_deployPollTimer) { clearInterval(_deployPollTimer); _deployPollTimer = null; }
+                        const bar = document.getElementById('deploy-modal-bar');
+                        bar.style.width = '100%';
+                        bar.classList.remove('error');
+                        document.getElementById('deploy-modal-step').textContent = '✅ 部署完成';
+                        document.getElementById('deploy-modal-percent').textContent = '100%';
+                        document.getElementById('deploy-modal-close').style.display = '';
+                        showDeployResult(true, '✅ 服务已重启完成');
+                        loadDeployInfo();
+                    }
+                } catch (e) {
+                    // 服务还没起来，继续等
+                }
+                if (attempts >= maxAttempts) {
+                    clearInterval(interval);
+                    // 超时：模态框标记失败
+                    const bar = document.getElementById('deploy-modal-bar');
+                    bar.classList.add('error');
+                    document.getElementById('deploy-modal-step').textContent = '⚠️ 等待服务恢复超时';
+                    document.getElementById('deploy-modal-close').style.display = '';
+                    showDeployResult(false, '⚠️ 等待超时，请手动检查服务状态');
+                }
+            }, 2000);
+        }
+
+        // 启动
+        initEnvInfo();
+        initRuntimeBadge();
+        loadConfig(currentKind);
+    </script>
+</body>
+</html>
