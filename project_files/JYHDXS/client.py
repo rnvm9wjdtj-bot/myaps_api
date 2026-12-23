@@ -432,6 +432,9 @@ class StockManager:
             )
             sap_stock_response = resp.json()
             sap_st_data = sap_stock_response.get('data', [])
+            if not sap_st_data:
+                CLIENT_LOGGER.fail("刷新库存任务", "SAP库存接口返回空数据", "data为空，跳过本次刷新")
+                return pd.DataFrame()
             df_sap_st = pd.DataFrame(sap_st_data)
             df_sap_st = df_sap_st.astype({
                 'werks': 'str', 'matnr': 'str', 'lgort': 'str',
