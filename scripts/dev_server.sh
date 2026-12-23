@@ -18,7 +18,12 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# 项目根目录
+# 项目根目录（脚本内部路径基准）。
+# 注意：调用方环境可能已导出租户的 PROJECT_DIR（如 FastAPI 部署链路透传），
+# 下方将 PROJECT_DIR 重赋值为项目根路径，故先单独保留租户值，
+# 启动子进程时由 start_app 通过 env 还原，否则应用会拿到绝对路径导致
+# import project_files.<绝对路径> 失败（load_dotenv override=False 不会纠正）。
+TENANT_PROJECT_DIR="${PROJECT_DIR:-}"
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
 
@@ -286,12 +291,18 @@ start_app() {
         fi
     fi
     
+    # 还原租户 PROJECT_DIR（未导出时留空，由应用自行 load_dotenv 加载 .env）
+    local tenant_env=()
+    if [ -n "$TENANT_PROJECT_DIR" ]; then
+        tenant_env=("PROJECT_DIR=$TENANT_PROJECT_DIR")
+    fi
+
     # 使用Gunicorn启动（对标生产部署模式）
     local gunicorn_conf="$PROJECT_DIR/scripts/deploy/gunicorn.conf.py"
     if [ -f "$gunicorn_conf" ]; then
-        nohup env PORT=$PORT GUNICORN_BIND="0.0.0.0:$PORT" GUNICORN_WORKERS=$gunicorn_workers $PYTHON_CMD -m gunicorn -c "$gunicorn_conf" main:app > "$LOG_FILE" 2>&1 &
+        nohup env "${tenant_env[@]}" PORT=$PORT GUNICORN_BIND="0.0.0.0:$PORT" GUNICORN_WORKERS=$gunicorn_workers $PYTHON_CMD -m gunicorn -c "$gunicorn_conf" main:app > "$LOG_FILE" 2>&1 &
     else
-        nohup env PORT=$PORT $PYTHON_CMD -m uvicorn main:app --host 0.0.0.0 --port $PORT --workers 4 > "$LOG_FILE" 2>&1 &
+        nohup env "${tenant_env[@]}" PORT=$PORT $PYTHON_CMD -m uvicorn main:app --host 0.0.0.0 --port $PORT --workers 4 > "$LOG_FILE" 2>&1 &
     fi
     local pid=$!
     echo $pid > "$PID_FILE"
