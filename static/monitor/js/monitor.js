@@ -121,6 +121,22 @@ function getElement(id) {
     return domCache[id];
 }
 
+// 轻量运维页跳转：先检查 ADMIN_PASSWORD 是否已配置
+async function openOmPage() {
+    try {
+        const resp = await fetch('/monitor/api/om/auth/status');
+        const data = await resp.json();
+        if (data.enabled) {
+            window.open('/static/monitor/om.html', '_blank');
+        } else {
+            alert('⚠️ 运维功能未启用\n\n请在 .env 中配置 ADMIN_PASSWORD 后重启服务。');
+        }
+    } catch (e) {
+        // 检查失败时默认放行，由 om.html 自身的登录遮罩拦截
+        window.open('/static/monitor/om.html', '_blank');
+    }
+}
+
 // 平滑滚动数字（里程表式过渡）：仅当旧/新文本“数值+单位后缀”一致时插值，否则直接设置
 function smoothSetText(el, newText, duration = 500) {
     if (!el) return;

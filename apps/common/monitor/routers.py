@@ -874,7 +874,7 @@ def _resolve_config_file_path(kind: str) -> "Path":
 
 
 @router.get("/config-files/{kind}")
-async def get_config_file(kind: str):
+async def get_config_file(kind: str, request: Request):
     """
     读取配置文件内容（只读）。
 
@@ -885,6 +885,9 @@ async def get_config_file(kind: str):
 
     返回: { kind, label, path, lang, size, mtime, content }
     """
+    if not _om_verify_token(request):
+        return JSONResponse(status_code=401, content={"success": False, "error": "unauthorized"})
+
     import os
     from core.settings import BASE_DIR, PROJECT_DIR, PROJECT_JSON
 
@@ -938,8 +941,11 @@ _EDITABLE_BY_ENV = {
 
 
 @router.get("/config-editable/{kind}")
-async def get_config_editable(kind: str):
+async def get_config_editable(kind: str, request: Request):
     """返回当前环境下某 kind 是否允许编辑（供前端 disable 按钮 + tooltip）。"""
+    if not _om_verify_token(request):
+        return JSONResponse(status_code=401, content={"success": False, "error": "unauthorized"})
+
     spec = _CONFIG_FILE_KINDS.get(kind)
     if spec is None:
         raise HTTPException(status_code=400, detail=f"未知的文件种类: {kind}")
@@ -964,12 +970,15 @@ async def get_config_editable(kind: str):
 
 
 @router.post("/config-files/{kind}")
-async def save_config_file(kind: str, request: "Request"):
+async def save_config_file(kind: str, request: Request):
     """
     保存配置文件内容（覆盖写）。
     权限：docker 环境允许全部 kind；非 docker 仅允许 env / project_json。
     请求体: { "content": "..." }
     """
+    if not _om_verify_token(request):
+        return JSONResponse(status_code=401, content={"success": False, "error": "unauthorized"})
+
     import os as _os
     from core.settings import BASE_DIR, PROJECT_DIR, PROJECT_JSON
 
@@ -2566,6 +2575,156 @@ async def restart_service(request: Request):
 
 
 # ============================================================
+# 轻量运维（om.html）：鉴权模块（challenge-response + session token）
+# ============================================================
+
+import hmac as _hmac
+import hashlib as _hashlib
+import secrets as _secrets
+
+# Session 配置
+_OM_SESSION_TTL = 1800          # 30 分钟
+_OM_CHALLENGE_TTL = 300         # nonce 5 分钟过期
+_OM_SESSIONS = {}               # token -> {expires: float}
+_OM_CHALLENGES = {}             # nonce -> {expires: float}
+
+# 失败锁定（复用 /restart 的失败记录函数）
+_OM_FAIL_PREFIX = "om_auth_fail:"
+_OM_FAIL_WINDOW = 600          # 10 分钟窗口
+_OM_FAIL_MAX = 5                # 最多 5 次失败
+
+
+def _om_fail_key(ip: str) -> str:
+    return f"{_OM_FAIL_PREFIX}{ip}"
+
+
+def _om_is_fail_blocked(ip: str) -> bool:
+    """10 分钟内失败 >= 5 次则锁定。"""
+    try:
+        client = get_redis_client()
+        if client is not None:
+            count = client.get(_om_fail_key(ip))
+            return count is not None and int(count) >= _OM_FAIL_MAX
+    except Exception:
+        pass
+    return False
+
+
+def _om_record_fail(ip: str) -> None:
+    try:
+        client = get_redis_client()
+        if client is not None:
+            key = _om_fail_key(ip)
+            count = client.incr(key)
+            if count == 1:
+                client.expire(key, _OM_FAIL_WINDOW)
+            return
+    except Exception:
+        pass
+
+
+def _om_reset_fail(ip: str) -> None:
+    try:
+        client = get_redis_client()
+        if client is not None:
+            client.delete(_om_fail_key(ip))
+    except Exception:
+        pass
+
+
+def _om_cleanup_expired() -> None:
+    """清理过期的 challenges 和 sessions（惰性，每次请求时顺带执行）。"""
+    now = time.time()
+    expired_nonces = [k for k, v in _OM_CHALLENGES.items() if v["expires"] < now]
+    for k in expired_nonces:
+        del _OM_CHALLENGES[k]
+    expired_tokens = [k for k, v in _OM_SESSIONS.items() if v["expires"] < now]
+    for k in expired_tokens:
+        del _OM_SESSIONS[k]
+
+
+@router.get("/om/auth/status", tags=["om-auth"])
+async def om_auth_status():
+    """返回运维页鉴权状态（是否启用）。"""
+    from core.settings import ADMIN_PASSWORD
+    return {"success": True, "enabled": bool(ADMIN_PASSWORD)}
+
+
+@router.get("/om/auth/challenge", tags=["om-auth"])
+async def om_auth_challenge(request: Request):
+    """生成一次性 nonce（challenge），5 分钟过期。"""
+    from core.settings import ADMIN_PASSWORD
+    if not ADMIN_PASSWORD:
+        return JSONResponse(status_code=403, content={"success": False, "error": "auth_not_enabled"})
+
+    _om_cleanup_expired()
+    nonce = _secrets.token_hex(16)
+    _OM_CHALLENGES[nonce] = {"expires": time.time() + _OM_CHALLENGE_TTL}
+    return {"success": True, "nonce": nonce, "expires_in": _OM_CHALLENGE_TTL}
+
+
+@router.post("/om/auth/login", tags=["om-auth"])
+async def om_auth_login(request: Request):
+    """验证 HMAC(nonce, password)，成功签发 session token。"""
+    from core.settings import ADMIN_PASSWORD
+    if not ADMIN_PASSWORD:
+        return JSONResponse(status_code=403, content={"success": False, "error": "auth_not_enabled"})
+
+    client_ip = request.client.host if request.client else "unknown"
+    if _om_is_fail_blocked(client_ip):
+        return JSONResponse(status_code=429, content={"success": False, "error": "too_many_attempts"})
+
+    try:
+        body = await request.json()
+        nonce = body.get("nonce", "")
+        hmac_result = body.get("hmac", "")
+    except Exception:
+        nonce, hmac_result = "", ""
+
+    _om_cleanup_expired()
+    if nonce not in _OM_CHALLENGES:
+        _om_record_fail(client_ip)
+        return JSONResponse(status_code=400, content={"success": False, "error": "invalid_or_expired_nonce"})
+
+    # 计算正确 HMAC 并对比（key=ADMIN_PASSWORD, msg=nonce，与前端 hmacSha256Hex(password, nonce) 一致）
+    expected = _hmac.new(ADMIN_PASSWORD.encode(), nonce.encode(), _hashlib.sha256).hexdigest()
+    del _OM_CHALLENGES[nonce]  # nonce 一次性用掉
+
+    # [DEBUG] 临时调试：定位浏览器 HMAC 不一致问题
+    from globalobjects import logger as _dbg_logger
+    _dbg_logger.warning(f"[OM-AUTH-DEBUG] nonce={nonce!r} client_hmac={hmac_result!r} expected={expected!r} pwd_len={len(ADMIN_PASSWORD)}")
+
+    if not _hmac.compare_digest(expected, hmac_result):
+        _om_record_fail(client_ip)
+        return JSONResponse(status_code=401, content={"success": False, "error": "wrong_password"})
+
+    _om_reset_fail(client_ip)
+
+    token = _secrets.token_hex(32)
+    expires = time.time() + _OM_SESSION_TTL
+    _OM_SESSIONS[token] = {"expires": expires}
+
+    return {
+        "success": True,
+        "token": token,
+        "expires_at": int(expires),
+        "ttl": _OM_SESSION_TTL,
+    }
+
+
+def _om_verify_token(request: Request) -> bool:
+    """校验请求头中的 X-Om-Token 是否有效。"""
+    token = request.headers.get("X-Om-Token", "")
+    if not token:
+        return False
+    _om_cleanup_expired()
+    session = _OM_SESSIONS.get(token)
+    if not session:
+        return False
+    return session["expires"] > time.time()
+
+
+# ============================================================
 # 轻量运维（om.html）：部署更新
 # ============================================================
 
@@ -2667,11 +2826,14 @@ def _detect_runtime_env() -> dict:
 
 
 @router.get("/deploy/current", tags=["om"])
-async def deploy_current():
+async def deploy_current(request: Request):
     """
     返回当前部署状态：运行环境 + git 版本（非 docker）/ 当前镜像 tag（docker）。
     供 om.html「🚀 部署更新」页签展示。
     """
+    if not _om_verify_token(request):
+        return JSONResponse(status_code=401, content={"success": False, "error": "unauthorized"})
+
     from core.settings import BASE_DIR
 
     env = _detect_runtime_env()
@@ -2704,8 +2866,10 @@ async def deploy_current():
 
 
 @router.get("/deploy/status", tags=["om"])
-async def deploy_status():
+async def deploy_status(request: Request):
     """返回部署进度状态，供前端轮询。"""
+    if not _om_verify_token(request):
+        return JSONResponse(status_code=401, content={"success": False, "error": "unauthorized"})
     return {"success": True, "data": dict(_deploy_progress)}
 
 
@@ -2715,6 +2879,9 @@ async def deploy_bundle(request: Request):
     接收 git bundle 文件，执行：verify → fetch → merge-tree 试合并 → 无冲突才 merge → 重启。
     仅 Linux / Windows 场景可用（Docker 无 .git 目录）。
     """
+    if not _om_verify_token(request):
+        return JSONResponse(status_code=401, content={"success": False, "error": "unauthorized"})
+
     import os
     import shutil
     import subprocess
@@ -2826,6 +2993,9 @@ async def deploy_docker(request: Request):
     Docker 场景：输入镜像 tag → 拉取 → 改 .env DOCKER_IMAGE → docker-compose up -d --no-deps app。
     容器内无 docker CLI / sock 时降级为指引文本。
     """
+    if not _om_verify_token(request):
+        return JSONResponse(status_code=401, content={"success": False, "error": "unauthorized"})
+
     import os
     import re
     import shutil
