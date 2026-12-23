@@ -2643,18 +2643,37 @@ def _om_cleanup_expired() -> None:
         del _OM_SESSIONS[k]
 
 
+def _get_admin_password() -> str:
+    """动态读取 ADMIN_PASSWORD，优先用环境变量，缺失时从 .env 文件补读（兼容 NSSM 等服务场景）。"""
+    import os
+    pwd = os.getenv("ADMIN_PASSWORD", "").strip()
+    if pwd:
+        return pwd
+    # 兜底：从 .env 文件直接解析（NSSM 启动时可能未加载 .env）
+    try:
+        from core.settings import BASE_DIR
+        env_path = BASE_DIR / ".env"
+        if env_path.exists():
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("ADMIN_PASSWORD="):
+                    return line.split("=", 1)[1].strip()
+    except Exception:
+        pass
+    return ""
+
+
 @router.get("/om/auth/status", tags=["om-auth"])
 async def om_auth_status():
     """返回运维页鉴权状态（是否启用）。"""
-    from core.settings import ADMIN_PASSWORD
-    return {"success": True, "enabled": bool(ADMIN_PASSWORD)}
+    return {"success": True, "enabled": bool(_get_admin_password())}
 
 
 @router.get("/om/auth/challenge", tags=["om-auth"])
 async def om_auth_challenge(request: Request):
     """生成一次性 nonce（challenge），5 分钟过期。"""
-    from core.settings import ADMIN_PASSWORD
-    if not ADMIN_PASSWORD:
+    pwd = _get_admin_password()
+    if not pwd:
         return JSONResponse(status_code=403, content={"success": False, "error": "auth_not_enabled"})
 
     _om_cleanup_expired()
@@ -2666,7 +2685,7 @@ async def om_auth_challenge(request: Request):
 @router.post("/om/auth/login", tags=["om-auth"])
 async def om_auth_login(request: Request):
     """验证 HMAC(nonce, password)，成功签发 session token。"""
-    from core.settings import ADMIN_PASSWORD
+    ADMIN_PASSWORD = _get_admin_password()
     if not ADMIN_PASSWORD:
         return JSONResponse(status_code=403, content={"success": False, "error": "auth_not_enabled"})
 
@@ -2689,10 +2708,6 @@ async def om_auth_login(request: Request):
     # 计算正确 HMAC 并对比（key=ADMIN_PASSWORD, msg=nonce，与前端 hmacSha256Hex(password, nonce) 一致）
     expected = _hmac.new(ADMIN_PASSWORD.encode(), nonce.encode(), _hashlib.sha256).hexdigest()
     del _OM_CHALLENGES[nonce]  # nonce 一次性用掉
-
-    # [DEBUG] 临时调试：定位浏览器 HMAC 不一致问题
-    from globalobjects import logger as _dbg_logger
-    _dbg_logger.warning(f"[OM-AUTH-DEBUG] nonce={nonce!r} client_hmac={hmac_result!r} expected={expected!r} pwd_len={len(ADMIN_PASSWORD)}")
 
     if not _hmac.compare_digest(expected, hmac_result):
         _om_record_fail(client_ip)
@@ -2970,8 +2985,8 @@ async def deploy_bundle(request: Request):
                 )
             elif env["mode"] == "windows":
                 if env["windows_variant"] == "nssm":
-                    # NSSM 服务
-                    subprocess.Popen(["nssm", "restart", "MyAPS_API"])
+                    # NSSM 服务：用 shell=True 让 Windows 搜索 PATH 里的 nssm.exe
+                    subprocess.Popen("nssm restart MyAPS_API", shell=True)
                 else:
                     # dev_run.bat：进程退出由 bat 循环拉起
                     os._exit(0)
