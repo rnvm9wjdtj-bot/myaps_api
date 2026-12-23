@@ -3009,8 +3009,8 @@ async def deploy_bundle(request: Request):
                     # NSSM 服务：用 shell=True 让 Windows 搜索 PATH 里的 nssm.exe
                     subprocess.Popen("nssm restart MyAPS_API", shell=True)
                 else:
-                    # dev_run.bat：进程退出由 bat 循环拉起
-                    os._exit(0)
+                    # dev_run.bat：进程以非 0 退出码退出，由 bat 循环拉起（退出码 0 会被 bat 视为正常退出而终止循环）
+                    os._exit(1)
         except Exception as e:
             logger.fail("部署重启", "restart", str(e))
 

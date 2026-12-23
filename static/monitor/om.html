@@ -1105,7 +1105,7 @@
             const interval = setInterval(async () => {
                 attempts++;
                 try {
-                    const resp = await fetch('/health', { method: 'GET' });
+                    const resp = await fetch(`${API_BASE}/health`, { method: 'GET' });
                     if (resp.ok) {
                         clearInterval(interval);
                         // 服务已恢复：主动把模态框推到 100% 完成
