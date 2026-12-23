@@ -2760,7 +2760,7 @@ _BUNDLE_STEPS = [
     ("verify", "校验 bundle 完整性", 10),
     ("fetch", "拉取代码到本地", 40),
     ("conflict_check", "检测合并冲突", 60),
-    ("merge", "合并代码", 80),
+    ("reset", "对齐到 bundle 版本", 80),
     ("restart", "重启服务", 95),
     ("finished", "完成", 100),
 ]
@@ -2891,7 +2891,8 @@ async def deploy_status(request: Request):
 @router.post("/deploy/bundle", tags=["om"])
 async def deploy_bundle(request: Request):
     """
-    接收 git bundle 文件，执行：verify → fetch → merge-tree 试合并 → 无冲突才 merge → 重启。
+    接收 git bundle 文件，执行：verify → fetch → 检测冲突 → reset --hard 对齐到 bundle 版本 → 重启。
+    冲突时返回 409 + 冲突文件列表，前端弹窗询问是否强制对齐。
     仅 Linux / Windows 场景可用（Docker 无 .git 目录）。
     """
     if not _om_verify_token(request):
@@ -2914,6 +2915,9 @@ async def deploy_bundle(request: Request):
     if len(body) > 50 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="bundle 文件超过 50MB 限制")
 
+    # 解析查询参数：force=true 时跳过冲突检测直接 reset --hard
+    force = request.query_params.get("force", "").lower() in ("true", "1", "yes")
+
     # 写入临时文件
     tmp_bundle = BASE_DIR / "storage" / "tmp_deploy.bundle"
     tmp_bundle.parent.mkdir(parents=True, exist_ok=True)
@@ -2922,11 +2926,19 @@ async def deploy_bundle(request: Request):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"写入临时文件失败: {e}")
 
+    # 注入临时 git identity（通过环境变量，不写 config 文件），避免 commit/merge 时报 identity unknown
+    _git_env = os.environ.copy()
+    _git_env["GIT_AUTHOR_NAME"] = "om-deploy"
+    _git_env["GIT_AUTHOR_EMAIL"] = "om-deploy@localhost"
+    _git_env["GIT_COMMITTER_NAME"] = "om-deploy"
+    _git_env["GIT_COMMITTER_EMAIL"] = "om-deploy@localhost"
+
     def _git(args: list, timeout: int = 30):
         """执行 git 命令，返回 (returncode, stdout, stderr)。"""
         return subprocess.run(
             ["git"] + args,
             capture_output=True, text=True, cwd=str(BASE_DIR), timeout=timeout,
+            env=_git_env,
         )
 
     # 重置进度状态
@@ -2949,20 +2961,29 @@ async def deploy_bundle(request: Request):
             _finish_deploy(False, f"git fetch 失败: {r.stderr.strip()}")
             raise HTTPException(status_code=400, detail=f"git fetch 失败: {r.stderr.strip()}")
 
-        # 3) 试合并检测冲突
-        _set_deploy_step("conflict_check", _BUNDLE_STEPS)
-        head = _git(["rev-parse", "HEAD"]).stdout.strip()
-        merge_result = _git(["merge-tree", head, "FETCH_HEAD"])
-        if "<<<<<<<" in merge_result.stdout:
-            _finish_deploy(False, "检测到合并冲突，已中止")
-            raise HTTPException(status_code=409, detail="检测到合并冲突，已中止，请人工处理")
+        # 3) 检测冲突（非 force 模式）
+        if not force:
+            _set_deploy_step("conflict_check", _BUNDLE_STEPS)
+            head = _git(["rev-parse", "HEAD"]).stdout.strip()
+            merge_result = _git(["merge-tree", head, "FETCH_HEAD"])
+            if "<<<<<<<" in merge_result.stdout:
+                # 提取冲突文件列表
+                conflict_files = [
+                    line.strip() for line in merge_result.stdout.splitlines()
+                    if line.startswith("<<<<<<<") or line.startswith("changed in both")
+                ]
+                _finish_deploy(False, "检测到合并冲突")
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"检测到合并冲突，本地代码将被覆盖。冲突文件：{', '.join(conflict_files[:10]) if conflict_files else '未知'}"
+                )
 
-        # 4) 执行合并
-        _set_deploy_step("merge", _BUNDLE_STEPS)
-        r = _git(["merge", "FETCH_HEAD", "--no-edit"])
+        # 4) reset --hard 对齐到 bundle 版本（不产生 merge commit，直接对齐）
+        _set_deploy_step("reset", _BUNDLE_STEPS)
+        r = _git(["reset", "--hard", "FETCH_HEAD"])
         if r.returncode != 0:
-            _finish_deploy(False, f"git merge 失败: {r.stderr.strip()}")
-            raise HTTPException(status_code=400, detail=f"git merge 失败: {r.stderr.strip()}")
+            _finish_deploy(False, f"git reset 失败: {r.stderr.strip()}")
+            raise HTTPException(status_code=400, detail=f"git reset 失败: {r.stderr.strip()}")
 
         new_version = _git(["rev-parse", "--short", "HEAD"]).stdout.strip()
         _set_deploy_step("restart", _BUNDLE_STEPS, f"新版本 {new_version}")

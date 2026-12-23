@@ -1049,20 +1049,39 @@
             }
         }
 
-        async function deployBundle() {
+        async function deployBundle(force = false) {
             const fileInput = document.getElementById('bundle-file-input');
             if (!fileInput.files || !fileInput.files[0]) { alert('请选择 bundle 文件'); return; }
 
             const file = fileInput.files[0];
-            if (!confirm(`确认上传 "${file.name}" 并更新代码 + 重启服务？`)) return;
+            if (!force) {
+                if (!confirm(`确认上传 "${file.name}" 并更新代码 + 重启服务？`)) return;
+            }
 
             openDeployModal();
             try {
-                const resp = await omFetch(`${API_BASE}/deploy/bundle`, {
+                const url = force
+                    ? `${API_BASE}/deploy/bundle?force=true`
+                    : `${API_BASE}/deploy/bundle`;
+                const resp = await omFetch(url, {
                     method: 'POST',
                     body: file,
                 });
                 const result = await resp.json();
+
+                // 409 冲突：弹窗询问是否强制对齐
+                if (resp.status === 409) {
+                    closeDeployModal();
+                    const msg = result.detail || '检测到合并冲突';
+                    if (confirm(`⚠️ ${msg}\n\n是否强制对齐到 bundle 版本？\n（本地未提交的改动将被丢弃）`)) {
+                        // 用户确认强制对齐，重新上传同一文件
+                        deployBundle(true);
+                    } else {
+                        showDeployResult(false, `❌ 已取消：${msg}`);
+                    }
+                    return;
+                }
+
                 if (!result.success) {
                     closeDeployModal();
                     showDeployResult(false, `❌ ${result.detail || '未知错误'}`);
