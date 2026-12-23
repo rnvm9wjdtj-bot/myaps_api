@@ -659,7 +659,7 @@ window.__i18n_zh_CN__ = {
     'monitor.dl.reprocess_failed': 'DeadLetter重新处理失败',
     
     // ============ 后端告警消息映射 ============
-    'monitor.alert.scheduler_not_running': '调度器未运行',
+    'monitor.alert.scheduler_not_running': '“定时任务调度器”未运行',
     'monitor.alert.db_connection_failed': '数据库连接失败',
     'monitor.alert.redis_connection_failed': 'Redis连接失败',
     'monitor.alert.event_listener_stopped': '事件监听器已停止',

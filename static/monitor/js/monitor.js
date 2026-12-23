@@ -2591,16 +2591,16 @@ function updateAlertsDisplay(alerts) {
     const translateAlertMessage = (message) => {
         if (typeof i18n === 'undefined') return message;
         
-        // 告警消息映射表
+        // 告警消息映射表（key 必须与 i18n 表里的完整 key 对齐，含 monitor. 前缀）
         const alertMessageMap = {
-            '调度器未运行': 'alert.scheduler_not_running',
-            '数据库连接失败': 'alert.db_connection_failed',
-            'Redis连接失败': 'alert.redis_connection_failed',
-            '事件监听器已停止': 'alert.event_listener_stopped',
-            'Binlog监听器已停止': 'alert.binlog_listener_stopped',
-            '错误率过高': 'alert.high_error_rate',
-            '内存使用警告': 'alert.memory_warning',
-            'CPU使用警告': 'alert.cpu_warning'
+            '调度器未运行': 'monitor.alert.scheduler_not_running',
+            '数据库连接失败': 'monitor.alert.db_connection_failed',
+            'Redis连接失败': 'monitor.alert.redis_connection_failed',
+            '事件监听器已停止': 'monitor.alert.event_listener_stopped',
+            'Binlog监听器已停止': 'monitor.alert.binlog_listener_stopped',
+            '错误率过高': 'monitor.alert.high_error_rate',
+            '内存使用警告': 'monitor.alert.memory_warning',
+            'CPU使用警告': 'monitor.alert.cpu_warning'
         };
         
         const key = alertMessageMap[message];
