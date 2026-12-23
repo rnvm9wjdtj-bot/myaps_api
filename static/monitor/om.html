@@ -364,6 +364,13 @@
             background: #21252b; border: 1px solid #3e4451;
             color: #d19a66; font-size: 12px; font-family: monospace; line-height: 1.6;
         }
+        .deploy-code {
+            margin: 10px 0 0; padding: 12px 14px; border-radius: 4px;
+            background: #282c34; border: 1px solid #3e4451;
+            color: #98c379; font-size: 12px; font-family: monospace; line-height: 1.7;
+            white-space: pre; overflow-x: auto;
+        }
+        .deploy-code .code-comment { color: #5c6370; }
         .deploy-result {
             margin-top: 16px; padding: 12px 16px; border-radius: 4px;
             font-size: 13px; line-height: 1.6;
@@ -454,17 +461,24 @@
             <!-- 🚀 部署更新页签 -->
             <section class="viewer-card" id="deploy-card" style="display:none;">
                 <div class="deploy-panel">
-                    <!-- Docker 场景：镜像 tag 表单 -->
+                    <!-- Docker 场景：镜像 tag 表单 + 镜像包上传 -->
                     <div class="deploy-block" id="docker-block">
-                        <h3 title="输入新镜像 tag（如 v1.2.3 或 master），点击按钮后自动拉取镜像并重建容器。容器无 docker 权限时将显示手动操作指引。">🐳 镜像更新</h3>
+                        <h3 title="方式一：输入新镜像 tag（如 v1.2.3 或 master），点击按钮后自动拉取镜像并重建容器；方式二：上传 docker save 导出的镜像 tar 文件（docker load 方式，适用于离线环境）。容器无 docker 权限时将显示手动操作指引。">🐳 镜像更新</h3>
                         <div class="deploy-row">
                             <label>当前镜像：</label>
                             <span id="docker-current-image" class="deploy-value">--</span>
                         </div>
                         <div class="deploy-row">
                             <input type="text" id="docker-tag-input" placeholder="输入新镜像 tag（如 v1.2.3）" class="deploy-input">
-                            <button onclick="deployDocker()" class="deploy-btn">🚀 拉取并重建</button>
+                            <button id="docker-pull-btn" onclick="deployDocker()" class="deploy-btn">🚀 拉取并重建</button>
                         </div>
+                        <div class="deploy-hint" id="docker-registry-hint" style="display:none;"></div>
+                        <div class="deploy-row">
+                            <input type="file" id="docker-tar-input" accept=".tar" class="deploy-input">
+                            <button onclick="deployDockerTar()" class="deploy-btn">📦 上传镜像并重建</button>
+                        </div>
+                        <div class="deploy-hint">💡 镜像包制作方法：在已有新版本镜像的机器上执行 docker save 导出 tar 文件，命令如下（镜像名已按当前镜像自动填充）：</div>
+                        <pre class="deploy-code" id="docker-save-cmd">--</pre>
                         <div class="deploy-hint" id="docker-manual-hint" style="display:none;"></div>
                     </div>
 
@@ -941,6 +955,18 @@
                     bundleBlock.classList.add('disabled');
                     bundleBlock.setAttribute('data-disabled-hint', '⚠️ Docker 环境不支持 bundle 部署（镜像内无 .git 目录），请使用镜像更新');
                     document.getElementById('docker-current-image').textContent = d.docker_image;
+
+                    // 仓库不可达时仅禁用「在线拉取」行，tar 上传保持可用
+                    const pullEnabled = d.registry_reachable !== false;
+                    const tagInput = document.getElementById('docker-tag-input');
+                    const pullBtn = document.getElementById('docker-pull-btn');
+                    const regHint = document.getElementById('docker-registry-hint');
+                    tagInput.disabled = !pullEnabled;
+                    pullBtn.disabled = !pullEnabled;
+                    regHint.style.display = pullEnabled ? 'none' : '';
+                    if (!pullEnabled) {
+                        regHint.textContent = '⚠️ 镜像仓库不可达，在线拉取已禁用，请使用下方镜像 tar 上传更新';
+                    }
                 } else {
                     // Linux/Windows 环境：bundle 更新可用，镜像更新禁用
                     bundleBlock.classList.remove('disabled');
@@ -949,6 +975,15 @@
                     dockerBlock.setAttribute('data-disabled-hint', '⚠️ 非 Docker 环境不支持镜像拉取，请使用 Bundle 更新');
                     document.getElementById('bundle-current-version').textContent = d.git_version;
                 }
+
+                // 打包命令代码块：所有环境都填充（镜像名来自环境变量或 .env 解析）
+                // 注意：占位符含尖括号，必须用 HTML 实体转义，否则会被 innerHTML 当成未知标签吞掉
+                const img = d.docker_image || '&lt;镜像名&gt;:&lt;tag&gt;';
+                document.getElementById('docker-save-cmd').innerHTML =
+                    `<span class="code-comment"># 在已有新版本镜像的机器上执行</span>\n` +
+                    `docker save -o myaps-api-image.tar ${img}\n` +
+                    `<span class="code-comment"># 可选：gzip 压缩减小传输体积（上传前需先解压）</span>\n` +
+                    `<span class="code-comment">#</span> docker save ${img} | gzip &gt; myaps-api-image.tar.gz`;
             } catch (e) {
                 console.error('加载部署信息失败:', e);
             }
@@ -1022,6 +1057,7 @@
         }
 
         async function deployDocker() {
+            if (document.getElementById('docker-pull-btn').disabled) return;
             const tag = document.getElementById('docker-tag-input').value.trim();
             if (!tag) { alert('请输入镜像 tag'); return; }
             if (!confirm(`确认拉取镜像 "${tag}" 并重建容器？`)) return;
@@ -1043,6 +1079,43 @@
                     showDeployResult(false, result.manual_command);
                 }
                 // auto_available === true 时，进度由轮询模态框处理
+            } catch (e) {
+                closeDeployModal();
+                showDeployResult(false, `❌ 部署失败: ${e.message}`);
+            }
+        }
+
+        async function deployDockerTar() {
+            const fileInput = document.getElementById('docker-tar-input');
+            if (!fileInput.files || !fileInput.files[0]) { alert('请选择 docker save 导出的镜像 tar 文件'); return; }
+
+            const file = fileInput.files[0];
+            const tag = document.getElementById('docker-tag-input').value.trim();
+            let url = `${API_BASE}/deploy/docker/tar`;
+            if (tag) url += `?tag=${encodeURIComponent(tag)}`;
+            if (!confirm(`确认上传镜像包 "${file.name}" 并重建容器？`)) return;
+
+            openDeployModal();
+            try {
+                const resp = await omFetch(url, {
+                    method: 'POST',
+                    body: file,
+                });
+                const result = await resp.json();
+                if (result.auto_available === false) {
+                    // 降级：显示手动指引
+                    closeDeployModal();
+                    document.getElementById('docker-manual-hint').style.display = '';
+                    document.getElementById('docker-manual-hint').textContent = result.manual_command;
+                    showDeployResult(false, result.manual_command);
+                    return;
+                }
+                if (!result.success) {
+                    closeDeployModal();
+                    showDeployResult(false, `❌ ${result.detail || '未知错误'}`);
+                    return;
+                }
+                // 成功：进度由轮询模态框处理，完成后自动 pollHealth
             } catch (e) {
                 closeDeployModal();
                 showDeployResult(false, `❌ 部署失败: ${e.message}`);

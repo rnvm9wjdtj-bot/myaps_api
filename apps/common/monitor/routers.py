@@ -7,6 +7,7 @@
 import time
 import hmac
 import json
+import re
 import asyncio
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, WebSocket, Request, Query
@@ -2770,6 +2771,12 @@ _DOCKER_STEPS = [
     ("recreate", "重建容器", 95),
     ("finished", "完成", 100),
 ]
+_DOCKER_TAR_STEPS = [
+    ("load", "加载镜像到本地", 40),
+    ("update_env", "更新 .env 配置", 60),
+    ("recreate", "重建容器", 95),
+    ("finished", "完成", 100),
+]
 
 
 def _set_deploy_step(step_key: str, steps: list, message: str = ""):
@@ -2857,10 +2864,34 @@ async def deploy_current(request: Request):
         "windows_variant": env["windows_variant"],
     }
 
+    # 镜像名：docker 模式取环境变量（由 docker-compose.yml 注入），
+    # 其他模式从 .env 解析，仍无则取 docker-compose.yml 的默认值，供 om 页打包命令展示
+    import os
+    docker_image = os.environ.get("DOCKER_IMAGE", "")
+    if not docker_image:
+        try:
+            for line in (BASE_DIR / ".env").read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("DOCKER_IMAGE="):
+                    docker_image = line.split("=", 1)[1].strip()
+                    break
+        except Exception:
+            pass
+    if not docker_image:
+        try:
+            m = re.search(
+                r"image:\s*\$\{DOCKER_IMAGE:-([^}]+)\}",
+                (BASE_DIR / "docker-compose.yml").read_text(encoding="utf-8"),
+            )
+            if m:
+                docker_image = m.group(1).strip()
+        except Exception:
+            pass
+    data["docker_image"] = docker_image
+
     if env["mode"] == "docker":
-        # Docker 场景：读取当前 DOCKER_IMAGE 环境变量（由 docker-compose.yml 注入）
-        import os
-        data["docker_image"] = os.environ.get("DOCKER_IMAGE", "")
+        # 检测镜像仓库连通性（不可达时前端禁用在线拉取，仅保留 tar 上传）
+        data["registry_reachable"] = _check_registry_reachable(docker_image)
         # 检测容器内是否有 docker CLI + sock（决定能否全自动）
         import shutil
         data["docker_cli_available"] = bool(shutil.which("docker"))
@@ -3031,6 +3062,43 @@ async def deploy_bundle(request: Request):
     }
 
 
+def _check_registry_reachable(image: str, timeout: float = 3.0) -> bool:
+    """从镜像名解析 registry 地址并做 TCP 连通性探测。
+
+    无 registry 前缀（首段不含 . 或 :）视为 Docker Hub，探测 registry-1.docker.io。
+    """
+    import socket
+    if not image:
+        return False
+    first = image.split("/", 1)[0]
+    if "/" not in image or ("." not in first and ":" not in first):
+        host, port = "registry-1.docker.io", 443
+    else:
+        host, _, port_s = first.partition(":")
+        try:
+            port = int(port_s) if port_s else 443
+        except ValueError:
+            port = 443
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _set_env_docker_image(env_path, new_image: str):
+    """更新 .env 中的 DOCKER_IMAGE 配置项（不存在则追加）。"""
+    if not env_path.is_file():
+        return
+    env_content = env_path.read_text()
+    if "DOCKER_IMAGE=" in env_content:
+        env_content = re.sub(r"^DOCKER_IMAGE=.*$", f"DOCKER_IMAGE={new_image}",
+                             env_content, flags=re.MULTILINE)
+    else:
+        env_content += f"\nDOCKER_IMAGE={new_image}\n"
+    env_path.write_text(env_content)
+
+
 @router.post("/deploy/docker", tags=["om"])
 async def deploy_docker(request: Request):
     """
@@ -3106,15 +3174,7 @@ async def deploy_docker(request: Request):
 
         # 2) 修改 .env 中的 DOCKER_IMAGE
         _set_deploy_step("update_env", _DOCKER_STEPS)
-        env_path = BASE_DIR / ".env"
-        if env_path.is_file():
-            env_content = env_path.read_text()
-            if "DOCKER_IMAGE=" in env_content:
-                env_content = re.sub(r"^DOCKER_IMAGE=.*$", f"DOCKER_IMAGE={new_image}",
-                                     env_content, flags=re.MULTILINE)
-            else:
-                env_content += f"\nDOCKER_IMAGE={new_image}\n"
-            env_path.write_text(env_content)
+        _set_env_docker_image(BASE_DIR / ".env", new_image)
 
         # 3) 重建容器
         _set_deploy_step("recreate", _DOCKER_STEPS, new_image)
@@ -3134,5 +3194,123 @@ async def deploy_docker(request: Request):
         "auto_available": True,
         "message": f"镜像已拉取 ({new_image})，容器正在重建...",
         "data": {"new_image": new_image},
+    }
+
+
+@router.post("/deploy/docker/tar", tags=["om"])
+async def deploy_docker_tar(request: Request):
+    """
+    Docker 场景：上传 docker save 导出的镜像 tar 文件 → docker load → 改 .env DOCKER_IMAGE
+    → docker-compose up -d --no-deps app。适用于无外网 Registry 访问能力的离线环境。
+    可选查询参数 tag：指定后将加载出的镜像重打 tag 到当前 registry 地址下。
+    """
+    if not _om_verify_token(request):
+        return JSONResponse(status_code=401, content={"success": False, "error": "unauthorized"})
+
+    import os
+    import subprocess
+    from pathlib import Path
+    from core.settings import BASE_DIR
+
+    env = _detect_runtime_env()
+    if env["mode"] != "docker":
+        raise HTTPException(status_code=400, detail="当前环境非 Docker，请使用 Bundle 更新")
+
+    # 读取上传文件（docker save 镜像包通常数百 MB～数 GB，放宽到 3GB）
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="未收到文件内容")
+    if len(body) > 3 * 1024 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="镜像 tar 文件超过 3GB 限制")
+
+    # 可选 tag 重打（防注入校验，与 deploy/docker 保持一致）
+    tag = request.query_params.get("tag", "").strip()
+    if tag and not re.match(r"^[A-Za-z0-9._\-:/]+$", tag):
+        raise HTTPException(status_code=400, detail="tag 包含非法字符")
+
+    # 检测 docker CLI + sock
+    import shutil
+    if not shutil.which("docker") or not Path("/var/run/docker.sock").exists():
+        return {
+            "success": True,
+            "auto_available": False,
+            "manual_command": (
+                "容器内无 docker 操作权限，请在宿主机手动执行：\n"
+                "1) 将镜像 tar 拷贝到宿主机任意目录\n"
+                "2) docker load -i <镜像包>.tar\n"
+                "3) docker images 查看加载出的镜像名\n"
+                f"4) DOCKER_IMAGE=<镜像名> docker-compose up -d --no-deps app"
+            ),
+        }
+
+    # 重置进度状态
+    _deploy_progress["done"] = False
+    _deploy_progress["success"] = None
+    _deploy_progress["error"] = ""
+
+    tmp_tar = BASE_DIR / "storage" / "tmp_deploy_image.tar"
+    tmp_tar.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        try:
+            tmp_tar.write_bytes(body)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"写入临时文件失败: {e}")
+
+        # 1) docker load 加载镜像
+        _set_deploy_step("load", _DOCKER_TAR_STEPS)
+        r = subprocess.run(
+            ["docker", "load", "-i", str(tmp_tar)],
+            capture_output=True, text=True, timeout=600,
+        )
+        if r.returncode != 0:
+            _finish_deploy(False, f"镜像加载失败: {r.stderr.strip()}")
+            raise HTTPException(status_code=500, detail=f"镜像加载失败: {r.stderr.strip()}")
+
+        # 从 docker load 输出解析镜像名（多镜像 tar 取最后一个）
+        loaded = re.findall(r"Loaded image:\s*(\S+)", r.stdout)
+        if not loaded:
+            _finish_deploy(False, "无法从 docker load 输出解析镜像名")
+            raise HTTPException(status_code=500, detail="无法从 docker load 输出解析镜像名，请确认 tar 为 docker save 导出")
+        image = loaded[-1]
+
+        # 2) 可选：重打 tag 到当前 registry 地址下
+        current_image = os.environ.get("DOCKER_IMAGE", "")
+        if tag and current_image:
+            registry = current_image.rsplit(":", 1)[0]
+            retagged = f"{registry}:{tag}"
+            r = subprocess.run(
+                ["docker", "tag", image, retagged],
+                capture_output=True, text=True, timeout=30,
+            )
+            if r.returncode == 0:
+                image = retagged
+
+        # 3) 修改 .env 中的 DOCKER_IMAGE
+        _set_deploy_step("update_env", _DOCKER_TAR_STEPS)
+        _set_env_docker_image(BASE_DIR / ".env", image)
+
+        # 4) 重建容器
+        _set_deploy_step("recreate", _DOCKER_TAR_STEPS, image)
+        subprocess.Popen(
+            ["docker-compose", "up", "-d", "--no-deps", "app"],
+            cwd=str(BASE_DIR),
+            env={**os.environ, "DOCKER_IMAGE": image},
+        )
+        _finish_deploy(True)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"部署失败: {e}")
+    finally:
+        try:
+            tmp_tar.unlink()
+        except Exception:
+            pass
+
+    return {
+        "success": True,
+        "auto_available": True,
+        "message": f"镜像已加载 ({image})，容器正在重建...",
+        "data": {"new_image": image},
     }
 
