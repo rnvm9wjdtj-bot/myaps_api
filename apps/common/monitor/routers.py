@@ -3006,9 +3006,16 @@ async def deploy_bundle(request: Request):
                 )
             elif env["mode"] == "windows":
                 if env["windows_variant"] == "nssm":
-                    # NSSM 服务：nssm.exe 不在系统 PATH，需用项目内完整路径调用
+                    # NSSM 服务：nssm.exe 不在系统 PATH，需用项目内完整路径调用。
+                    # 关键：必须用 DETACHED_PROCESS 让 nssm.exe 脱离当前 uvicorn 进程树，
+                    # 否则 nssm restart STOP 阶段会连带杀掉自己（它是服务进程的孙子进程），
+                    # 导致 START 阶段没执行到，服务停了起不来。
                     nssm_exe = str(BASE_DIR / "scripts" / "nssm.exe")
-                    subprocess.Popen([nssm_exe, "restart", "MyAPS_API"])
+                    subprocess.Popen(
+                        [nssm_exe, "restart", "MyAPS_API"],
+                        creationflags=subprocess.DETACHED_PROCESS,
+                        close_fds=True,
+                    )
                 else:
                     # dev_run.bat：进程以非 0 退出码退出，由 bat 循环拉起（退出码 0 会被 bat 视为正常退出而终止循环）
                     os._exit(1)
