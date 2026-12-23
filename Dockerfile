@@ -31,12 +31,27 @@ FROM ${PYTHON_IMAGE}
 
 WORKDIR /app
 
+# === 改动 1: apt 链补 gnupg（docker GPG key 导入需要）===
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
     libmariadb3 \
     curl \
+    gnupg \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/logs /app/storage /app/project_files
+
+# === 改动 2: 新增 docker CLI 安装（om 部署链路用，容器内调宿主机 daemon）===
+# 只装 cli + compose-plugin，不装 docker-ce daemon（daemon 在宿主机）
+# 镜像基础是 Debian bookworm，Docker 源用 /debian/
+RUN install -m 0755 -d /etc/apt/keyrings \
+    && curl -fsSL https://mirrors.aliyun.com/docker-ce/linux/debian/gpg \
+        | gpg --dearmor -o /etc/apt/keyrings/docker.gpg \
+    && chmod a+r /etc/apt/keyrings/docker.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://mirrors.aliyun.com/docker-ce/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+        > /etc/apt/sources.list.d/docker.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /root/.local /root/.local
 

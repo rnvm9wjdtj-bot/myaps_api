@@ -3072,6 +3072,18 @@ async def deploy_bundle(request: Request):
     }
 
 
+def _get_compose_cmd() -> list:
+    """返回 compose 命令前缀，自动适配新旧 docker 环境。
+
+    - 优先 v1: docker-compose（独立二进制）
+    - 回退 v2: docker compose（cli-plugin，Docker 29.x 等新环境无独立二进制）
+    """
+    import shutil
+    if shutil.which("docker-compose"):
+        return ["docker-compose"]
+    return ["docker", "compose"]
+
+
 def _check_deploy_permissions(mode: str) -> dict:
     """部署前权限预检：当前进程用户对更新链路所需资源是否具备足够权限。
 
@@ -3126,8 +3138,22 @@ def _check_deploy_permissions(mode: str) -> dict:
                     )
             except Exception as e:
                 errors.append(f"docker 命令执行异常: {e}")
-        if not shutil.which("docker-compose"):
-            errors.append("容器内无 docker-compose 命令，无法重建容器")
+        if shutil.which("docker-compose"):
+            pass  # v1 独立二进制可用
+        else:
+            # v2 插件回退：docker compose 必须可用（与 _get_compose_cmd 的探测逻辑一致）
+            try:
+                r = subprocess.run(
+                    ["docker", "compose", "version"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                if r.returncode != 0:
+                    errors.append(
+                        "docker compose 插件不可用（无独立 docker-compose 二进制且插件异常）: "
+                        + (r.stderr.strip()[:120] or f"exit={r.returncode}")
+                    )
+            except Exception as e:
+                errors.append(f"docker compose 插件探测异常: {e}")
         env_path = BASE_DIR / ".env"
         if env_path.is_file() and not os.access(env_path, os.W_OK):
             errors.append(f".env 无写权限（需更新 DOCKER_IMAGE）: {env_path}")
@@ -3257,9 +3283,11 @@ async def deploy_docker(request: Request):
         # 3) 重建容器
         _set_deploy_step("recreate", _DOCKER_STEPS, new_image)
         subprocess.Popen(
-            ["docker-compose", "up", "-d", "--no-deps", "app"],
+            _get_compose_cmd() + ["up", "-d", "--no-deps", "app"],
             cwd=str(BASE_DIR),
             env={**os.environ, "DOCKER_IMAGE": new_image},
+            start_new_session=True,   # 脱离 app 进程树：旧容器被 SIGTERM 时不会连带杀掉 compose，避免重建 Conflict
+            close_fds=True,
         )
         _finish_deploy(True)
     except HTTPException:
@@ -3375,9 +3403,11 @@ async def deploy_docker_tar(request: Request):
         # 4) 重建容器
         _set_deploy_step("recreate", _DOCKER_TAR_STEPS, image)
         subprocess.Popen(
-            ["docker-compose", "up", "-d", "--no-deps", "app"],
+            _get_compose_cmd() + ["up", "-d", "--no-deps", "app"],
             cwd=str(BASE_DIR),
             env={**os.environ, "DOCKER_IMAGE": image},
+            start_new_session=True,   # 脱离 app 进程树：旧容器被 SIGTERM 时不会连带杀掉 compose，避免重建 Conflict
+            close_fds=True,
         )
         _finish_deploy(True)
     except HTTPException:
