@@ -2889,6 +2889,11 @@ async def deploy_current(request: Request):
             pass
     data["docker_image"] = docker_image
 
+    # 部署权限预检：供前端置灰禁用远程升级入口
+    perm = _check_deploy_permissions("docker" if env["mode"] == "docker" else "bundle")
+    data["permission_ok"] = perm["ok"]
+    data["permission_errors"] = perm["errors"]
+
     if env["mode"] == "docker":
         # 检测镜像仓库连通性（不可达时前端禁用在线拉取，仅保留 tar 上传）
         data["registry_reachable"] = _check_registry_reachable(docker_image)
@@ -2938,6 +2943,11 @@ async def deploy_bundle(request: Request):
     env = _detect_runtime_env()
     if env["mode"] == "docker":
         raise HTTPException(status_code=400, detail="Docker 场景不支持 bundle 更新，请使用镜像拉取")
+
+    # 权限预检：不足直接拒绝远程升级
+    perm = _check_deploy_permissions("bundle")
+    if not perm["ok"]:
+        raise HTTPException(status_code=403, detail="当前用户权限不足，禁止远程升级: " + "; ".join(perm["errors"]))
 
     # 读取上传文件
     body = await request.body()
@@ -3062,6 +3072,69 @@ async def deploy_bundle(request: Request):
     }
 
 
+def _check_deploy_permissions(mode: str) -> dict:
+    """部署前权限预检：当前进程用户对更新链路所需资源是否具备足够权限。
+
+    mode: "bundle"（Linux/Windows 代码包更新）| "docker"（镜像拉取/tar 更新）
+    返回 {"ok": bool, "errors": [失败原因...]}
+    """
+    import os
+    import shutil
+    import subprocess
+    from core.settings import BASE_DIR
+
+    errors = []
+
+    # 公共：storage 目录可写（临时 bundle/tar 落盘）
+    storage = BASE_DIR / "storage"
+    try:
+        storage.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        errors.append(f"storage 目录不可创建: {storage}")
+    if storage.is_dir() and not os.access(storage, os.W_OK):
+        errors.append(f"storage 目录无写权限: {storage}（当前用户 uid={os.geteuid()}）")
+
+    if mode == "bundle":
+        git_dir = BASE_DIR / ".git"
+        if not git_dir.is_dir():
+            errors.append(".git 目录不存在（bundle 更新依赖 git 仓库）")
+        elif not os.access(git_dir, os.W_OK):
+            errors.append(f".git 目录无写权限（fetch/reset 需要写入）: {git_dir}")
+        if not os.access(BASE_DIR, os.W_OK):
+            errors.append(f"项目目录无写权限（reset --hard 需覆盖文件）: {BASE_DIR}")
+        if not shutil.which("git"):
+            errors.append("git 命令不可用")
+        sh = BASE_DIR / "scripts" / "dev_server.sh"
+        if not sh.is_file():
+            errors.append(f"重启脚本不存在: {sh}")
+        elif not os.access(sh, os.R_OK):
+            errors.append(f"重启脚本不可读（经 bash 执行需读取权限）: {sh}")
+    elif mode == "docker":
+        # docker sock 实际可用性（含权限校验）：docker info 必须成功
+        if not shutil.which("docker"):
+            errors.append("容器内无 docker CLI")
+        else:
+            try:
+                r = subprocess.run(
+                    ["docker", "info", "--format", "ok"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                if r.returncode != 0:
+                    errors.append(
+                        "docker 守护进程不可访问（权限不足或 sock 不通）: "
+                        + (r.stderr.strip()[:120] or f"exit={r.returncode}")
+                    )
+            except Exception as e:
+                errors.append(f"docker 命令执行异常: {e}")
+        if not shutil.which("docker-compose"):
+            errors.append("容器内无 docker-compose 命令，无法重建容器")
+        env_path = BASE_DIR / ".env"
+        if env_path.is_file() and not os.access(env_path, os.W_OK):
+            errors.append(f".env 无写权限（需更新 DOCKER_IMAGE）: {env_path}")
+
+    return {"ok": not errors, "errors": errors}
+
+
 def _check_registry_reachable(image: str, timeout: float = 3.0) -> bool:
     """从镜像名解析 registry 地址并做 TCP 连通性探测。
 
@@ -3118,6 +3191,11 @@ async def deploy_docker(request: Request):
     env = _detect_runtime_env()
     if env["mode"] != "docker":
         raise HTTPException(status_code=400, detail="当前环境非 Docker，请勿使用此端点")
+
+    # 权限预检：不足直接拒绝远程升级
+    perm = _check_deploy_permissions("docker")
+    if not perm["ok"]:
+        raise HTTPException(status_code=403, detail="当前用户权限不足，禁止远程升级: " + "; ".join(perm["errors"]))
 
     # 解析请求体
     try:
@@ -3215,6 +3293,11 @@ async def deploy_docker_tar(request: Request):
     env = _detect_runtime_env()
     if env["mode"] != "docker":
         raise HTTPException(status_code=400, detail="当前环境非 Docker，请使用 Bundle 更新")
+
+    # 权限预检：不足直接拒绝远程升级
+    perm = _check_deploy_permissions("docker")
+    if not perm["ok"]:
+        raise HTTPException(status_code=403, detail="当前用户权限不足，禁止远程升级: " + "; ".join(perm["errors"]))
 
     # 读取上传文件（docker save 镜像包通常数百 MB～数 GB，放宽到 3GB）
     body = await request.body()

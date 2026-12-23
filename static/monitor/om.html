@@ -976,6 +976,15 @@
                     document.getElementById('bundle-current-version').textContent = d.git_version;
                 }
 
+                // 权限预检：当前用户权限不足时整体置灰禁用两个部署区块，并展示具体原因
+                if (d.permission_ok === false) {
+                    const hint = '⛔ 当前用户权限不足，禁止远程升级：' + (d.permission_errors || []).join('；');
+                    dockerBlock.classList.add('disabled');
+                    dockerBlock.setAttribute('data-disabled-hint', hint);
+                    bundleBlock.classList.add('disabled');
+                    bundleBlock.setAttribute('data-disabled-hint', hint);
+                }
+
                 // 打包命令代码块：所有环境都填充（镜像名来自环境变量或 .env 解析）
                 // 注意：占位符含尖括号，必须用 HTML 实体转义，否则会被 innerHTML 当成未知标签吞掉
                 const img = d.docker_image || '&lt;镜像名&gt;:&lt;tag&gt;';
@@ -1077,8 +1086,12 @@
                     document.getElementById('docker-manual-hint').textContent =
                         `⚠️ 容器内无 docker 操作权限，请在宿主机执行：\n${result.manual_command}`;
                     showDeployResult(false, result.manual_command);
+                } else if (result.success === false || resp.status >= 400) {
+                    // 服务端拒绝（如权限预检 403）或部署失败
+                    closeDeployModal();
+                    showDeployResult(false, `❌ ${result.detail || '未知错误'}`);
                 }
-                // auto_available === true 时，进度由轮询模态框处理
+                // auto_available === true 且成功时，进度由轮询模态框处理
             } catch (e) {
                 closeDeployModal();
                 showDeployResult(false, `❌ 部署失败: ${e.message}`);
