@@ -11,7 +11,8 @@ set -e
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SQL_FILE="${SCRIPT_DIR}/monitor_tables.sql"
 ENV_FILE="${SCRIPT_DIR}/../../../.env"
-CONTAINER_NAME="myaps_api"
+# 从环境变量读容器名，与 docker-compose.yml 的 APP_CONTAINER_NAME 保持同一来源，默认 myaps_api
+CONTAINER_NAME="${APP_CONTAINER_NAME:-myaps_api}"
 STORAGE_DIR="/app/storage"
 
 # 默认数据库名

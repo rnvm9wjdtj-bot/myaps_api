@@ -24,7 +24,9 @@
 
 # 项目名固定为 myaps_api（避免与目录名/容器 cwd 推导的项目名不一致导致重建 Conflict）
 # 注意：此名称仅作 compose 分组标签，不等于 container_name；请勿与同宿主其他项目重名
-name: myaps_api
+# 项目名与 app 容器名均提取为变量（COMPOSE_PROJECT_NAME / APP_CONTAINER_NAME），
+# 改租户或多套并存时在 .env 覆盖即可，不必改本文件。默认值保持 myaps_api 兼容存量部署。
+name: ${COMPOSE_PROJECT_NAME:-myaps_api}
 
 services:
   redis:
@@ -71,7 +73,7 @@ services:
 
   app:
     image: ${DOCKER_IMAGE:-gitea.chaoge.xyz/chaoge/myaps-api:master}
-    container_name: myaps_api
+    container_name: ${APP_CONTAINER_NAME:-myaps_api}
     restart: unless-stopped
     network_mode: host
     env_file:

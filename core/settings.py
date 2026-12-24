@@ -232,6 +232,12 @@ MDS_MANUAL_REMOVE = str(os.getenv("MDS_MANUAL_REMOVE", "never")).lower()
 
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
 
+# Docker 部署/运维配置（om 页面容器自定位、旁路重建用）
+# 与 docker-compose.yml 的 COMPOSE_PROJECT_NAME / APP_CONTAINER_NAME 插值同源
+# 默认 myaps_api 兼容存量部署；改租户或多套并存时在 .env 覆盖
+APP_CONTAINER_NAME = os.getenv("APP_CONTAINER_NAME", "myaps_api").strip()
+COMPOSE_PROJECT_NAME = os.getenv("COMPOSE_PROJECT_NAME", "myaps_api").strip()
+
 # 监控阈值配置
 MONITOR_THRESHOLDS = {
     # 资源监控阈值

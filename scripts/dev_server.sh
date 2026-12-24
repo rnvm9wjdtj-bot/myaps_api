@@ -47,7 +47,8 @@ find_python() {
 PYTHON_CMD=$(find_python)
 
 # 配置
-APP_NAME="myaps_api"
+# APP_NAME 用于 gunicorn 进程命名与日志区分，从环境变量读，默认 myaps_api
+APP_NAME="${APP_NAME:-myaps_api}"
 PID_FILE="$PROJECT_DIR/storage/.dev_server.pid"
 LOG_FILE="$PROJECT_DIR/logs/dev_server.log"
 HOST="0.0.0.0"

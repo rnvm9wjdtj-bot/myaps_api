@@ -3111,24 +3111,91 @@ def _docker_image_id(ref: str) -> str:
         return ""
 
 
+def _docker_inspect(ref: str):
+    """docker inspect 封装，成功返回容器/镜像信息 dict，失败返回 None。"""
+    import json as _json
+    import subprocess as _sp
+    try:
+        r = _sp.run(["docker", "inspect", ref],
+                    capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            return _json.loads(r.stdout)[0]
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_self_container_ref() -> str:
+    """定位自身容器的 docker 引用（容器 ID 或名称），失败返回空串。
+
+    单一信号均不可靠，按序尝试多策略，任一成功即返回：
+    1. hostname 为 12~64 位纯十六进制 → 默认网络模式下的容器 ID
+       （host 网络模式下 hostname 继承宿主机名，不满足十六进制特征）
+    2. /proc/self/cgroup 解析 64 位容器 ID（cgroup v1 及部分 v2 场景；
+       cgroup v2 隐私命名空间下可能为 '0::/'，解析不到则跳过）
+    3. compose 固定容器名（APP_CONTAINER_NAME 配置项，默认 myaps_api）
+    4. compose 服务标签过滤（docker ps -q --filter label=...service=app），
+       恰好一个结果且其项目标签与 COMPOSE_PROJECT_NAME（默认 myaps_api）一致时采用；
+       多个结果或项目不匹配说明存在多套容器并存/无关项目，放弃以免误定位
+    """
+    import re as _re
+    import socket as _socket
+    import subprocess as _sp
+
+    # 容器名/项目名统一从 settings 读（与 docker-compose.yml 的插值同一来源）
+    from core.settings import APP_CONTAINER_NAME, COMPOSE_PROJECT_NAME
+    container_name = APP_CONTAINER_NAME
+    project_name = COMPOSE_PROJECT_NAME
+
+    # 1) hostname 特征
+    hostname = _socket.gethostname()
+    if _re.fullmatch(r"[0-9a-f]{12,64}", hostname) and _docker_inspect(hostname):
+        return hostname
+    # 2) cgroup 解析
+    try:
+        from pathlib import Path as _P
+        cgroup = _P("/proc/self/cgroup").read_text(errors="ignore")
+        m = _re.search(r"[0-9a-f]{64}", cgroup)
+        if m and _docker_inspect(m.group(0)):
+            return m.group(0)
+    except Exception:
+        pass
+    # 3) compose 固定容器名
+    if _docker_inspect(container_name):
+        return container_name
+    # 4) compose 服务标签过滤（唯一结果才采用）
+    #    仅按 service=app 过滤可能命中同宿主机上其他 compose 项目的 app 容器
+    #    （自身非 compose 部署时无标签不进结果集），故命中后校验项目标签与
+    #    compose 文件 name 一致，不匹配则放弃以免误定位
+    try:
+        r = _sp.run(
+            ["docker", "ps", "-q", "--filter", "label=com.docker.compose.service=app"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if r.returncode == 0:
+            ids = r.stdout.split()
+            if len(ids) == 1:
+                info = _docker_inspect(ids[0])
+                labels = (info or {}).get("Config", {}).get("Labels") or {}
+                if info and labels.get("com.docker.compose.project") == project_name:
+                    return ids[0]
+    except Exception:
+        pass
+    return ""
+
+
 def _running_container_image_id() -> str:
     """查询当前进程所在容器实际运行的镜像 ID（docker inspect .Image），失败返回空串。
 
     同版本短路的判断基线必须用它，而非 .env 的 DOCKER_IMAGE：两者可能因手动
     改过 .env 或上次重建被中断而不一致，以 .env 为基线会误判「一致」→ 跳过
     重建 → 前端假成功但容器仍跑旧镜像。
-    失败（inspect 异常等）返回空串，短路条件不成立 → 走正常重建，fail-safe。
+    失败（容器定位失败/inspect 异常等）返回空串，短路条件不成立 → 走正常
+    重建，fail-safe。
     """
-    import socket as _socket
-    import subprocess as _sp
-    try:
-        r = _sp.run(
-            ["docker", "inspect", "--format", "{{.Image}}", _socket.gethostname()],
-            capture_output=True, text=True, timeout=10,
-        )
-        return r.stdout.strip() if r.returncode == 0 else ""
-    except Exception:
-        return ""
+    ref = _resolve_self_container_ref()
+    info = _docker_inspect(ref) if ref else None
+    return (info or {}).get("Image", "")
 
 
 async def _rebuild_container_via_sibling(cli_image: str, new_image: str) -> None:
@@ -3159,18 +3226,20 @@ async def _rebuild_container_via_sibling(cli_image: str, new_image: str) -> None
                    含 docker CLI 与 compose 插件，Dockerfile 已于 build 阶段安装）
         new_image: 本次要部署的镜像（透传给 compose 进程环境，优先于 .env 插值）
     """
-    import json as _json
-    import socket as _socket
     import subprocess as _sp
 
     # 1) 定位自身容器，读取 compose 项目名与挂载表（旁路容器需 1:1 复刻挂载，
     #    才能以相同的项目目录与卷源执行 compose）
-    self_ref = _socket.gethostname()  # 容器内 hostname 默认为容器 ID
-    r = _sp.run(["docker", "inspect", self_ref],
-                capture_output=True, text=True, timeout=15)
-    if r.returncode != 0:
-        raise RuntimeError(f"inspect 自身容器失败: {r.stderr.strip()[:200]}")
-    info = _json.loads(r.stdout)[0]
+    #    注意不能用 socket.gethostname() 直接当容器 ID：host 网络模式下
+    #    hostname 继承自宿主机，须走多策略解析链
+    self_ref = _resolve_self_container_ref()
+    if not self_ref:
+        raise RuntimeError(
+            "无法定位自身容器（host 网络 + cgroup v2 场景下 hostname/cgroup "
+            "均不可用，且 compose 容器名/服务标签未命中），重建中止（旧容器保持运行）")
+    info = _docker_inspect(self_ref)
+    if info is None:
+        raise RuntimeError(f"inspect 自身容器失败: {self_ref}")
     project = (info.get("Config", {}).get("Labels") or {}).get(
         "com.docker.compose.project", "")
     if not project:
