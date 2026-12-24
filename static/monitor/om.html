@@ -1178,17 +1178,23 @@
                     if (d.done) {
                         clearInterval(_deployPollTimer); _deployPollTimer = null;
                         const bar = document.getElementById('deploy-modal-bar');
+                        const warns = (d.warnings || []).map(w => `⚠️ ${w}`).join('\n');
                         if (d.success) {
                             document.getElementById('deploy-modal-step').textContent = '✅ 部署完成';
                             bar.style.width = '100%';
                             document.getElementById('deploy-modal-percent').textContent = '100%';
+                            if (warns) {
+                                document.getElementById('deploy-modal-message').textContent = warns;
+                            }
                         } else {
                             bar.classList.add('error');
                             document.getElementById('deploy-modal-step').textContent = '❌ 部署失败';
                             document.getElementById('deploy-modal-message').textContent = d.error || '未知错误';
                         }
                         document.getElementById('deploy-modal-close').style.display = '';
-                        showDeployResult(d.success, d.success ? '✅ 部署完成' : `❌ ${d.error}`);
+                        showDeployResult(d.success, d.success
+                            ? (warns ? `✅ 部署完成（${warns}）` : '✅ 部署完成')
+                            : `❌ ${d.error}`);
                         if (d.success) pollHealth();
                     }
                 } catch (e) {

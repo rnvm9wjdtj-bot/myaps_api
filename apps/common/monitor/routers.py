@@ -1042,6 +1042,20 @@ async def save_config_file(kind: str, request: Request):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"写入失败: {e}")
 
+    # 回读校验：Docker 单文件 bind mount 错位时（容器内文件被 docker cp 污染，
+    # 看到的是覆盖层副本而非宿主机真实文件），write_text 会静默写到覆盖层，
+    # 宿主机文件不变。回读对比可自动发现此类错位。
+    try:
+        written_back = path.read_text(encoding="utf-8")
+        if written_back != content:
+            warn_msg = ("回读校验失败：容器内读取到的文件与预期写入不一致，"
+                        "bind mount 可能错位。请在宿主机执行 "
+                        "`docker compose up -d --no-deps --force-recreate app` 重建容器")
+            logger.warning("配置写入错位", path.name, warn_msg)
+            warnings.append(warn_msg)
+    except Exception as e:
+        warnings.append(f"回读校验异常（不影响本次写入）: {e}")
+
     stat = path.stat()
     return {
         "success": True,
@@ -2767,7 +2781,51 @@ _deploy_progress = {
     "done": False,          # 是否已结束
     "success": None,        # 结束结果 True/False
     "error": "",            # 错误信息
+    "warnings": [],         # 非致命告警（如 .env 回读校验失败）
 }
+
+# .env 写入回读校验失败的统一告警文案（bind mount 错位时宿主机侧修复指引）
+_ENV_MISALIGN_WARN = (".env 回读校验失败（bind mount 可能错位），请在宿主机执行 "
+                      "`docker compose up -d --no-deps --force-recreate app` 重建容器")
+
+
+def _load_deploy_warnings() -> list:
+    """读取落盘的部署告警（跨进程重启持久，供 /deploy/status 合并返回）。
+
+    旁路重建会 stop 当前容器，进程重启后 _deploy_progress 重新初始化，
+    主升级路径产生的告警必须落盘才能在重启后仍被轮询到。
+    """
+    from core.settings import BASE_DIR
+    try:
+        data = json.loads((BASE_DIR / "storage" / "deploy_warnings.json")
+                          .read_text(encoding="utf-8"))
+        return list(data) if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _append_deploy_warning(msg: str):
+    """追加一条部署告警到落盘文件（去重，进程重启后仍可见）。"""
+    from core.settings import BASE_DIR
+    try:
+        f = BASE_DIR / "storage" / "deploy_warnings.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        warns = _load_deploy_warnings()
+        if msg not in warns:
+            warns.append(msg)
+        f.write_text(json.dumps(warns, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        logger.warning("部署告警落盘失败", str(e))
+
+
+def _clear_deploy_warnings():
+    """清空落盘的部署告警（新部署开始时调用）。"""
+    from core.settings import BASE_DIR
+    try:
+        (BASE_DIR / "storage" / "deploy_warnings.json").write_text(
+            "[]", encoding="utf-8")
+    except Exception:
+        pass
 
 # 部署步骤定义（百分比分配）
 _BUNDLE_STEPS = [
@@ -2934,7 +2992,15 @@ async def deploy_status(request: Request):
     """返回部署进度状态，供前端轮询。"""
     if not _om_verify_token(request):
         return JSONResponse(status_code=401, content={"success": False, "error": "unauthorized"})
-    return {"success": True, "data": dict(_deploy_progress)}
+    data = dict(_deploy_progress)
+    # 合并落盘告警：旁路重建重启进程后内存字典已重置，落盘文件保证主路径
+    # 的 .env 错位告警在重启后仍能被轮询展示
+    disk_warns = _load_deploy_warnings()
+    if disk_warns:
+        merged = list(data.get("warnings") or [])
+        merged += [w for w in disk_warns if w not in merged]
+        data["warnings"] = merged
+    return {"success": True, "data": data}
 
 
 @router.post("/deploy/bundle", tags=["om"])
@@ -2999,6 +3065,8 @@ async def deploy_bundle(request: Request):
     _deploy_progress["done"] = False
     _deploy_progress["success"] = None
     _deploy_progress["error"] = ""
+    _deploy_progress["warnings"] = []
+    _clear_deploy_warnings()
 
     try:
         # 1) 完整性校验
@@ -3407,10 +3475,14 @@ def _check_registry_reachable(image: str, timeout: float = 3.0) -> bool:
         return False
 
 
-def _set_env_docker_image(env_path, new_image: str):
-    """更新 .env 中的 DOCKER_IMAGE 配置项（不存在则追加）。"""
+def _set_env_docker_image(env_path, new_image: str) -> bool:
+    """更新 .env 中的 DOCKER_IMAGE 配置项（不存在则追加）。
+
+    返回回读校验是否通过：False 表示容器内写入后回读不到目标值，
+    说明 bind mount 错位（容器内文件被 docker cp 污染为覆盖层副本）。
+    """
     if not env_path.is_file():
-        return
+        return True
     env_content = env_path.read_text()
     if "DOCKER_IMAGE=" in env_content:
         env_content = re.sub(r"^DOCKER_IMAGE=.*$", f"DOCKER_IMAGE={new_image}",
@@ -3418,6 +3490,23 @@ def _set_env_docker_image(env_path, new_image: str):
     else:
         env_content += f"\nDOCKER_IMAGE={new_image}\n"
     env_path.write_text(env_content)
+
+    # 回读校验：与 save_config_file 同一逻辑——容器内写入若落到覆盖层副本，
+    # 回读时 DOCKER_IMAGE 仍是旧值。
+    try:
+        written_back = env_path.read_text()
+        if f"DOCKER_IMAGE={new_image}" in written_back:
+            return True
+        logger.warning(
+            ".env 写入后回读未找到 DOCKER_IMAGE 新值",
+            f"预期 DOCKER_IMAGE={new_image}",
+            "bind mount 可能错位，请在宿主机执行 "
+            "`docker compose up -d --no-deps --force-recreate app` 重建容器",
+        )
+        return False
+    except Exception as e:
+        logger.warning(".env 回读校验异常", str(e))
+        return True
 
 
 @router.post("/deploy/docker", tags=["om"])
@@ -3479,6 +3568,8 @@ async def deploy_docker(request: Request):
     _deploy_progress["done"] = False
     _deploy_progress["success"] = None
     _deploy_progress["error"] = ""
+    _deploy_progress["warnings"] = []
+    _clear_deploy_warnings()
 
     try:
         # 1) 拉取镜像
@@ -3512,7 +3603,9 @@ async def deploy_docker(request: Request):
             _finish_deploy(True)
             _deploy_progress["message"] = "镜像与当前运行版本一致，跳过重建"
             # 顺带对齐 .env，避免其长期偏离实际运行版本
-            _set_env_docker_image(BASE_DIR / ".env", new_image)
+            env_ok = _set_env_docker_image(BASE_DIR / ".env", new_image)
+            if not env_ok:
+                _append_deploy_warning(_ENV_MISALIGN_WARN)
             return {
                 "success": True,
                 "message": f"镜像 {new_image} 与当前运行版本一致，无需更新，已跳过重建",
@@ -3521,7 +3614,11 @@ async def deploy_docker(request: Request):
 
         # 2) 修改 .env 中的 DOCKER_IMAGE
         _set_deploy_step("update_env", _DOCKER_STEPS)
-        _set_env_docker_image(BASE_DIR / ".env", new_image)
+        env_ok = _set_env_docker_image(BASE_DIR / ".env", new_image)
+        if not env_ok:
+            # .env 写入错位不阻断升级（旁路重建仍会执行）；告警落盘，进程随
+            # 旧容器停止而重启后仍可经 /deploy/status 轮询到
+            _append_deploy_warning(_ENV_MISALIGN_WARN)
 
         # 3) 重建容器：必须由旁路容器执行（见 _rebuild_container_via_sibling docstring——
         #    compose up 会 stop 当前所在容器，PID namespace 整体销毁，容器内任何客户端都无法存活）
@@ -3603,6 +3700,8 @@ async def deploy_docker_tar(request: Request):
     _deploy_progress["done"] = False
     _deploy_progress["success"] = None
     _deploy_progress["error"] = ""
+    _deploy_progress["warnings"] = []
+    _clear_deploy_warnings()
 
     tmp_tar = BASE_DIR / "storage" / "tmp_deploy_image.tar"
     tmp_tar.parent.mkdir(parents=True, exist_ok=True)
@@ -3654,7 +3753,9 @@ async def deploy_docker_tar(request: Request):
             _finish_deploy(True)
             _deploy_progress["message"] = "镜像与当前运行版本一致，跳过重建"
             # 顺带对齐 .env，避免其长期偏离实际运行版本
-            _set_env_docker_image(BASE_DIR / ".env", image)
+            env_ok = _set_env_docker_image(BASE_DIR / ".env", image)
+            if not env_ok:
+                _append_deploy_warning(_ENV_MISALIGN_WARN)
             return {
                 "success": True,
                 "message": f"镜像 {image} 与当前运行版本一致，无需更新，已跳过重建",
@@ -3663,7 +3764,11 @@ async def deploy_docker_tar(request: Request):
 
         # 3) 修改 .env 中的 DOCKER_IMAGE
         _set_deploy_step("update_env", _DOCKER_TAR_STEPS)
-        _set_env_docker_image(BASE_DIR / ".env", image)
+        env_ok = _set_env_docker_image(BASE_DIR / ".env", image)
+        if not env_ok:
+            # .env 写入错位不阻断升级（旁路重建仍会执行）；告警落盘，进程随
+            # 旧容器停止而重启后仍可经 /deploy/status 轮询到
+            _append_deploy_warning(_ENV_MISALIGN_WARN)
 
         # 4) 重建容器：必须由旁路容器执行（见 _rebuild_container_via_sibling docstring）
         #    旁路镜像优先用运行容器镜像 ID（本地必存在且含 docker CLI），查询失败时回退 .env 引用
