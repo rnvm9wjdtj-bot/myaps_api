@@ -3111,16 +3111,110 @@ def _docker_image_id(ref: str) -> str:
         return ""
 
 
-def _get_compose_cmd() -> list:
-    """返回 compose 命令前缀，自动适配新旧 docker 环境。
+async def _rebuild_container_via_sibling(cli_image: str, new_image: str) -> None:
+    """通过旁路容器执行 compose up 重建 app 容器（Docker 链路专用）。
 
-    - 优先 v1: docker-compose（独立二进制）
-    - 回退 v2: docker compose（cli-plugin，Docker 29.x 等新环境无独立二进制）
+    为什么不能用 Popen(compose up)：compose up 的第一步是 stop 旧容器，而旧容器
+    正是当前进程所在容器——容器停止时其 PID namespace 内的所有进程（包括
+    start_new_session/setsid 分离出去的 compose 客户端）都会被内核连带杀死，
+    重建流程必然中断（Docker 环境已 3 次复现：Conflict / 容器未重建 / 遗弃在
+    Created）。setsid 只能脱离进程组与会话，无法逃离 PID namespace，因此
+    Linux 原生（dev_server.sh）与 Windows（NSSM）可用，容器内不可用。
+
+    解决方案（Watchtower 自更新同款模式）：借助 docker.sock 启动一个与 app
+    容器平级的旁路容器，由它在容器外执行 compose up，生命周期不受旧容器停止
+    影响。执行顺序天然安全：旁路容器先创建并运行 → 它的 compose up 才会 stop
+    旧容器 → 本进程与 docker run 客户端随后被杀时，重建已由旁路容器接管。
+    若旁路容器启动失败或其内部 compose 报错，旧容器保持运行，服务不中断
+    （fail-safe）。
+
+    注意：docker run -d 的返回码只覆盖容器创建/启动，不反映容器内 compose 的
+    执行结果。因此启动后设有观察窗口轮询旁路容器退出码：compose 在窗口内
+    失败（缺 compose 文件、插值报错、插件缺失等，均秒级失败）时，取其日志
+    尾部抛出 RuntimeError，由调用方 _finish_deploy(False) 反显到前端；compose
+    成功路径下本进程会随旧容器被 stop 而终止，无需（也无法）报告成功。
+
+    参数:
+        cli_image: 旁路容器使用的镜像（取当前运行镜像——部署链路所在镜像必定
+                   含 docker CLI 与 compose 插件，Dockerfile 已于 build 阶段安装）
+        new_image: 本次要部署的镜像（透传给 compose 进程环境，优先于 .env 插值）
     """
-    import shutil
-    if shutil.which("docker-compose"):
-        return ["docker-compose"]
-    return ["docker", "compose"]
+    import json as _json
+    import socket as _socket
+    import subprocess as _sp
+
+    # 1) 定位自身容器，读取 compose 项目名与挂载表（旁路容器需 1:1 复刻挂载，
+    #    才能以相同的项目目录与卷源执行 compose）
+    self_ref = _socket.gethostname()  # 容器内 hostname 默认为容器 ID
+    r = _sp.run(["docker", "inspect", self_ref],
+                capture_output=True, text=True, timeout=15)
+    if r.returncode != 0:
+        raise RuntimeError(f"inspect 自身容器失败: {r.stderr.strip()[:200]}")
+    info = _json.loads(r.stdout)[0]
+    project = (info.get("Config", {}).get("Labels") or {}).get(
+        "com.docker.compose.project", "")
+    if not project:
+        raise RuntimeError(
+            "自身容器缺少 com.docker.compose.project 标签，无法确定重建项目名")
+    workdir = info.get("Config", {}).get("WorkingDir") or "/app"
+    mounts = [m for m in (info.get("Mounts") or [])
+              if m.get("Source") and m.get("Destination")
+              and str(m["Source"]).startswith("/")]  # 命名卷（Source 非路径）不复制
+
+    # 2) 组装旁路容器：sock + 自身全部 bind mount + compose 项目名/镜像环境。
+    #    不用 --rm：compose 失败时需保留容器取日志定位原因；残留由下次部署
+    #    前的预清理（docker rm -f）兜底。
+    sib_name = "myaps-rebuild"
+    _sp.run(["docker", "rm", "-f", sib_name],
+            capture_output=True, text=True, timeout=15)
+    cmd = ["docker", "run", "-d", "--name", sib_name,
+           "-v", "/var/run/docker.sock:/var/run/docker.sock"]
+    seen = {"/var/run/docker.sock:/var/run/docker.sock"}
+    for m in mounts:
+        spec = f"{m['Source']}:{m['Destination']}"
+        if m.get("RW") is False:
+            spec += ":ro"
+        if spec not in seen:
+            seen.add(spec)
+            cmd += ["-v", spec]
+    if project:
+        cmd += ["-e", f"COMPOSE_PROJECT_NAME={project}"]
+    cmd += ["-e", f"DOCKER_IMAGE={new_image}",
+            "-w", workdir, "--entrypoint", "/usr/bin/docker", cli_image,
+            "compose", "-f", f"{workdir}/docker-compose.yml",
+            "up", "-d", "--no-deps", "app"]
+
+    # 3) 启动旁路容器（-d 立即返回；重建由旁路容器异步执行）
+    r = _sp.run(cmd, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError(f"启动旁路重建容器失败: {r.stderr.strip()[:200]}")
+    logger.info("容器重建", "旁路容器已接管",
+                f"compose 将在旁路容器中重建 app（{new_image}）")
+    _deploy_progress["message"] = "旁路容器已接管，等待重建结果…"
+
+    # 4) 观察窗口：轮询旁路容器退出码，把秒级失败（compose 文件缺失、插值
+    #    报错、插件缺失等）在返回前捕获并反显到前端；compose 成功路径下本
+    #    进程会随旧容器被 stop 而终止，观察窗口自然结束，由前端 pollHealth
+    #    推进模态框终态。窗口超时视为重建仍在进行，照常返回。
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        await asyncio.sleep(2)
+        s = _sp.run(
+            ["docker", "inspect", "-f", "{{.State.Status}}|{{.State.ExitCode}}",
+             sib_name],
+            capture_output=True, text=True, timeout=15,
+        )
+        if s.returncode != 0:
+            break  # 容器不存在（被外部清理）→ 无法判定，交给部署链路后续状态
+        status, _, code = s.stdout.strip().partition("|")
+        if status != "running":
+            if code == "0":
+                break  # compose 已正常退出（旧容器大概率已被替换）
+            logs = _sp.run(["docker", "logs", "--tail", "20", sib_name],
+                           capture_output=True, text=True, timeout=15)
+            tail = " / ".join((logs.stdout + logs.stderr).strip().splitlines()[-5:])
+            raise RuntimeError(
+                f"旁路容器内重建失败（exit {code}）: {tail[:300]}")
 
 
 def _check_deploy_permissions(mode: str) -> dict:
@@ -3180,7 +3274,7 @@ def _check_deploy_permissions(mode: str) -> dict:
         if shutil.which("docker-compose"):
             pass  # v1 独立二进制可用
         else:
-            # v2 插件回退：docker compose 必须可用（与 _get_compose_cmd 的探测逻辑一致）
+            # v2 插件回退：docker compose 必须可用（旁路容器内的重建命令依赖镜像内的 compose 插件）
             try:
                 r = subprocess.run(
                     ["docker", "compose", "version"],
@@ -3336,15 +3430,15 @@ async def deploy_docker(request: Request):
         _set_deploy_step("update_env", _DOCKER_STEPS)
         _set_env_docker_image(BASE_DIR / ".env", new_image)
 
-        # 3) 重建容器
+        # 3) 重建容器：必须由旁路容器执行（见 _rebuild_container_via_sibling docstring——
+        #    compose up 会 stop 当前所在容器，PID namespace 整体销毁，容器内任何客户端都无法存活）
         _set_deploy_step("recreate", _DOCKER_STEPS, new_image)
-        subprocess.Popen(
-            _get_compose_cmd() + ["up", "-d", "--no-deps", "app"],
-            cwd=str(BASE_DIR),
-            env={**os.environ, "DOCKER_IMAGE": new_image},
-            start_new_session=True,   # 脱离 app 进程树：旧容器被 SIGTERM 时不会连带杀掉 compose，避免重建 Conflict
-            close_fds=True,
-        )
+        try:
+            await _rebuild_container_via_sibling(current_image, new_image)
+        except Exception as e:
+            # fail-safe：旁路容器启动失败时旧容器仍在运行，服务不中断，明确报错
+            _finish_deploy(False, f"重建失败: {e}")
+            raise HTTPException(status_code=500, detail=f"重建失败: {e}")
         _finish_deploy(True)
     except HTTPException:
         raise
@@ -3473,15 +3567,14 @@ async def deploy_docker_tar(request: Request):
         _set_deploy_step("update_env", _DOCKER_TAR_STEPS)
         _set_env_docker_image(BASE_DIR / ".env", image)
 
-        # 4) 重建容器
+        # 4) 重建容器：必须由旁路容器执行（见 _rebuild_container_via_sibling docstring）
         _set_deploy_step("recreate", _DOCKER_TAR_STEPS, image)
-        subprocess.Popen(
-            _get_compose_cmd() + ["up", "-d", "--no-deps", "app"],
-            cwd=str(BASE_DIR),
-            env={**os.environ, "DOCKER_IMAGE": image},
-            start_new_session=True,   # 脱离 app 进程树：旧容器被 SIGTERM 时不会连带杀掉 compose，避免重建 Conflict
-            close_fds=True,
-        )
+        try:
+            await _rebuild_container_via_sibling(current_image, image)
+        except Exception as e:
+            # fail-safe：旁路容器启动失败时旧容器仍在运行，服务不中断，明确报错
+            _finish_deploy(False, f"重建失败: {e}")
+            raise HTTPException(status_code=500, detail=f"重建失败: {e}")
         _finish_deploy(True)
     except HTTPException:
         raise

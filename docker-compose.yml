@@ -1,23 +1,30 @@
 # MyAPS API Docker Compose 配置
 #
-# 使用方法：
-#   生产部署（从Gitea Registry拉取）：
-#     DOCKER_IMAGE=gitea.chaoge.xyz/chaoge/myaps-api:master docker-compose up -d
-#   
-#   本地构建部署：
-#     docker-compose up -d --build
+# 适用场景：干净新宿主机首次手动起容器 + 后续 om 页面运维（tar 上传升级）
 #
-# 配置文件挂载：
-#   自动根据 .env 中的 PROJECT_DIR 挂载整个目录
-#   - ./project_files/${PROJECT_DIR}:/app/project_files/${PROJECT_DIR}
+# 部署方式（离线/内网）：
+#   首次部署（手动）：
+#     1. docker load -i images/myaps-api-<tag>.tar
+#     2. cp placeholder.env .env 并填写租户/数据库配置
+#     3. docker compose up -d
+#   后续升级（om 页面）：
+#     浏览器访问 om 页面 → 「🚀 部署更新」→ 上传新 tar 包 → 自动 load + 改 .env + 重建 app
 #
-#   包含文件：
-#     - {PROJECT_JSON}.json (租户配置)
-#     - remind.py (告警配置)
-#     - client.py 等Git托管文件（覆盖无影响）
+# 注意：
+#   - 本环境禁止从外部 registry 拉取镜像，所有镜像由部署人员自带 tar 包。
+#   - 所有宿主机 bind-mount 源路径使用 ${HOST_DEPLOY_DIR} 绝对路径（而非 ./ 相对路径）。
+#     原因：compose 文件被挂进 app 容器 /app/docker-compose.yml，若用 ./ 相对路径，
+#     容器内执行 docker compose 时相对路径会解析成 /app/xxx，宿主机上不存在该路径，
+#     daemon 会自动建空目录挂载，导致 postgres/redis 数据"丢失"。绝对路径在宿主机与
+#     容器内解析结果一致，可根治此问题。
+#   - HOST_DEPLOY_DIR 必须与本文件在宿主机上的实际绝对路径一致；部署到别的目录时，
+#     在 .env 里设置 HOST_DEPLOY_DIR=/实际/绝对/路径 覆盖默认值。
 #
-# 网络模式：
-#   全部使用host模式，统一通过localhost访问各服务
+# 网络模式：host 模式，所有服务通过 localhost 直接访问
+
+# 项目名固定为 myaps_api（避免与目录名/容器 cwd 推导的项目名不一致导致重建 Conflict）
+# 注意：此名称仅作 compose 分组标签，不等于 container_name；请勿与同宿主其他项目重名
+name: myaps_api
 
 services:
   redis:
@@ -28,13 +35,14 @@ services:
     environment:
       - TZ=${TIMEZONE:-Asia/Shanghai}
     volumes:
-      - ./volumes/redis:/data
+      - ${HOST_DEPLOY_DIR}/volumes/redis:/data
     command: redis-server --appendonly yes
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
 
   postgres:
     image: postgres:16-alpine
@@ -49,14 +57,17 @@ services:
       - POSTGRES_USER=${THIS_DB_USER}
       - POSTGRES_PASSWORD=${THIS_DB_PASSWORD}
       - POSTGRES_DB=${THIS_DB_NAME}
-      - POSTGRES_PORT=${THIS_DB_PORT:-5432}
+      # 注意: postgres 官方镜像不支持 POSTGRES_PORT 环境变量改监听端口，固定监听 5432
     volumes:
-      - ./volumes/postgres:/var/lib/postgresql/data
+      - ${HOST_DEPLOY_DIR}/volumes/postgres:/var/lib/postgresql/data
+    # 数据量大时默认 10s 宽限期可能来不及做 shutdown checkpoint，放宽到 60s
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${THIS_DB_USER} -d ${THIS_DB_NAME}"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 30s
 
   app:
     image: ${DOCKER_IMAGE:-gitea.chaoge.xyz/chaoge/myaps-api:master}
@@ -70,22 +81,42 @@ services:
       - REDIS_HOST=${REDIS_HOST:-localhost}
       - THIS_DB_HOST=${THIS_DB_HOST:-localhost}
       - GUNICORN_BIND=0.0.0.0:${PORT:-8000}
+      - GUNICORN_TIMEOUT=${GUNICORN_TIMEOUT:-360}  # Worker超时时间，默认360秒
       - APP_ROOT=/app
       - TZ=${TIMEZONE:-Asia/Shanghai}
     volumes:
       # 日志持久化
-      - ./logs:/app/logs
-      # 存储持久化（SQLite、Binlog位置等）
-      - ./storage:/app/storage
+      - ${HOST_DEPLOY_DIR}/logs:/app/logs
+      # 存储持久化（SQLite、Binlog位置、tar 上传临时文件等）
+      - ${HOST_DEPLOY_DIR}/storage:/app/storage
       # 额外挂载存储目录到 apps 路径（适配代码中的相对路径引用）
-      - ./storage:/app/apps/storage
-      - ./storage:/app/apps/data_opt/storage
+      - ${HOST_DEPLOY_DIR}/storage:/app/apps/storage
+      - ${HOST_DEPLOY_DIR}/storage:/app/apps/data_opt/storage
       # 项目配置目录挂载（自动使用.env中的PROJECT_DIR）
       # 挂载整个目录，自动包含：
       #   - {PROJECT_JSON}.json (租户配置)
       #   - remind.py (告警配置)
       #   - client.py 等托管文件会被覆盖，但内容相同无影响
-      - ./project_files/${PROJECT_DIR}:/app/project_files/${PROJECT_DIR}
+      - ${HOST_DEPLOY_DIR}/project_files/${PROJECT_DIR}:/app/project_files/${PROJECT_DIR}
+      # .env 文件挂载（读写）：
+      #   om 页面「环境变量」页签需读取 /app/.env 物理文件
+      #   tar 上传升级成功后需回写 DOCKER_IMAGE 行
+      # 注意: env_file 仅注入环境变量，不会把文件本身挂进容器，必须显式挂载
+      - ${HOST_DEPLOY_DIR}/.env:/app/.env
+      # Docker daemon socket: 容器内执行 docker load / docker compose up（om 运维链路）
+      # ⚠️ 安全取舍: 挂载 docker.sock 等于把宿主机 root 权限交给 app 容器。
+      #   必须保证 app 镜像可信、且 8000 端口不暴露到不可信网络（内网部署）。
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 宿主机最新的 docker-compose.yml 覆盖镜像内置旧版（容器内 compose CLI 读这份）
+      # 部署代码只改 .env 不改 compose，故 :ro 安全
+      - ${HOST_DEPLOY_DIR}/docker-compose.yml:/app/docker-compose.yml:ro
+      # 说明:
+      #   - docker CLI (docker-ce-cli / docker-compose-plugin) 已烤入镜像，无需挂载宿主机二进制
+      #   - 本环境不拉外部镜像，无需挂载 ~/.docker/config.json registry 认证
+      #   - docker-compose wrapper 脚本待源码 P1（_get_compose_cmd）合入后也不再需要
+      #
+      # ⚠️ om 重建纪律: om 页面升级只允许执行 `docker compose up -d --no-deps app`，
+      #   禁止在容器内执行全量 `docker compose up -d`（会联动重建 redis/postgres/uptime-kuma）。
     depends_on:
       redis:
         condition: service_healthy
@@ -95,7 +126,33 @@ services:
       test: ["CMD", "curl", "-f", "http://localhost:${PORT:-8000}/docs"]
       interval: 30s
       timeout: 10s
-      start_period: 10s
+      start_period: 60s
       retries: 3
 
+  # ============ 附加服务（默认开启）============
+  # 监控和管理工具，随基础服务一起启动
 
+  uptime-kuma:
+    image: louislam/uptime-kuma:1.23.13
+    container_name: myaps_uptime_kuma
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - UPTIME_KUMA_LISTEN=0.0.0.0:${UPTIME_KUMA_PORT:-3001}
+      - TZ=${TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - ${HOST_DEPLOY_DIR}/volumes/uptime-kuma:/app/data
+    healthcheck:
+      test: ["CMD", "node", "server/server.js", "--healthcheck"]
+      interval: 60s
+      timeout: 20s
+      start_period: 40s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 128M
