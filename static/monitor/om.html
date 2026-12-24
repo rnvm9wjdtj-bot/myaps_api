@@ -918,7 +918,13 @@
                 editing = false;
                 applyViewMode();
                 await loadConfig(currentKind);
-                alert(`✅ 已保存到 ${result.path}`);
+                // 过程告警反显：保存成功但服务端发生降级/异常事件（如 Docker 单文件挂载下的非原子写回退）
+                const warns = (result.warnings || []).map(w => `⚠️ ${w}`);
+                if (warns.length) {
+                    alert(`✅ 已保存到 ${result.path}\n\n保存过程中出现以下告警：\n${warns.join('\n')}`);
+                } else {
+                    alert(`✅ 已保存到 ${result.path}`);
+                }
             } catch (e) {
                 alert(`保存出错: ${e.message}`);
             }

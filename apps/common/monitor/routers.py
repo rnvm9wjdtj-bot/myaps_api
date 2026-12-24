@@ -1015,11 +1015,30 @@ async def save_config_file(kind: str, request: Request):
 
     path = _resolve_config_file_path(kind)
 
+    # 过程告警：写盘过程中的降级/异常事件，随响应反显到 om 页面
+    warnings = []
+
     # 原子写：先写临时文件再 rename，避免半写状态
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     try:
+        # tmp 写失败（磁盘满/目录权限）直接报错，不回退：此时目标文件仍完好，
+        # 若继续原地覆盖写，'w' 模式打开即 truncate，ENOSPC 下会留下空/半写文件
         tmp_path.write_text(content, encoding="utf-8")
-        _os.replace(str(tmp_path), str(path))
+        try:
+            _os.replace(str(tmp_path), str(path))
+        except OSError as e:
+            # Docker 场景：.env 以单文件 bind mount 挂载（./.env:/app/.env）时，
+            # replace 的目标是挂载点，内核返回 EBUSY（Device or resource busy）。
+            # 回退为原地覆盖写：bind mount 单文件的内容本身可写
+            # （佐证：_set_env_docker_image 用直接 write_text 在 Docker 下改写成功）。
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            warn_msg = f"原子写 rename 失败（{e}），已回退为原地覆盖写（非原子）"
+            logger.warning("配置写入降级", path.name, warn_msg)
+            warnings.append(warn_msg)
+            path.write_text(content, encoding="utf-8")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"写入失败: {e}")
 
@@ -1030,6 +1049,7 @@ async def save_config_file(kind: str, request: Request):
         "path": str(path.relative_to(BASE_DIR)),
         "size": stat.st_size,
         "mtime": int(stat.st_mtime),
+        "warnings": warnings,
     }
 
 
