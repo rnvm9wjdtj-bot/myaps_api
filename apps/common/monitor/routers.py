@@ -2477,41 +2477,18 @@ def _reset_fail(ip: str) -> None:
         pass
 
 
-@router.get("/admin-enabled")
-async def check_admin_enabled():
-    """
-    检查管理员功能是否启用
-
-    当 ADMIN_PASSWORD 环境变量已配置时返回 enabled=True
-    """
-    from core.settings import ADMIN_PASSWORD
-    now = time.time()
-    remaining = _get_cooldown_remaining(now)
-    return {"enabled": bool(ADMIN_PASSWORD), "cooldown_remaining": remaining}
-
-
 @router.post("/restart")
 async def restart_service(request: Request):
     """
     重启服务
 
-    需要提供正确的管理员密码（ADMIN_PASSWORD 环境变量配置）
-    进程退出后由 Docker restart: unless-stopped 策略自动拉起
+    鉴权二选一：
+    1. 请求体带 ADMIN_PASSWORD 明文（监控面板传统路径）
+    2. 请求头携带有效 om session token（X-Om-Token，om 页桥接路径）——
+       om login 已完成 HMAC(password, nonce) 校验，持有效 token 视同已知管理员密码
+    进程退出后由 Docker restart: unless-stopped / gunicorn master / NSSM / dev_bat 自动拉起
     """
     import os as _os
-    from core.settings import ADMIN_PASSWORD
-
-    try:
-        body = await request.json()
-        password = body.get("password", "")
-    except Exception:
-        password = ""
-
-    if not ADMIN_PASSWORD:
-        return JSONResponse(
-            status_code=403,
-            content={"success": False, "error": "restart_not_enabled"}
-        )
 
     client_ip = request.client.host if request.client else "unknown"
     now = time.time()
@@ -2523,12 +2500,28 @@ async def restart_service(request: Request):
             content={"success": False, "error": "too_many_attempts"}
         )
 
-    if not hmac.compare_digest(password.encode("utf-8"), ADMIN_PASSWORD.encode("utf-8")):
-        _record_fail(client_ip, now)
-        return JSONResponse(
-            status_code=401,
-            content={"success": False, "error": "wrong_password"}
-        )
+    # token 鉴权桥接：无效 token 或未携带 token 时走明文密码路径
+    if not _om_verify_token(request):
+        from core.settings import ADMIN_PASSWORD
+
+        try:
+            body = await request.json()
+            password = body.get("password", "")
+        except Exception:
+            password = ""
+
+        if not ADMIN_PASSWORD:
+            return JSONResponse(
+                status_code=403,
+                content={"success": False, "error": "restart_not_enabled"}
+            )
+
+        if not hmac.compare_digest(password.encode("utf-8"), ADMIN_PASSWORD.encode("utf-8")):
+            _record_fail(client_ip, now)
+            return JSONResponse(
+                status_code=401,
+                content={"success": False, "error": "wrong_password"}
+            )
 
     _reset_fail(client_ip)
 
@@ -3002,6 +2995,19 @@ async def deploy_bundle(request: Request):
             _finish_deploy(False, f"git fetch 失败: {r.stderr.strip()}")
             raise HTTPException(status_code=400, detail=f"git fetch 失败: {r.stderr.strip()}")
 
+        # 2.5) 同版本短路：bundle 与本地 HEAD 一致且非 force 时跳过 reset 与重启
+        # （force 语义是「丢弃本地未提交改动并强制对齐」，即使版本一致也需执行 reset）
+        fetch_head = _git(["rev-parse", "FETCH_HEAD"]).stdout.strip()
+        current_head = _git(["rev-parse", "HEAD"]).stdout.strip()
+        if not force and fetch_head and fetch_head == current_head:
+            _finish_deploy(True)
+            _deploy_progress["message"] = f"bundle 版本 {current_head[:7]} 与本地一致，跳过重启"
+            return {
+                "success": True,
+                "message": f"版本一致（{current_head[:7]}），无需更新，已跳过重启",
+                "data": {"new_version": current_head, "skipped": True},
+            }
+
         # 3) 检测冲突（非 force 模式）
         if not force:
             _set_deploy_step("conflict_check", _BUNDLE_STEPS)
@@ -3070,6 +3076,19 @@ async def deploy_bundle(request: Request):
         "message": f"代码已更新到 {new_version}，正在重启服务...",
         "data": {"new_version": new_version},
     }
+
+
+def _docker_image_id(ref: str) -> str:
+    """查询本地镜像 ID（docker inspect），失败返回空串。"""
+    import subprocess
+    try:
+        r = subprocess.run(
+            ["docker", "inspect", "--format", "{{.Id}}", ref],
+            capture_output=True, text=True, timeout=10,
+        )
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
 
 
 def _get_compose_cmd() -> list:
@@ -3268,6 +3287,11 @@ async def deploy_docker(request: Request):
         registry = current_image.rsplit(":", 1)[0]  # 去掉旧 tag
         new_image = f"{registry}:{tag}"
 
+        # 同版本短路基线：必须在 docker pull 之前采样旧镜像 ID。
+        # 当 new tag 与当前 tag 相同时，pull 会覆盖同一引用，pull 之后
+        # 按引用名查到的已是新 ID，无法再代表「当前运行版本」。
+        baseline_id = _docker_image_id(current_image)
+
         r = subprocess.run(
             ["docker", "pull", new_image],
             capture_output=True, text=True, timeout=300,
@@ -3275,6 +3299,18 @@ async def deploy_docker(request: Request):
         if r.returncode != 0:
             _finish_deploy(False, f"镜像拉取失败: {r.stderr.strip()}")
             raise HTTPException(status_code=500, detail=f"镜像拉取失败: {r.stderr.strip()}")
+
+        # 1.5) 同版本短路：拉取的镜像与更新前镜像 ID 一致时跳过 .env 改写与重建
+        # （baseline_id 为 docker pull 前采样的旧镜像 ID，见上方注释）
+        new_id = _docker_image_id(new_image)
+        if new_id and new_id == baseline_id:
+            _finish_deploy(True)
+            _deploy_progress["message"] = "镜像与当前运行版本一致，跳过重建"
+            return {
+                "success": True,
+                "message": f"镜像 {new_image} 与当前运行版本一致，无需更新，已跳过重建",
+                "data": {"new_image": new_image, "skipped": True},
+            }
 
         # 2) 修改 .env 中的 DOCKER_IMAGE
         _set_deploy_step("update_env", _DOCKER_STEPS)
@@ -3367,6 +3403,12 @@ async def deploy_docker_tar(request: Request):
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"写入临时文件失败: {e}")
 
+        # 同版本短路基线：必须在 docker load 之前采样旧镜像 ID。
+        # docker load 会把同名 repo:tag 引用覆盖指向新镜像，load 之后按引用名
+        # 查到的已是新 ID，无法再代表「当前运行版本」。
+        current_image = os.environ.get("DOCKER_IMAGE", "")
+        baseline_id = _docker_image_id(current_image) if current_image else ""
+
         # 1) docker load 加载镜像
         _set_deploy_step("load", _DOCKER_TAR_STEPS)
         r = subprocess.run(
@@ -3385,7 +3427,6 @@ async def deploy_docker_tar(request: Request):
         image = loaded[-1]
 
         # 2) 可选：重打 tag 到当前 registry 地址下
-        current_image = os.environ.get("DOCKER_IMAGE", "")
         if tag and current_image:
             registry = current_image.rsplit(":", 1)[0]
             retagged = f"{registry}:{tag}"
@@ -3395,6 +3436,18 @@ async def deploy_docker_tar(request: Request):
             )
             if r.returncode == 0:
                 image = retagged
+
+        # 2.5) 同版本短路：加载出的镜像与更新前镜像 ID 一致时跳过 .env 改写与重建
+        # （baseline_id 为 docker load 前采样的旧镜像 ID，见上方注释）
+        loaded_id = _docker_image_id(image)
+        if loaded_id and loaded_id == baseline_id:
+            _finish_deploy(True)
+            _deploy_progress["message"] = "镜像与当前运行版本一致，跳过重建"
+            return {
+                "success": True,
+                "message": f"镜像 {image} 与当前运行版本一致，无需更新，已跳过重建",
+                "data": {"new_image": image, "skipped": True},
+            }
 
         # 3) 修改 .env 中的 DOCKER_IMAGE
         _set_deploy_step("update_env", _DOCKER_TAR_STEPS)

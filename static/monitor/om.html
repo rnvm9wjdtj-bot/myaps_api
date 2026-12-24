@@ -468,11 +468,13 @@
                             <label>当前镜像：</label>
                             <span id="docker-current-image" class="deploy-value">--</span>
                         </div>
-                        <div class="deploy-row">
-                            <input type="text" id="docker-tag-input" placeholder="输入新镜像 tag（如 v1.2.3）" class="deploy-input">
-                            <button id="docker-pull-btn" onclick="deployDocker()" class="deploy-btn">🚀 拉取并重建</button>
-                        </div>
-                        <div class="deploy-hint" id="docker-registry-hint" style="display:none;"></div>
+                        <!-- 在线拉取入口已下线（仅前端注释，后端 /deploy/docker 保留）：
+                             <div class="deploy-row">
+                                 <input type="text" id="docker-tag-input" placeholder="输入新镜像 tag（如 v1.2.3）" class="deploy-input">
+                                 <button id="docker-pull-btn" onclick="deployDocker()" class="deploy-btn">🚀 拉取并重建</button>
+                             </div>
+                             <div class="deploy-hint" id="docker-registry-hint" style="display:none;"></div>
+                        -->
                         <div class="deploy-row">
                             <input type="file" id="docker-tar-input" accept=".tar" class="deploy-input">
                             <button onclick="deployDockerTar()" class="deploy-btn">📦 上传镜像并重建</button>
@@ -492,6 +494,18 @@
                         <div class="deploy-row">
                             <input type="file" id="bundle-file-input" accept=".bundle" class="deploy-input">
                             <button onclick="deployBundle()" class="deploy-btn">📦 上传并重启</button>
+                        </div>
+                    </div>
+
+                    <!-- 原地重启：不更新代码/镜像，仅重启进程使 .env 等配置生效（所有环境可用） -->
+                    <div class="deploy-block" id="restart-block">
+                        <h3 title="不更新代码与镜像，仅优雅关闭进程并由守护机制自动拉起（Docker restart 策略 / gunicorn master / NSSM / dev_bat）。用于使 .env 等配置修改生效。注意：Docker 场景下 compose environment: 注入的变量优先级高于 .env，此类配置需重建容器才能生效。">🔄 原地重启</h3>
+                        <div class="deploy-row">
+                            <label>用途：</label>
+                            <span class="deploy-value">使 .env 等配置修改生效（不更新代码/镜像）</span>
+                        </div>
+                        <div class="deploy-row">
+                            <button onclick="restartInPlace()" class="deploy-btn">🔄 立即重启</button>
                         </div>
                     </div>
 
@@ -956,16 +970,18 @@
                     bundleBlock.setAttribute('data-disabled-hint', '⚠️ Docker 环境不支持 bundle 部署（镜像内无 .git 目录），请使用镜像更新');
                     document.getElementById('docker-current-image').textContent = d.docker_image;
 
-                    // 仓库不可达时仅禁用「在线拉取」行，tar 上传保持可用
-                    const pullEnabled = d.registry_reachable !== false;
+                    // 仓库不可达时仅禁用「在线拉取」行（该行已注释下线，元素可能不存在，做空值防护）
                     const tagInput = document.getElementById('docker-tag-input');
                     const pullBtn = document.getElementById('docker-pull-btn');
                     const regHint = document.getElementById('docker-registry-hint');
-                    tagInput.disabled = !pullEnabled;
-                    pullBtn.disabled = !pullEnabled;
-                    regHint.style.display = pullEnabled ? 'none' : '';
-                    if (!pullEnabled) {
-                        regHint.textContent = '⚠️ 镜像仓库不可达，在线拉取已禁用，请使用下方镜像 tar 上传更新';
+                    if (tagInput && pullBtn && regHint) {
+                        const pullEnabled = d.registry_reachable !== false;
+                        tagInput.disabled = !pullEnabled;
+                        pullBtn.disabled = !pullEnabled;
+                        regHint.style.display = pullEnabled ? 'none' : '';
+                        if (!pullEnabled) {
+                            regHint.textContent = '⚠️ 镜像仓库不可达，在线拉取已禁用，请使用下方镜像 tar 上传更新';
+                        }
                     }
                 } else {
                     // Linux/Windows 环境：bundle 更新可用，镜像更新禁用
@@ -1066,7 +1082,9 @@
         }
 
         async function deployDocker() {
-            if (document.getElementById('docker-pull-btn').disabled) return;
+            // 在线拉取入口已下线（前端注释），元素不存在时直接返回；恢复时移除此防护
+            const _pullBtn = document.getElementById('docker-pull-btn');
+            if (!_pullBtn || _pullBtn.disabled) return;
             const tag = document.getElementById('docker-tag-input').value.trim();
             if (!tag) { alert('请输入镜像 tag'); return; }
             if (!confirm(`确认拉取镜像 "${tag}" 并重建容器？`)) return;
@@ -1103,7 +1121,9 @@
             if (!fileInput.files || !fileInput.files[0]) { alert('请选择 docker save 导出的镜像 tar 文件'); return; }
 
             const file = fileInput.files[0];
-            const tag = document.getElementById('docker-tag-input').value.trim();
+            // tag 输入框属于已下线的在线拉取行，元素可能不存在，为空即跳过重打
+            const tagInput = document.getElementById('docker-tag-input');
+            const tag = (tagInput && tagInput.value) ? tagInput.value.trim() : '';
             let url = `${API_BASE}/deploy/docker/tar`;
             if (tag) url += `?tag=${encodeURIComponent(tag)}`;
             if (!confirm(`确认上传镜像包 "${file.name}" 并重建容器？`)) return;
@@ -1176,6 +1196,41 @@
             } catch (e) {
                 closeDeployModal();
                 showDeployResult(false, `❌ ${e.message}`);
+            }
+        }
+
+        async function restartInPlace() {
+            if (!confirm('确认原地重启服务？\n进程将优雅关闭并由守护机制自动拉起，.env 等配置修改随之生效。\n（不会更新代码与镜像）')) return;
+
+            openDeployModal();
+            try {
+                const resp = await omFetch(`${API_BASE}/restart`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({}),   // 鉴权走 X-Om-Token 桥接，无需明文密码
+                });
+                const result = await resp.json();
+                if (!result.success) {
+                    closeDeployModal();
+                    const msgs = {
+                        restart_not_enabled: '运维功能未启用（服务端未配置 ADMIN_PASSWORD）',
+                        too_many_attempts: '尝试次数过多，已被暂时锁定',
+                        wrong_password: '鉴权失败，请重新登录 om 后重试',
+                        cooldown: `重启冷却中（剩余 ${result.remaining_seconds || '?'} 秒）`,
+                    };
+                    const msg = msgs[result.error] || result.detail || result.error || '未知错误';
+                    showDeployResult(false, `❌ ${msg}`);
+                    return;
+                }
+                // 200 已返回：进程将在 0.5s 后退出，由 pollHealth 等待服务恢复并推进模态框终态
+                pollHealth();
+            } catch (e) {
+                closeDeployModal();
+                // omFetch 对 401 会弹出登录遮罩并抛出 unauthorized，此处翻译为可读文案
+                const msg = e.message === 'unauthorized'
+                    ? '登录已过期，请重新登录 om 后重试'
+                    : `重启失败: ${e.message}`;
+                showDeployResult(false, `❌ ${msg}`);
             }
         }
 
