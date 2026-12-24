@@ -132,14 +132,18 @@
         .auth-btn:hover { background: #82c8ff; }
         .auth-error { color: #e06c75; font-size: 12px; text-align: center; margin-top: 10px; min-height: 16px; }
 
-        /* ---------- 倒计时 badge ---------- */
+        /* ---------- 倒计时 badge（绿→黄→橙→红，每 5 分钟一档，TTL 20 分钟） ---------- */
         .session-timer {
-            font-size: 11px; color: #e06c75; font-family: monospace;
-            background: rgba(224,108,117,0.15); padding: 3px 8px; border-radius: 4px;
+            font-size: 11px; color: #98c379; font-family: monospace;
+            background: rgba(152,195,121,0.15); padding: 3px 8px; border-radius: 4px;
             margin-left: 8px; font-weight: 600;
         }
-        .session-timer.warning { color: #d19a66; background: rgba(209,154,102,0.15); }
-        .session-timer.critical { color: #e06c75; background: rgba(224,108,117,0.25); animation: pulse 1s infinite; }
+        .session-timer.level-notice   { color: #e5c07b; background: rgba(229,192,123,0.15); }
+        .session-timer.level-warn     { color: #d19a66; background: rgba(209,154,102,0.15); }
+        .session-timer.level-danger   { color: #e06c75; background: rgba(224,108,117,0.25); }
+        .session-timer.level-critical { color: #e06c75; background: rgba(224,108,117,0.25); animation: pulse 1s infinite; }
+        /* 开始计时时脉冲 3 次 */
+        .session-timer.pulse-start    { animation: pulse 1s 3; }
         @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
 
         /* ---------- 主内容：撑满 container 宽度 ---------- */
@@ -606,10 +610,10 @@
         let editableInfo = { editable: false, reason: '' };
 
         // ===== 鉴权状态 =====
+        // 过期时间以后端登录返回的 expires_at 为准（TTL 见 routers.py _OM_SESSION_TTL）
         let omToken = sessionStorage.getItem('om_token') || '';
         let omExpiresAt = parseInt(sessionStorage.getItem('om_expires') || '0');
         let _sessionTimerId = null;
-        const SESSION_DURATION = 1800; // 30 分钟
 
         async function omFetch(url, options = {}) {
             if (!omToken) {
@@ -774,6 +778,8 @@
             if (_sessionTimerId) clearInterval(_sessionTimerId);
             const badge = document.getElementById('session-timer');
             badge.style.display = '';
+            // 开始计时脉冲 3 次（3 秒后自动摘除，不与档位着色/critical 常驻闪烁冲突）
+            const pulseUntil = Date.now() + 3000;
             _sessionTimerId = setInterval(() => {
                 const remain = omExpiresAt - Math.floor(Date.now() / 1000);
                 if (remain <= 0) {
@@ -786,7 +792,12 @@
                 const m = Math.floor(remain / 60);
                 const s = remain % 60;
                 badge.textContent = `⏱ ${m}:${String(s).padStart(2,'0')}`;
-                badge.className = 'session-timer' + (remain <= 60 ? ' critical' : remain <= 300 ? ' warning' : '');
+                // 20 分钟 TTL，每 5 分钟一档：>15 绿 → ≤15 黄 → ≤10 橙 → ≤5 红 → ≤60s 红色脉冲
+                const level = remain <= 60 ? 'critical'
+                    : remain <= 300 ? 'danger'
+                    : remain <= 600 ? 'warn'
+                    : remain <= 900 ? 'notice' : 'safe';
+                badge.className = `session-timer level-${level}` + (Date.now() < pulseUntil ? ' pulse-start' : '');
             }, 1000);
         }
 

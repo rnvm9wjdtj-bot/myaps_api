@@ -2597,7 +2597,7 @@ import hashlib as _hashlib
 import secrets as _secrets
 
 # Session 配置
-_OM_SESSION_TTL = 1800          # 30 分钟
+_OM_SESSION_TTL = 1200          # 20 分钟
 _OM_CHALLENGE_TTL = 300         # nonce 5 分钟过期
 _OM_SESSIONS = {}               # token -> {expires: float}
 _OM_CHALLENGES = {}             # nonce -> {expires: float}
