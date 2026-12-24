@@ -3441,6 +3441,12 @@ function openRecentQueryModal() {
     if (_recentQueryRefreshTimer) clearTimeout(_recentQueryRefreshTimer);
     _scheduleRecentQueryRefresh();
 }
+function openErrorQueryModal() {
+    // 从「错误数」指标进入：预勾选「仅错误」筛选，让列表直接呈现错误记录
+    const chk = document.getElementById('sql-recent-error-filter');
+    if (chk) chk.checked = true;
+    openRecentQueryModal();
+}
 function closeRecentQueryModal() {
     const m = document.getElementById('sql-recent-modal');
     if (m) m.style.display = 'none';

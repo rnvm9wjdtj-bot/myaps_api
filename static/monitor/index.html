@@ -327,7 +327,7 @@
                                 <div class="metric-value" id="sql-slow-count" style="color:#ef4444;">0</div>
                                 <div class="metric-note" id="sql-slow-threshold-note" style="font-size:12px;color:#888;"></div>
                             </div>
-                            <div class="metric-item">
+                            <div class="metric-item" onclick="openErrorQueryModal()" style="cursor:pointer;" title="点击查看错误查询列表">
                                 <div class="metric-label" data-i18n="monitor.metric.query_errors">错误数</div>
                                 <div class="metric-value" id="sql-error-count" style="color:#ef4444;">0</div>
                             </div>
@@ -1050,6 +1050,6 @@
         </div>
     </div>
 
-    <script src="/static/monitor/js/monitor.js?v=20261224-restartclean1"></script>
+    <script src="/static/monitor/js/monitor.js?v=20261224-sqlerrdetail1"></script>
 </body>
 </html>
