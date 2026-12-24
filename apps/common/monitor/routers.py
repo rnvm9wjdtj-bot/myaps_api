@@ -3111,6 +3111,26 @@ def _docker_image_id(ref: str) -> str:
         return ""
 
 
+def _running_container_image_id() -> str:
+    """查询当前进程所在容器实际运行的镜像 ID（docker inspect .Image），失败返回空串。
+
+    同版本短路的判断基线必须用它，而非 .env 的 DOCKER_IMAGE：两者可能因手动
+    改过 .env 或上次重建被中断而不一致，以 .env 为基线会误判「一致」→ 跳过
+    重建 → 前端假成功但容器仍跑旧镜像。
+    失败（inspect 异常等）返回空串，短路条件不成立 → 走正常重建，fail-safe。
+    """
+    import socket as _socket
+    import subprocess as _sp
+    try:
+        r = _sp.run(
+            ["docker", "inspect", "--format", "{{.Image}}", _socket.gethostname()],
+            capture_output=True, text=True, timeout=10,
+        )
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
 async def _rebuild_container_via_sibling(cli_image: str, new_image: str) -> None:
     """通过旁路容器执行 compose up 重建 app 容器（Docker 链路专用）。
 
@@ -3401,10 +3421,13 @@ async def deploy_docker(request: Request):
         registry = current_image.rsplit(":", 1)[0]  # 去掉旧 tag
         new_image = f"{registry}:{tag}"
 
-        # 同版本短路基线：必须在 docker pull 之前采样旧镜像 ID。
-        # 当 new tag 与当前 tag 相同时，pull 会覆盖同一引用，pull 之后
-        # 按引用名查到的已是新 ID，无法再代表「当前运行版本」。
-        baseline_id = _docker_image_id(current_image)
+        # 同版本短路基线：必须在 docker pull 之前采样。
+        # 1) 基线取「实际运行容器的镜像 ID」而非 .env 的 DOCKER_IMAGE——两者可能
+        #    因手动改 .env 或上次重建中断而不一致，以 .env 为基线会误判一致、
+        #    跳过重建、前端假成功（bug 已复现）。
+        # 2) 必须在 pull 之前采样：new tag 与当前 tag 相同时，pull 会覆盖同一
+        #    引用，pull 之后按引用名查到的已是新 ID。
+        running_id = _running_container_image_id()
 
         r = subprocess.run(
             ["docker", "pull", new_image],
@@ -3414,12 +3437,13 @@ async def deploy_docker(request: Request):
             _finish_deploy(False, f"镜像拉取失败: {r.stderr.strip()}")
             raise HTTPException(status_code=500, detail=f"镜像拉取失败: {r.stderr.strip()}")
 
-        # 1.5) 同版本短路：拉取的镜像与更新前镜像 ID 一致时跳过 .env 改写与重建
-        # （baseline_id 为 docker pull 前采样的旧镜像 ID，见上方注释）
+        # 1.5) 同版本短路：拉取的镜像 ID 与运行容器镜像 ID 一致时跳过 .env 改写与重建
         new_id = _docker_image_id(new_image)
-        if new_id and new_id == baseline_id:
+        if new_id and new_id == running_id:
             _finish_deploy(True)
             _deploy_progress["message"] = "镜像与当前运行版本一致，跳过重建"
+            # 顺带对齐 .env，避免其长期偏离实际运行版本
+            _set_env_docker_image(BASE_DIR / ".env", new_image)
             return {
                 "success": True,
                 "message": f"镜像 {new_image} 与当前运行版本一致，无需更新，已跳过重建",
@@ -3432,9 +3456,11 @@ async def deploy_docker(request: Request):
 
         # 3) 重建容器：必须由旁路容器执行（见 _rebuild_container_via_sibling docstring——
         #    compose up 会 stop 当前所在容器，PID namespace 整体销毁，容器内任何客户端都无法存活）
+        #    旁路镜像优先用运行容器镜像 ID（本地必存在且含 docker CLI），
+        #    查询失败时回退 .env 引用
         _set_deploy_step("recreate", _DOCKER_STEPS, new_image)
         try:
-            await _rebuild_container_via_sibling(current_image, new_image)
+            await _rebuild_container_via_sibling(running_id or current_image, new_image)
         except Exception as e:
             # fail-safe：旁路容器启动失败时旧容器仍在运行，服务不中断，明确报错
             _finish_deploy(False, f"重建失败: {e}")
@@ -3517,11 +3543,12 @@ async def deploy_docker_tar(request: Request):
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"写入临时文件失败: {e}")
 
-        # 同版本短路基线：必须在 docker load 之前采样旧镜像 ID。
-        # docker load 会把同名 repo:tag 引用覆盖指向新镜像，load 之后按引用名
+        # 同版本短路基线：必须在 docker load 之前采样，且基线取「实际运行容器的
+        # 镜像 ID」而非 .env 的 DOCKER_IMAGE——两者可能因手动改 .env 或上次重建
+        # 中断而不一致，以 .env 为基线会误判一致、跳过重建、前端假成功（已复现）。
+        # docker load 还会把同名 repo:tag 引用覆盖指向新镜像，load 之后按引用名
         # 查到的已是新 ID，无法再代表「当前运行版本」。
-        current_image = os.environ.get("DOCKER_IMAGE", "")
-        baseline_id = _docker_image_id(current_image) if current_image else ""
+        running_id = _running_container_image_id()
 
         # 1) docker load 加载镜像
         _set_deploy_step("load", _DOCKER_TAR_STEPS)
@@ -3541,6 +3568,7 @@ async def deploy_docker_tar(request: Request):
         image = loaded[-1]
 
         # 2) 可选：重打 tag 到当前 registry 地址下
+        current_image = os.environ.get("DOCKER_IMAGE", "")
         if tag and current_image:
             registry = current_image.rsplit(":", 1)[0]
             retagged = f"{registry}:{tag}"
@@ -3551,12 +3579,13 @@ async def deploy_docker_tar(request: Request):
             if r.returncode == 0:
                 image = retagged
 
-        # 2.5) 同版本短路：加载出的镜像与更新前镜像 ID 一致时跳过 .env 改写与重建
-        # （baseline_id 为 docker load 前采样的旧镜像 ID，见上方注释）
+        # 2.5) 同版本短路：加载出的镜像 ID 与运行容器镜像 ID 一致时跳过 .env 改写与重建
         loaded_id = _docker_image_id(image)
-        if loaded_id and loaded_id == baseline_id:
+        if loaded_id and loaded_id == running_id:
             _finish_deploy(True)
             _deploy_progress["message"] = "镜像与当前运行版本一致，跳过重建"
+            # 顺带对齐 .env，避免其长期偏离实际运行版本
+            _set_env_docker_image(BASE_DIR / ".env", image)
             return {
                 "success": True,
                 "message": f"镜像 {image} 与当前运行版本一致，无需更新，已跳过重建",
@@ -3568,9 +3597,10 @@ async def deploy_docker_tar(request: Request):
         _set_env_docker_image(BASE_DIR / ".env", image)
 
         # 4) 重建容器：必须由旁路容器执行（见 _rebuild_container_via_sibling docstring）
+        #    旁路镜像优先用运行容器镜像 ID（本地必存在且含 docker CLI），查询失败时回退 .env 引用
         _set_deploy_step("recreate", _DOCKER_TAR_STEPS, image)
         try:
-            await _rebuild_container_via_sibling(current_image, image)
+            await _rebuild_container_via_sibling(running_id or current_image, image)
         except Exception as e:
             # fail-safe：旁路容器启动失败时旧容器仍在运行，服务不中断，明确报错
             _finish_deploy(False, f"重建失败: {e}")
