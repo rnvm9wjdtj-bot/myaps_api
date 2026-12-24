@@ -183,7 +183,9 @@
         .config-meta button:hover { background: #3a3f4b; border-color: #6b7280; color: #fff; }
 
         /* ---------- One Dark 代码块（深色底 + 浅色文字） ---------- */
-        .config-viewer pre[class*="language-"],
+        /* :not(.editor-highlight)：编辑高亮层会被 Prism 加 language 类，须排除，
+           否则其 padding/color 被此规则覆盖，与 textarea 错位形成重影 */
+        .config-viewer pre[class*="language-"]:not(.editor-highlight),
         .config-viewer code[class*="language-"] {
             background: #282c34 !important;
             color: #abb2bf !important;
@@ -217,6 +219,62 @@
             text-shadow: none !important;
         }
 
+        /* ---------- 行数标尺（查看模式 + 编辑模式共用） ---------- */
+        /* 字号/行高/内边距必须与代码区完全一致，否则行号错位 */
+        .code-with-gutter {
+            display: flex;
+            align-items: stretch;
+            /* 滚动容器上移到 wrapper：标尺与代码同处一个滚动上下文，行号原生联动，无需 JS 同步 */
+            max-height: calc(100vh - 200px);
+            overflow: auto;
+            background: #282c34;
+        }
+        .code-with-gutter > pre:not(.code-gutter) {
+            flex: 1 1 auto;
+            min-width: 0;
+            /* 滚动已上移到 wrapper，取消 pre 自身的滚动约束（高度随内容展开） */
+            max-height: none !important;
+            overflow: visible !important;
+        }
+        .code-with-gutter > .code-gutter {
+            /* 水平滚动时标尺钉在左侧（冻结列），垂直方向随内容原生滚动 */
+            position: sticky;
+            left: 0;
+            /* 高度由自身行号内容决定（与代码行数/行高一致，天然等高）；
+               不用 stretch——在带 max-height 的滚动容器里会被解析成滚动口高度导致截断 */
+            align-self: flex-start;
+            min-height: 400px;
+        }
+        .code-with-gutter::-webkit-scrollbar { width: 10px; height: 10px; }
+        .code-with-gutter::-webkit-scrollbar-thumb { background: #4b5263; border-radius: 5px; }
+        .code-with-gutter::-webkit-scrollbar-track { background: #21252b; }
+        .code-gutter {
+            flex: 0 0 56px;
+            width: 56px;
+            margin: 0;
+            padding: 16px 8px 16px 0;
+            background: #21252b;
+            color: #5c6370;
+            text-align: right;
+            font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+            font-size: 13px;
+            line-height: 1.6;
+            white-space: pre;
+            overflow: hidden;        /* 随代码区滚动：仅程序化设置 scrollTop */
+            user-select: none;
+            box-sizing: border-box;
+            border-radius: 0;
+        }
+        /* 编辑模式：标尺绝对定位在 wrapper 左侧，跟随 textarea 垂直滚动 */
+        .editor-gutter {
+            position: absolute;
+            top: 0;
+            left: 0;
+            height: 100%;
+            z-index: 1;
+            pointer-events: none;    /* 点击穿透到 textarea */
+        }
+
         /* 编辑模式：textarea 填满 wrapper 自己滚；highlight 用 transform 跟随 */
         .editor-wrapper {
             position: relative;
@@ -224,23 +282,27 @@
             height: calc(100vh - 200px);
             overflow: hidden;         /* wrapper 不滚，只裁剪 */
         }
-        .editor-highlight {
+        /* 高特异性 + !important：编辑高亮层会被 Prism 自动加 language 类，
+           prism.min.css 默认浅色主题（奶油底/1em 字号/白阴影）会污染该层，
+           必须整体压制；token 着色由子级 span 自身 color 实现，不受影响 */
+        .config-viewer pre.editor-highlight {
             position: absolute;
             top: 0;
             left: 0;
             width: 100%;
-            margin: 0;
-            padding: 16px 20px;
-            font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
-            font-size: 13px;
-            line-height: 1.6;
-            tab-size: 4;
-            white-space: pre;
+            margin: 0 !important;
+            padding: 16px 20px 16px 68px !important;   /* 左侧留出 56px 行数标尺 + 12px 间距 */
+            font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace !important;
+            font-size: 13px !important;
+            line-height: 1.6 !important;
+            tab-size: 4 !important;
+            white-space: pre !important;
             word-wrap: normal;
-            background: transparent;
-            color: transparent;
+            background: transparent !important;
+            color: transparent !important;
+            text-shadow: none !important;
             pointer-events: none;
-            overflow: hidden;
+            overflow: hidden !important;
             box-sizing: border-box;
             scrollbar-width: none;
         }
@@ -261,7 +323,7 @@
             width: 100%;
             height: 100%;            /* 填满 wrapper，自己滚 */
             margin: 0;
-            padding: 16px 20px;
+            padding: 16px 20px 16px 68px;   /* 与高亮层保持一致，左侧留出标尺 */
             background: transparent;
             color: #abb2bf;          /* 真实浅色文字，不透明，保证任何情况都可见 */
             caret-color: #e06c75;    /* 光标用醒目的红粉色 */
@@ -450,8 +512,12 @@
                             <button id="btn-save" onclick="saveCurrentContent()" style="display:none;">💾 保存</button>
                         </div>
                     </div>
-                    <pre class="config-placeholder" id="config-content">点击上方页签加载配置文件…</pre>
+                    <div class="code-with-gutter" id="code-view-wrap">
+                        <pre class="code-gutter" id="code-gutter-view" aria-hidden="true" style="display:none;"></pre>
+                        <pre class="config-placeholder" id="config-content">点击上方页签加载配置文件…</pre>
+                    </div>
                     <div class="editor-wrapper" id="editor-wrapper" style="display:none;">
+                        <pre class="code-gutter editor-gutter" id="editor-gutter" aria-hidden="true"></pre>
                         <pre class="editor-highlight" id="editor-highlight"><code id="editor-code" class="language-bash"></code></pre>
                         <textarea id="config-editor" spellcheck="false" wrap="off"></textarea>
                     </div>
@@ -779,10 +845,26 @@
             });
         });
 
+        // 渲染行数标尺（查看/编辑共用）：行数与代码区一致，空内容时隐藏
+        function renderLineNumbers(gutterEl, content) {
+            const count = content ? content.split('\n').length : 0;
+            if (!count) {
+                gutterEl.textContent = '';
+                gutterEl.style.display = 'none';
+                return;
+            }
+            const nums = new Array(count);
+            for (let i = 0; i < count; i++) nums[i] = i + 1;
+            gutterEl.textContent = nums.join('\n');
+            gutterEl.style.display = '';
+            gutterEl.scrollTop = 0;
+        }
+
         async function loadConfig(kind) {
             const pre = document.getElementById('config-content');
             pre.className = 'config-placeholder';
             pre.textContent = '加载中…';
+            document.getElementById('code-gutter-view').style.display = 'none';
             document.getElementById('config-meta').style.display = 'none';
 
             try {
@@ -817,6 +899,10 @@
                 codeEl.textContent = currentContent;
                 pre.appendChild(codeEl);
                 Prism.highlightElement(codeEl);
+                renderLineNumbers(document.getElementById('code-gutter-view'), currentContent);
+                const wrap = document.getElementById('code-view-wrap');
+                wrap.scrollTop = 0;
+                wrap.scrollLeft = 0;
 
                 // 元信息
                 document.getElementById('meta-path').textContent = data.path;
@@ -830,6 +916,7 @@
             } catch (e) {
                 pre.className = 'config-error';
                 pre.textContent = `❌ 网络错误: ${e.message}`;
+                document.getElementById('code-gutter-view').style.display = 'none';
             }
         }
 
@@ -844,11 +931,13 @@
         // 切换查看/编辑视图
         function applyViewMode() {
             const pre = document.getElementById('config-content');
+            const wrap = document.getElementById('code-view-wrap');
             const wrapper = document.getElementById('editor-wrapper');
             const ta = document.getElementById('config-editor');
             const btnSave = document.getElementById('btn-save');
             if (editing) {
                 pre.style.display = 'none';
+                wrap.style.display = 'none';    // 查看区标尺随查看区一并隐藏，避免与编辑标尺重叠
                 wrapper.style.display = 'block';
                 ta.value = currentContent;
                 renderHighlight(currentContent);
@@ -858,6 +947,7 @@
                 ta.focus({ preventScroll: true });
             } else {
                 pre.style.display = '';
+                wrap.style.display = '';
                 wrapper.style.display = 'none';
                 btnSave.style.display = 'none';
             }
@@ -870,6 +960,7 @@
             codeEl.className = LANG_CLASS[currentLang] || 'language-bash';
             codeEl.textContent = content;
             Prism.highlightElement(codeEl);
+            renderLineNumbers(document.getElementById('editor-gutter'), content);
         }
 
         // textarea 输入时实时更新高亮层
@@ -878,11 +969,13 @@
             renderHighlight(e.target.value);
         });
 
-        // textarea 滚动时，高亮层用 transform 跟随（保持彩色代码对齐）
+        // 滚动联动（编辑模式）：textarea 滚动时高亮层用 transform 跟随、标尺同步垂直滚动；
+        // 查看模式的标尺与代码同处一个滚动容器，原生联动，无需 JS
         document.addEventListener('scroll', (e) => {
             if (e.target.id !== 'config-editor') return;
             const hl = document.getElementById('editor-highlight');
             hl.style.transform = `translate(${-e.target.scrollLeft}px, ${-e.target.scrollTop}px)`;
+            document.getElementById('editor-gutter').scrollTop = e.target.scrollTop;
         }, true);
 
         function toggleEditMode() {
