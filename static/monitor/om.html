@@ -449,6 +449,7 @@
         }
         .deploy-result.success { background: #2c3528; border: 1px solid #4b7a3e; color: #98c379; }
         .deploy-result.error { background: #3a282c; border: 1px solid #8a3a4a; color: #e06c75; }
+        .deploy-result.pending { background: #2c3038; border: 1px solid #4a5568; color: #a0aec0; }
         .deploy-nav-tab { border-bottom-color: transparent; }
         .deploy-nav-tab.active { border-bottom-color: #4a9eff; }
 
@@ -1043,10 +1044,10 @@
             }
         }
 
-        function showDeployResult(success, msg) {
+        function showDeployResult(success, msg, tone) {
             const el = document.getElementById('deploy-result');
             el.style.display = '';
-            el.className = `deploy-result ${success ? 'success' : 'error'}`;
+            el.className = `deploy-result ${tone || (success ? 'success' : 'error')}`;
             el.textContent = msg;
         }
 
@@ -1161,8 +1162,7 @@
                 }
                 // auto_available === true 且成功时，进度由轮询模态框处理
             } catch (e) {
-                closeDeployModal();
-                showDeployResult(false, `❌ 部署失败: ${e.message}`);
+                handleDeployNetworkError(e);
             }
         }
 
@@ -1183,6 +1183,10 @@
                 const resp = await omFetch(url, {
                     method: 'POST',
                     body: file,
+                    // 显式声明二进制流：否则浏览器把 File 按 multipart/form-data 发送，
+                    // 后端 request.body() 拿到带 boundary/Content-Disposition 头的字节流，
+                    // docker load 解析时报 invalid tar header
+                    headers: { 'Content-Type': 'application/x-tar' },
                 });
                 const result = await resp.json();
                 if (result.auto_available === false) {
@@ -1200,8 +1204,7 @@
                 }
                 // 成功：进度由轮询模态框处理，完成后自动 pollHealth
             } catch (e) {
-                closeDeployModal();
-                showDeployResult(false, `❌ 部署失败: ${e.message}`);
+                handleDeployNetworkError(e);
             }
         }
 
@@ -1244,8 +1247,7 @@
                 }
                 // success 时，进度由轮询模态框处理
             } catch (e) {
-                closeDeployModal();
-                showDeployResult(false, `❌ ${e.message}`);
+                handleDeployNetworkError(e);
             }
         }
 
@@ -1275,19 +1277,21 @@
                 // 200 已返回：进程将在 0.5s 后退出，由 pollHealth 等待服务恢复并推进模态框终态
                 pollHealth();
             } catch (e) {
-                closeDeployModal();
                 // omFetch 对 401 会弹出登录遮罩并抛出 unauthorized，此处翻译为可读文案
-                const msg = e.message === 'unauthorized'
-                    ? '登录已过期，请重新登录 om 后重试'
-                    : `重启失败: ${e.message}`;
-                showDeployResult(false, `❌ ${msg}`);
+                // 网络中断（进程退出时响应流未发回）走兜底探活，不直接判死
+                if (e && e.message === 'unauthorized') {
+                    closeDeployModal();
+                    showDeployResult(false, '❌ 登录已过期，请重新登录 om 后重试');
+                    return;
+                }
+                handleDeployNetworkError(e);
             }
         }
 
         // 轮询健康检查，确认服务重启完成
         // 注意：重启后后端内存进度状态已丢失（进程重启），模态框终态由本函数主动推送
         async function pollHealth() {
-            showDeployResult(true, '⏳ 等待服务恢复…');
+            showDeployResult(true, '⏳ 等待服务恢复…', 'pending');
             // 模态框推进到「等待服务恢复」阶段（95%）
             const modalStep = document.getElementById('deploy-modal-step');
             if (modalStep) modalStep.textContent = '⏳ 等待服务恢复…';
@@ -1323,6 +1327,22 @@
                     showDeployResult(false, '⚠️ 等待超时，请手动检查服务状态');
                 }
             }, 2000);
+        }
+
+        // 部署请求被中断（容器重建时 API 进程随旧容器被杀，fetch 抛 Failed to fetch）时的兜底：
+        // 后端可能已执行完 load/.env/up 但响应流被切断——不立即判死，改走 pollHealth 探活，
+        // 30 次内恢复 = 部署其实成功；超时才报真失败。
+        function handleDeployNetworkError(e) {
+            const msg = (e && e.message) || '';
+            const isNetworkDrop = (e instanceof TypeError) || /failed to fetch|networkerror|load failed|failed/i.test(msg);
+            if (!isNetworkDrop) {
+                closeDeployModal();
+                showDeployResult(false, `❌ 部署失败: ${msg}`);
+                return;
+            }
+            // 网络中断：保留模态框，走探活逻辑（pending 中性样式，非成功态）
+            showDeployResult(true, '⏳ 部署请求中断，正在确认服务状态…', 'pending');
+            pollHealth();
         }
 
         // 启动：有有效 token 直接进入，否则弹登录遮罩
