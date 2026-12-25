@@ -483,7 +483,7 @@
         }
         .deploy-modal-bar {
             background: linear-gradient(90deg, #61afef, #98c379); height: 100%;
-            border-radius: 4px; transition: width 0.4s ease;
+            border-radius: 4px; transition: width 0.9s linear;
         }
         .deploy-modal-bar.error { background: #e06c75; }
         .deploy-modal-percent { font-size: 12px; color: #5c6370; text-align: right; margin-bottom: 8px; }
@@ -1086,8 +1086,30 @@
             if (_deployPollTimer) { clearInterval(_deployPollTimer); _deployPollTimer = null; }
         }
 
+        // 与后端 _DOCKER_TAR_STEPS 对齐：用于当前步骤内的时间缓动爬升，
+        // 避免长耗时步骤（如 docker load 大包）进度条长时间静止在 0%。
+        // 后端 percent 语义 = 步骤起点值（即本表 from），区间终点 to 仅前端维护；
+        // 仅 flow === 'tar' 时启用（其他流程标签/百分比体系不同，不套用）
+        const _DEPLOY_STEPS_PROFILE = [
+            { step: 'upload',        label: '接收上传数据',           from: 0,  to: 5  },
+            { step: 'load',          label: '加载镜像到本地',          from: 5,  to: 35 },
+            { step: 'verify_image',  label: '校验加载出的镜像',        from: 35, to: 50 },
+            { step: 'update_env',    label: '更新 .env 配置',          from: 50, to: 65 },
+            { step: 'recreate',      label: '重建容器',               from: 65, to: 85 },
+            { step: 'finished',      label: '完成',                   from: 85, to: 100},
+        ];
+        let _deployStepCtx = null;  // { step, from, to, startedAt, basePercent }
+
+        function _stepRangeFor(label) {
+            for (const s of _DEPLOY_STEPS_PROFILE) {
+                if (label && label.includes(s.label.split('（')[0])) return s;
+            }
+            return null;
+        }
+
         function startDeployPoll() {
             if (_deployPollTimer) clearInterval(_deployPollTimer);
+            _deployStepCtx = null;
             _deployPollTimer = setInterval(async () => {
                 try {
                     const resp = await omFetch(`${API_BASE}/deploy/status`);
@@ -1096,9 +1118,42 @@
                     const d = r.data;
                     // 重启后状态被重置（step_label 为空），不覆盖 pollHealth 设置的文字
                     if (d.step_label) {
-                        document.getElementById('deploy-modal-step').textContent = d.step_label;
-                        document.getElementById('deploy-modal-bar').style.width = (d.percent || 0) + '%';
-                        document.getElementById('deploy-modal-percent').textContent = (d.percent || 0) + '%';
+                        const stepEl = document.getElementById('deploy-modal-step');
+                        const bar = document.getElementById('deploy-modal-bar');
+                        const percentEl = document.getElementById('deploy-modal-percent');
+
+                        // 步骤切换：重置缓动基准（仅 tar 流程启用缓动，避免
+                        // bundle/pull 流程的同名标签误套区间导致进度回退）
+                        const range = d.flow === 'tar' ? _stepRangeFor(d.step_label) : null;
+                        if (range && (!_deployStepCtx || _deployStepCtx.step !== range.step)) {
+                            _deployStepCtx = {
+                                step: range.step,
+                                from: range.from,
+                                to: range.to,
+                                startedAt: Date.now(),
+                                basePercent: d.percent || range.from,
+                            };
+                        }
+
+                        stepEl.textContent = d.step_label;
+
+                        // 当前步骤内的缓动爬升：长耗时步骤（如 docker load）期间，
+                        // 按时间线性从 from 爬到 to 的 90%，避免进度条长时间静止
+                        let displayPercent = d.percent || 0;
+                        if (_deployStepCtx && range) {
+                            const ctx = _deployStepCtx;
+                            const elapsed = (Date.now() - ctx.startedAt) / 1000;  // 秒
+                            // 假设该步骤最长 60s，爬升到 to 的 90% 即停住（保留后端节点切换时的跳变空间）
+                            const maxClimbSec = 60;
+                            const targetCeiling = ctx.from + (ctx.to - ctx.from) * 0.9;
+                            const eased = Math.min(elapsed / maxClimbSec, 1) * (targetCeiling - ctx.from);
+                            displayPercent = Math.max(ctx.basePercent, ctx.from + eased);
+                            // 不超过后端上报的当前节点上限
+                            displayPercent = Math.min(displayPercent, ctx.to);
+                        }
+
+                        bar.style.width = displayPercent.toFixed(1) + '%';
+                        percentEl.textContent = displayPercent.toFixed(0) + '%';
                     }
                     if (d.message) {
                         document.getElementById('deploy-modal-message').textContent = d.message;
@@ -1106,6 +1161,7 @@
 
                     if (d.done) {
                         clearInterval(_deployPollTimer); _deployPollTimer = null;
+                        _deployStepCtx = null;
                         const bar = document.getElementById('deploy-modal-bar');
                         const warns = (d.warnings || []).map(w => `⚠️ ${w}`).join('\n');
                         if (d.success) {

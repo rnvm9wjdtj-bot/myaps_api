@@ -2855,6 +2855,7 @@ _deploy_progress = {
     "success": None,        # 结束结果 True/False
     "error": "",            # 错误信息
     "warnings": [],         # 非致命告警（如 .env 回读校验失败）
+    "flow": "",             # 部署流程标识（bundle/docker/tar），前端据此启用步骤缓动
 }
 
 # .env 写入回读校验失败的统一告警文案（bind mount 错位时宿主机侧修复指引）
@@ -2916,9 +2917,15 @@ _DOCKER_STEPS = [
     ("finished", "完成", 100),
 ]
 _DOCKER_TAR_STEPS = [
-    ("load", "加载镜像到本地", 40),
-    ("update_env", "更新 .env 配置", 60),
-    ("recreate", "重建容器", 95),
+    # percent 语义 = 步骤起点值：步骤执行期间前端按时间从该值缓动爬向区间上限
+    # （区间终点见 om.html _DEPLOY_STEPS_PROFILE），完成 100% 由 _finish_deploy 统一置位。
+    # 注意不要新增前端未维护的步骤名；wait_health 不设（recreate 后本进程随旧容器
+    # 停止而终止，「等待服务恢复」由前端 pollHealth 兜底展示）。
+    ("upload", "接收上传数据", 0),
+    ("load", "加载镜像到本地", 5),
+    ("verify_image", "校验加载出的镜像", 35),
+    ("update_env", "更新 .env 配置", 50),
+    ("recreate", "重建容器", 65),
     ("finished", "完成", 100),
 ]
 
@@ -3140,6 +3147,7 @@ async def deploy_bundle(request: Request):
     _deploy_progress["error"] = ""
     _deploy_progress["warnings"] = []
     _clear_deploy_warnings()
+    _deploy_progress["flow"] = "bundle"
 
     try:
         # 1) 完整性校验
@@ -3643,6 +3651,7 @@ async def deploy_docker(request: Request):
     _deploy_progress["error"] = ""
     _deploy_progress["warnings"] = []
     _clear_deploy_warnings()
+    _deploy_progress["flow"] = "docker"
 
     try:
         # 1) 拉取镜像
@@ -3775,6 +3784,8 @@ async def deploy_docker_tar(request: Request):
     _deploy_progress["error"] = ""
     _deploy_progress["warnings"] = []
     _clear_deploy_warnings()
+    _deploy_progress["flow"] = "tar"
+    _set_deploy_step("upload", _DOCKER_TAR_STEPS)
 
     tmp_tar = BASE_DIR / "storage" / "tmp_deploy_image.tar"
     tmp_tar.parent.mkdir(parents=True, exist_ok=True)
@@ -3791,8 +3802,9 @@ async def deploy_docker_tar(request: Request):
         # 查到的已是新 ID，无法再代表「当前运行版本」。
         running_id = _running_container_image_id()
 
-        # 1) docker load 加载镜像
-        _set_deploy_step("load", _DOCKER_TAR_STEPS)
+        # 1) docker load 加载镜像（把实际包大小写进 message，让用户对耗时有预期）
+        size_mb = len(body) / (1024 * 1024)
+        _set_deploy_step("load", _DOCKER_TAR_STEPS, f"包大小 {size_mb:.1f}MB，加载中…")
         r = subprocess.run(
             ["docker", "load", "-i", str(tmp_tar)],
             capture_output=True, text=True, timeout=600,
@@ -3801,7 +3813,8 @@ async def deploy_docker_tar(request: Request):
             _finish_deploy(False, f"镜像加载失败: {r.stderr.strip()}")
             raise HTTPException(status_code=500, detail=f"镜像加载失败: {r.stderr.strip()}")
 
-        # 从 docker load 输出解析镜像名（多镜像 tar 取最后一个）
+        # 1.5) 解析加载出的镜像名
+        _set_deploy_step("verify_image", _DOCKER_TAR_STEPS)
         loaded = re.findall(r"Loaded image:\s*(\S+)", r.stdout)
         if not loaded:
             _finish_deploy(False, "无法从 docker load 输出解析镜像名")
