@@ -11,6 +11,7 @@
     <script src="/static/monitor/lib/prism-python.min.js"></script>
     <script src="/static/monitor/lib/prism-json.min.js"></script>
     <script src="/static/monitor/lib/prism-sql.min.js"></script>
+    <script src="/static/monitor/js/om-auth.js?v=20261225-trigger1"></script>
     <style>
         /* ============================================================
            轻量运维页 - 独立样式（不再引用 monitor.css）
@@ -628,26 +629,22 @@
         let editableInfo = { editable: false, reason: '' };
 
         // ===== 鉴权状态 =====
-        // 过期时间以后端登录返回的 expires_at 为准（TTL 见 routers.py _OM_SESSION_TTL）
-        let omToken = sessionStorage.getItem('om_token') || '';
-        let omExpiresAt = parseInt(sessionStorage.getItem('om_expires') || '0');
+        // token / 过期时间统一由 OmAuth（om-auth.js）管理，过期时间以后端登录返回的 expires_at 为准
+        // （TTL 见 routers.py _OM_SESSION_TTL）；本地仅保留 omExpiresAt 供倒计时显示
+        let omExpiresAt = OmAuth.getExpiresAt();
         let _sessionTimerId = null;
 
         async function omFetch(url, options = {}) {
-            if (!omToken) {
-                showAuthOverlay();
-                throw new Error('unauthorized');
+            // 统一走 OmAuth.fetchWithAuth：自动注入 X-Om-Token，401 时清 token 并抛 unauthorized
+            try {
+                return await OmAuth.fetchWithAuth(url, options);
+            } catch (e) {
+                if (e && e.code === 'unauthorized') {
+                    omExpiresAt = 0;
+                    showAuthOverlay();
+                }
+                throw e;
             }
-            options.headers = { ...(options.headers || {}), 'X-Om-Token': omToken };
-            const resp = await fetch(url, options);
-            if (resp.status === 401) {
-                // token 过期或无效，踢回登录页
-                omToken = ''; omExpiresAt = 0;
-                sessionStorage.removeItem('om_token'); sessionStorage.removeItem('om_expires');
-                showAuthOverlay();
-                throw new Error('unauthorized');
-            }
-            return resp;
         }
 
         function showAuthOverlay() {
@@ -667,130 +664,24 @@
             errEl.textContent = '';
             if (!password) { errEl.textContent = '请输入密码'; return; }
 
-            try {
-                // 1) 获取 nonce
-                const chResp = await fetch(`${API_BASE}/om/auth/challenge`);
-                const chData = await chResp.json();
-                if (!chData.success) { errEl.textContent = '运维功能未启用（未配置 ADMIN_PASSWORD）'; return; }
-
-                // 2) 计算 HMAC(nonce, password)
-                const hmac = await computeHmac(chData.nonce, password);
-
-                // 3) 登录
-                const loginResp = await fetch(`${API_BASE}/om/auth/login`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ nonce: chData.nonce, hmac }),
-                });
-                const loginData = await loginResp.json();
-                if (!loginData.success) {
-                    errEl.textContent = loginData.error === 'wrong_password' ? '密码错误' :
-                                        loginData.error === 'too_many_attempts' ? '尝试次数过多，请10分钟后再试' :
-                                        '登录失败';
-                    return;
-                }
-
-                // 4) 保存 token + 启动倒计时
-                omToken = loginData.token;
-                omExpiresAt = loginData.expires_at;
-                sessionStorage.setItem('om_token', omToken);
-                sessionStorage.setItem('om_expires', String(omExpiresAt));
-                hideAuthOverlay();
-                startSessionTimer();
-                await loadConfig(currentKind);
-                await loadDeployInfo();
-            } catch (e) {
-                errEl.textContent = '网络错误: ' + e.message;
+            // 统一走 OmAuth.login：challenge → HMAC-SHA256 → login → 存 token（sessionStorage）
+            const result = await OmAuth.login(password);
+            if (!result.success) {
+                errEl.textContent =
+                    result.error === 'wrong_password' ? '密码错误' :
+                    result.error === 'too_many_attempts' ? '尝试次数过多，请10分钟后再试' :
+                    result.error === 'auth_not_enabled' ? '运维功能未启用（未配置 ADMIN_PASSWORD）' :
+                    result.error === 'network_error' ? '网络错误，请重试' :
+                    '登录失败';
+                return;
             }
+
+            omExpiresAt = result.expires_at;
+            hideAuthOverlay();
+            startSessionTimer();
+            await loadConfig(currentKind);
+            await loadDeployInfo();
         }
-
-        async function computeHmac(nonce, password) {
-            return hmacSha256Hex(password, nonce);
-        }
-
-        // ===== 纯 JS HMAC-SHA256（采用 js-sha256 经测试的实现，兼容 HTTP/非 localhost） =====
-        function hmacSha256Hex(key, msg) {
-            const keyBytes = utf8Encode(key);
-            const msgBytes = utf8Encode(msg);
-            let k = keyBytes;
-            if (k.length > 64) k = sha256Bytes(k);
-            const ipad = new Array(64).fill(0x36);
-            const opad = new Array(64).fill(0x5c);
-            for (let i = 0; i < 64; i++) {
-                ipad[i] = (ipad[i] ^ (k[i] || 0)) & 0xff;
-                opad[i] = (opad[i] ^ (k[i] || 0)) & 0xff;
-            }
-            const inner = sha256Bytes(ipad.concat(msgBytes));
-            const outer = sha256Bytes(opad.concat(inner));
-            return outer.map(b => b.toString(16).padStart(2, '0')).join('');
-        }
-
-        function utf8Encode(str) {
-            // 用 TextEncoder（所有现代浏览器都支持，包括 HTTP 环境）
-            return Array.from(new TextEncoder().encode(str));
-        }
-
-        function sha256Bytes(message) {
-            // message: number[] (0-255)
-            // 返回: number[] (32 字节)
-            const K = [
-                0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-                0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-                0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-                0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-                0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-                0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-                0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-                0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
-            ];
-            let h0 = 0x6a09e667|0, h1 = 0xbb67ae85|0, h2 = 0x3c6ef372|0, h3 = 0xa54ff53a|0;
-            let h4 = 0x510e527f|0, h5 = 0x9b05688c|0, h6 = 0x1f83d9ab|0, h7 = 0x5be0cd19|0;
-
-            const msgLen = message.length;
-            // 填充
-            const padded = message.slice();
-            padded.push(0x80);
-            while (padded.length % 64 !== 56) padded.push(0);
-            // 64 位大端 bit length（8 字节），消息很小，高 32 位全 0
-            const bitLenLow = msgLen * 8;
-            padded.push(0, 0, 0, 0);  // 高 32 位
-            padded.push((bitLenLow >>> 24) & 0xff, (bitLenLow >>> 16) & 0xff, (bitLenLow >>> 8) & 0xff, bitLenLow & 0xff);
-
-            for (let offset = 0; offset < padded.length; offset += 64) {
-                const w = new Array(64);
-                for (let i = 0; i < 16; i++) {
-                    w[i] = ((padded[offset + i*4] << 24) | (padded[offset + i*4+1] << 16) |
-                            (padded[offset + i*4+2] << 8) | padded[offset + i*4+3]) | 0;
-                }
-                for (let i = 16; i < 64; i++) {
-                    const w15 = w[i-15], w2 = w[i-2];
-                    const s0 = rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >>> 3);
-                    const s1 = rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >>> 10);
-                    w[i] = (w[i-16] + s0 + w[i-7] + s1) | 0;
-                }
-                let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
-                for (let i = 0; i < 64; i++) {
-                    const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-                    const ch = (e & f) ^ (~e & g);
-                    const temp1 = (h + S1 + ch + K[i] + w[i]) | 0;
-                    const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-                    const maj = (a & b) ^ (a & c) ^ (b & c);
-                    const temp2 = (S0 + maj) | 0;
-                    h = g; g = f; f = e; e = (d + temp1) | 0;
-                    d = c; c = b; b = a; a = (temp1 + temp2) | 0;
-                }
-                h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
-                h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
-            }
-            // 输出大端 32 字节
-            const result = [];
-            for (const h of [h0, h1, h2, h3, h4, h5, h6, h7]) {
-                result.push((h >>> 24) & 0xff, (h >>> 16) & 0xff, (h >>> 8) & 0xff, h & 0xff);
-            }
-            return result;
-        }
-
-        function rotr(n, s) { return (n >>> s) | (n << (32 - s)); }
 
         function startSessionTimer() {
             if (_sessionTimerId) clearInterval(_sessionTimerId);
@@ -803,7 +694,7 @@
                 if (remain <= 0) {
                     // 强制踢回登录页
                     clearInterval(_sessionTimerId);
-                    omToken = ''; sessionStorage.removeItem('om_token');
+                    OmAuth.clearToken();
                     location.reload();
                     return;
                 }
@@ -1438,14 +1329,15 @@
         async function bootstrap() {
             initEnvInfo();
             initRuntimeBadge();
-            if (omToken && omExpiresAt > Math.floor(Date.now() / 1000)) {
+            omExpiresAt = OmAuth.getExpiresAt();
+            if (OmAuth.getToken() && omExpiresAt > Math.floor(Date.now() / 1000)) {
                 // 有有效 session
                 startSessionTimer();
                 await loadConfig(currentKind);
                 await loadDeployInfo();
             } else {
                 // 无 session，弹登录遮罩
-                omToken = '';
+                OmAuth.clearToken();
                 showAuthOverlay();
             }
         }
