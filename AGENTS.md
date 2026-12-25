@@ -55,7 +55,7 @@ LOG_DIR=logs               # 日志目录
 TO_CONSOLE=true            # 输出到控制台
 TO_FILE=true               # 输出到文件
 TO_DATABASE=true           # 写入数据库
-LOG_STACK_TRACE=false      # 是否启用调用栈追踪
+LOG_STACK_TRACE=true       # 是否启用调用栈追踪（默认 true）
 ```
 
 ### 模块组成
@@ -619,7 +619,7 @@ cp .env.example .env
 PORT=8000                    # 生产环境端口（开发环境默认 8001）
 HOST=0.0.0.0
 LOG_LEVEL=INFO
-TIMEZONE=+8                  # 时区偏移
+TIMEZONE=Asia/Shanghai       # 时区，使用 IANA 格式（兼作容器 TZ 值；避免 +8 在 POSIX TZ 语义下符号反转）
 GUNICORN_WORKERS=1           # Worker进程数（建议保持1，多进程监控数据会失真）
 GUNICORN_TIMEOUT=360         # 超时时间（秒），需覆盖定时任务最长执行耗时
 ```
@@ -780,10 +780,17 @@ DBPOOL_STATE_LOCK_TIMEOUT=10.0    # 状态锁超时时间（秒）
 DBPOOL_HEALTH_CHECK_TIMEOUT=10    # 健康检查超时时间（秒）
 DBPOOL_HEALTH_CHECK_SQL=SELECT 1  # 健康检查SQL语句
 DBPOOL_CLEANUP_INTERVAL=300       # 后台清理任务间隔（秒）
+DBPOOL_MAX_CLEANUP_TIME=30        # 单次清理最大时间（秒）
+DBPOOL_MAX_CLEANUP_QUEUE_SIZE=100 # 清理队列最大大小
 DBPOOL_LEAK_WARNING_THRESHOLD=80  # 泄漏警告阈值（百分比）
 DBPOOL_LEAK_CRITICAL_THRESHOLD=90 # 泄漏严重阈值（百分比）
 DBPOOL_LEAK_EMERGENCY_THRESHOLD=95 # 泄漏紧急阈值（百分比）
+DBPOOL_LEAK_HISTORY_SIZE=100      # 泄漏检测历史数据大小
+DBPOOL_LEAK_ANALYSIS_WINDOW=300   # 泄漏检测分析窗口（秒）
 DBPOOL_ALERT_COOLDOWN=300         # 泄漏告警冷却时间（秒）
+DBPOOL_MAX_RECOVERY_ATTEMPTS=5    # 主动恢复最大尝试次数
+DBPOOL_BASE_BACKOFF=5.0           # 主动恢复重试退避基数（秒）
+DBPOOL_MAX_BACKOFF=300.0          # 主动恢复重试退避上限（秒）
 ```
 
 **注意**：连接池参数全部使用 `DBPOOL_` 前缀（由 `globalobjects/db_pool/config.py` 读取）；`USE_ENHANCED_POOL` 是唯一的裸名变量（由 `core/database.py` 读取的总开关）。
