@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel as PydanticModel
 import uuid
 import re
+import random
 
 
 from globalobjects import logger as log_config, ProjectDefaultValues as pdv, StaticString as ce, globalconst as gc
@@ -1628,7 +1629,9 @@ class ApsPayloadSponsor:
             # 生效窗口钳制到日志保留期内（理由见 docstring），日期串按业务时区取值
             effective_days = min(MONITOR_RETENTION_DAYS, info_lookback_days)
             date_terms = " OR ".join(
-                f"`ApiEx_Info` LIKE {escape_sql_value(f'%{(datetime.now(_BUSINESS_TIMEZONE) - timedelta(days=i)).strftime("%Y-%m-%d")}%')}"
+                "`ApiEx_Info` LIKE " + escape_sql_value(
+                    f"%{(datetime.now(_BUSINESS_TIMEZONE) - timedelta(days=i)).strftime('%Y-%m-%d')}%"
+                )
                 for i in range(effective_days)
             )
             where_terms = f"({where_terms}) AND ({date_terms})"
@@ -2972,6 +2975,20 @@ class ApsPayloadSponsor:
         if max_sys_stamp is not None:
             stamp_bound = f" AND `Sys_Stamp` <= '{max_sys_stamp.strftime('%Y-%m-%d %H:%M:%S')}'"
 
+        # 死锁/锁等待重试：仅对 1213(Deadlock) / 1205(Lock wait timeout) 这类可恢复瞬态错误退避重试。
+        # 内层 db_manager.handle_db_errors 已有 5/10/20s×3 次，但撞上同一长事务时会整体耗尽；
+        # 本层在"批次"维度再兜底，采用指数退避 + 完整抖动(full jitter)，避免与并发事务周期性共振。
+        # 非瞬态错误（字段缺失、语法错、连接断开等）立即抛出，不重试、不吞异常。
+        # 按错误消息短语识别（MySQL 1213 Deadlock / 1205 Lock wait timeout 的标准英文消息），
+        # 不用裸 errno 数字子串匹配，避免 'WS-1205'、'x_1213' 等非死锁错误被误判重试
+        DEADLOCK_RETRYABLE = ("deadlock found when trying to get lock", "lock wait timeout exceeded")
+        DEADLOCK_MAX_ATTEMPTS = 4          # 首次 + 3 次重试
+        DEADLOCK_BASE_DELAY = 1.0          # 首次退避基数(秒)，按 2^attempt 翻倍
+
+        def _is_deadlock_like(exc: Exception) -> bool:
+            msg = str(exc).lower()
+            return any(keyword in msg for keyword in DEADLOCK_RETRYABLE)
+
         batch_size = 500
         for i in range(0, len(unique_supplynos), batch_size):
             batch = unique_supplynos[i:i + batch_size]
@@ -2981,21 +2998,48 @@ class ApsPayloadSponsor:
                 f"UPDATE `t_orderwc` SET `ApiEx_LastPush` = NOW(), `Sys_Stamp` = `Sys_Stamp` "
                 f"WHERE `SupplyNo` IN ({in_list}){stamp_bound}"
             )
-            await db_exec_sql(
-                db_name=db_name,
-                sql=update_orderwc_sql,
-                description="按列表推进t_orderwc的ApiEx_LastPush",
-            )
-
             update_supply_sql = (
                 f"UPDATE `t_supply` SET `ApiEx_LastPush` = NOW(), `Sys_Stamp` = `Sys_Stamp` "
                 f"WHERE `SupplyNo` IN ({in_list}) AND `Type` = 'MO'{stamp_bound}"
             )
-            await db_exec_sql(
-                db_name=db_name,
-                sql=update_supply_sql,
-                description="按列表推进t_supply的ApiEx_LastPush",
-            )
+
+            last_exc: Optional[Exception] = None
+            for attempt in range(DEADLOCK_MAX_ATTEMPTS):
+                try:
+                    # 同批内两条 UPDATE 顺序固定（先 t_orderwc 后 t_supply），
+                    # 与其他并发写保持一致加锁顺序，从根源上减少交叉死锁概率。
+                    await db_exec_sql(
+                        db_name=db_name,
+                        sql=update_orderwc_sql,
+                        description="按列表推进t_orderwc的ApiEx_LastPush",
+                    )
+                    await db_exec_sql(
+                        db_name=db_name,
+                        sql=update_supply_sql,
+                        description="按列表推进t_supply的ApiEx_LastPush",
+                    )
+                    last_exc = None
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if not _is_deadlock_like(exc) or attempt == DEADLOCK_MAX_ATTEMPTS - 1:
+                        # 非死锁错误，或重试耗尽：抛出让上层调度器兜底（保留水位供下轮重检）
+                        break
+                    # full jitter: sleep(0, base * 2^attempt)，打散多实例并发重试的同步点
+                    delay = random.uniform(0, DEADLOCK_BASE_DELAY * (2 ** attempt))
+                    logger.info(
+                        f"推进MO工单推送水位 批次{i // batch_size + 1} 检测到数据库死锁，"
+                        f"第{attempt + 1}次重试中，等待{delay:.2f}秒后重试"
+                    )
+                    await asyncio.sleep(delay)
+
+            if last_exc is not None:
+                # 重试耗尽仍失败：抛出明确异常，调度层 _job_error_listener 捕获并标记失败，
+                # 水位未推进，下一轮轮询(get_changed_mo)会重新捞起这些 supplyno 自愈。
+                raise Exception(
+                    f"[{db_name}] 推进MO工单推送水位失败，批次{i // batch_size + 1} "
+                    f"({len(batch)}条): {last_exc}"
+                ) from last_exc
 
         logger.success("推进MO工单推送水位", db_name, f"共{len(unique_supplynos)}条")
         return len(unique_supplynos)
