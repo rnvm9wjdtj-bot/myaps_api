@@ -3129,6 +3129,24 @@ function initNavigation() {
     });
 }
 
+// scheduler 页签独立快速轮询：页面停留在定时任务页时每 2 秒刷新一次，
+// 让「执行中 Ns」徽章/按钮 disable 实时反映后端 _running_job_ids 状态，不必等主刷新循环或手动刷新
+// （声明在 switchPage 之前，避免 TDZ 导致页面切换中断）
+let _schedulerFastPollTimer = null;
+function ensureSchedulerFastPoll() {
+    if (typeof currentPage === 'undefined' || currentPage !== 'scheduler') {
+        if (_schedulerFastPollTimer) {
+            clearInterval(_schedulerFastPollTimer);
+            _schedulerFastPollTimer = null;
+        }
+        return;
+    }
+    if (_schedulerFastPollTimer) return;  // 已在轮询
+    _schedulerFastPollTimer = setInterval(() => {
+        if (typeof fetchSchedulerPage === 'function') fetchSchedulerPage();
+    }, 2000);
+}
+
 function switchPage(pageName) {
     // 如果用户不活动，不发送请求
     if (isInactive) {
@@ -3173,6 +3191,7 @@ function switchPage(pageName) {
         refreshDbServerOnPage();
     } else if (pageName === 'scheduler') {
         fetchSchedulerPage();
+        ensureSchedulerFastPoll();  // 启动快速轮询（离开页签时自动停止）
     } else if (pageName === 'event-helpers') {
         fetchEventStats();
         fetchEventHelpers();
@@ -3181,6 +3200,9 @@ function switchPage(pageName) {
     } else if (pageName === 'logs') {
         fetchLogsPage();
     }
+
+    // 统一校准快速轮询：进入 scheduler 页签启动，离开则停止（内部按 currentPage 判断）
+    ensureSchedulerFastPoll();
 }
 
 
@@ -5032,7 +5054,7 @@ async function fetchSchedulerPage() {
         console.log('用户不活动，跳过定时任务详情数据获取');
         return;
     }
-    
+
     try {
         const response = await fetch(`${API_BASE}/scheduler`);
         const data = await response.json();
@@ -5042,14 +5064,40 @@ async function fetchSchedulerPage() {
     }
 }
 
+// scheduler 页签独立快速轮询逻辑见文件上方 switchPage 定义之前
+
 function updateSchedulerDetailDisplay(data) {
     console.log('定时任务数据:', data);
-    // server 真相优先：每次渲染前清空乐观禁用集合，
-    // 让 server 下发的 next_run_time 重新接管按钮 enable/disable 判定，避免集合永久阻塞按钮
-    _optimisticTriggeredJobIds.clear();
+    // 乐观状态收敛式对账（替代原来的无条件 clear）：
+    //  - server 下发 is_running=true：接管 running，保留/补写起点时间，保证计秒连续
+    //  - server 下发 is_running=false 但乐观集合里有：仅当最新执行历史记录时间 >= 起点
+    //    （证明本轮已执行完）才清除乐观标记与起点；否则是 server 5 秒缓存空窗，保留乐观防误判空闲
+    const jobsRaw = data.jobs || [];
+    const finishedIds = [];
+    jobsRaw.forEach(job => {
+        if (job.is_running) {
+            _optimisticTriggeredJobIds.add(job.id);
+            if (!_runningJobStartTimes[job.id]) _runningJobStartTimes[job.id] = Date.now();
+        } else if (_optimisticTriggeredJobIds.has(job.id)) {
+            const start = _runningJobStartTimes[job.id];
+            const latest = (job.execution_history || [])[0];
+            if (start && latest && latest.time && new Date(latest.time).getTime() >= start - 2000) {
+                finishedIds.push(job.id);
+            } else if (start && Date.now() - start > _OPTIMISTIC_MAX_AGE_MS) {
+                // 终极兜底：乐观标记超时强制清除，防止未知场景（如后端 MISSED 记录缺失、
+                // 任务列表异常等）导致乐观标记滞留、全局互斥永久锁死所有手动触发按钮
+                console.warn('乐观触发标记超时强制清除:', job.id);
+                finishedIds.push(job.id);
+            }
+        }
+    });
+    finishedIds.forEach(id => {
+        _optimisticTriggeredJobIds.delete(id);
+        delete _runningJobStartTimes[id];
+    });
     const gridEl = document.getElementById('scheduler-detail-grid');
     const scheduler = data.scheduler || {};
-    let jobs = data.jobs || [];
+    let jobs = jobsRaw;
     
     // 更新徽章
     const badge = document.getElementById('scheduler-detail-badge');
@@ -5079,10 +5127,12 @@ function updateSchedulerDetailDisplay(data) {
         if (!aIsSystem && bIsSystem) return 1;
         return 0;
     });
+
+    // 全局互斥：任一任务正在执行（后端 is_running 或乐观集合）→ 所有「立即执行」按钮统一 disable，
+    // 直到该任务真实执行完（复用收敛式对账清理乐观集合），避免并发手动触发多个任务
+    const anyRunning = jobs.some(j => !!j.is_running) || _optimisticTriggeredJobIds.size > 0;
     
     gridEl.innerHTML = jobs.map(job => {
-        const lastRunTime = job.last_run_time ? formatDateTime(job.last_run_time) : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.never_run') : '从未执行');
-        const nextRunTime = job.next_run_time ? formatDateTime(job.next_run_time) : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.not_scheduled') : '未计划');
         const maxExecutionTime = job.max_execution_time ? `${job.max_execution_time.toFixed(2)} ` + (typeof i18n !== 'undefined' ? i18n.t('monitor.other.seconds') : '秒') : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.default') : '默认');
 
         // 判断任务级别：以后端下发的 is_project_job 为准，不再用 job.name 匹配 projectDir
@@ -5099,16 +5149,15 @@ function updateSchedulerDetailDisplay(data) {
         let triggerBtnHtml = '';
         if (canManual) {
             const btnLabel = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_now') : '立即执行';
-            // 判定任务是否正在执行：next_run_time 已过期说明已到点排队/执行中（与后端并发守卫同口径）
-            // 或：本会话刚成功触发过（乐观禁用），不等 server 刷新直接 disable，防重复触发
-            let isRunning = _optimisticTriggeredJobIds.has(job.id);
+            // 判定任务是否正在执行：优先用后端下发的 job.is_running（真实执行窗口 SUBMITTED~EXECUTED/ERROR），
+            // 兜底：本会话刚成功触发过（乐观禁用），不等 server 刷新直接 disable，防重复触发
+            let isRunning = !!job.is_running || _optimisticTriggeredJobIds.has(job.id);
             let nextSoon = false;
             if (!isRunning && job.next_run_time) {
                 const next = new Date(job.next_run_time);
                 if (!isNaN(next.getTime())) {
                     const nextTs = next.getTime();
-                    if (nextTs <= Date.now()) isRunning = true;
-                    else if (nextTs - Date.now() < 3 * 60 * 1000) nextSoon = true;  // 距下次定时触发不足 3 分钟
+                    if (nextTs - Date.now() < 3 * 60 * 1000) nextSoon = true;  // 距下次定时触发不足 3 分钟
                 }
             }
             if (!manualEnabled) {
@@ -5117,6 +5166,10 @@ function updateSchedulerDetailDisplay(data) {
             } else if (isRunning) {
                 const runningTip = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_running_tip') : '任务正在执行';
                 triggerBtnHtml = `<button class="scheduler-trigger-btn disabled" disabled title="${runningTip}">▶ ${btnLabel}</button>`;
+            } else if (anyRunning) {
+                // 全局互斥：有其他任务正在执行，当前任务虽空闲但也禁用，避免并发手动触发多个任务
+                const lockedTip = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_locked_other') : '有其他任务正在执行，暂不可手动触发';
+                triggerBtnHtml = `<button class="scheduler-trigger-btn disabled" disabled title="${lockedTip}">▶ ${btnLabel}</button>`;
             } else if (nextSoon) {
                 const soonTip = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_next_soon') : '下一次定时触发临近，为避免系统拥堵，暂时禁止手动触发';
                 triggerBtnHtml = `<button class="scheduler-trigger-btn disabled" disabled title="${soonTip}">▶ ${btnLabel}</button>`;
@@ -5169,7 +5222,9 @@ function updateSchedulerDetailDisplay(data) {
             <div class="scheduler-time-section">
                 <span class="scheduler-date">${dateStr}</span>
                 <span class="scheduler-time">${timeStr}</span>
-                ${job.next_run_time ? `<span class="scheduler-countdown" data-next-run-time="${job.next_run_time}">${formatNextExecutionTime(job.next_run_time)}</span>` : ''}
+                ${(job.is_running || _optimisticTriggeredJobIds.has(job.id))
+                    ? `<span class="scheduler-countdown running">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.running') : '执行中'}</span>`
+                    : (job.next_run_time ? `<span class="scheduler-countdown" data-next-run-time="${job.next_run_time}">${formatNextExecutionTime(job.next_run_time)}</span>` : '')}
                 ${triggerBtnHtml}
             </div>
             <div class="scheduler-content-section">
@@ -5193,13 +5248,22 @@ function updateSchedulerDetailDisplay(data) {
                     <tr class="scheduler-detail-row">
                         <td class="scheduler-detail-label">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.last_run') : '最近执行'}</td>
                         <td class="scheduler-detail-value execution-history">
-                            ${job.execution_history && job.execution_history.length > 0 ? 
+                            ${(job.is_running || _optimisticTriggeredJobIds.has(job.id))
+                                ? (() => {
+                                    if (!_runningJobStartTimes[job.id]) _runningJobStartTimes[job.id] = Date.now();
+                                    const elapsed = Math.floor((Date.now() - _runningJobStartTimes[job.id]) / 1000);
+                                    return `<span class="execution-status running" data-running-job-id="${job.id}">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.running') : '执行中'} ${elapsed}s</span>`;
+                                })()
+                                : (_runningJobStartTimes[job.id] && (delete _runningJobStartTimes[job.id], '')) || ''}
+                            ${job.execution_history && job.execution_history.length > 0 ?
                                 job.execution_history.slice().sort((a, b) => new Date(b.time) - new Date(a.time)).map(record => `
                                     <span class="execution-status ${record.error ? 'error' : 'success'}" ${record.error ? `title="${record.error}"` : ''}>
                                         ${formatRecentExecutionTime(record.time)}
                                     </span>
-                                `).join('') : 
-                                `<span class="execution-status never-executed">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.never_run') : '从未执行'}</span>`
+                                `).join('') :
+                                // 正在执行时隐藏「从未执行」（语义矛盾：执行中就不是从未执行）
+                                ((job.is_running || _optimisticTriggeredJobIds.has(job.id)) ? '' :
+                                    `<span class="execution-status never-executed">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.never_run') : '从未执行'}</span>`)
                             }
                         </td>
                     </tr>
@@ -5244,6 +5308,11 @@ let _triggerOverlayTimer = null;
 // 不等 server 下次 /scheduler 刷新，堵住遮罩关闭→按钮刷新之间的窗口期，防止重复触发。
 // 每次 fetchSchedulerPage() 刷新后清空（server 真相优先）。
 const _optimisticTriggeredJobIds = new Set();
+// running 状态首次出现时间字典 {jobId: timestamp}，DOM 重建时计秒不重置
+const _runningJobStartTimes = {};
+// 乐观标记最大保留时长（10 分钟）：history 收敛失败时（如后端 MISSED 记录缺失）超时强制清除，
+// 防止全局互斥永久锁死所有手动触发按钮
+const _OPTIMISTIC_MAX_AGE_MS = 10 * 60 * 1000;
 
 async function onTriggerSchedulerJob(jobId) {
     // 每次触发都强制输密码（防滥用），不复用 session 里的 token
@@ -5261,6 +5330,26 @@ async function onTriggerSchedulerJob(jobId) {
     }
     const token = result.token;
 
+    // 前端二次校验：密码确认后、真正发触发请求前，重新拉取 /scheduler 定位目标任务的 next_run_time，
+    // 若距下一次执行 < 3 分钟则拒绝（与按钮 disable 口径一致，防止按钮被 enable 的窗口期内误触发）
+    try {
+        const chkResp = await fetch(`${API_BASE}/scheduler`);
+        const chkData = await chkResp.json();
+        const chkJob = (chkData.jobs || []).find(j => j.id === jobId);
+        if (chkJob && chkJob.next_run_time) {
+            const nextTs = new Date(chkJob.next_run_time).getTime();
+            if (!isNaN(nextTs) && nextTs - Date.now() < 3 * 60 * 1000) {
+                const tip = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_next_soon') : '下一次定时触发临近，为避免系统拥堵，暂时禁止手动触发';
+                alert(tip);
+                OmAuth.clearToken();
+                return;
+            }
+        }
+    } catch (e) {
+        // 校验拉取失败不阻断主流程，交给后端守卫
+        console.warn('触发前 next_run_time 二次校验失败，忽略:', e);
+    }
+
     // 展示遮罩并计时（方案A：接口立即返回，遮罩仅作「已加入队列」提示 + 防连点）
     showTriggerOverlay();
     try {
@@ -5273,12 +5362,12 @@ async function onTriggerSchedulerJob(jobId) {
         if (resp.status === 202 && data.success) {
             // 触发成功：立即乐观禁用该 job 的按钮，堵住遮罩关闭→server 刷新之间的重复触发窗口
             _optimisticTriggeredJobIds.add(jobId);
-            // 5 秒倒计时结束后关闭遮罩，并刷新一次 /scheduler 让「最近执行」列出现新记录（脉冲）
+            // 3 秒倒计时结束后关闭遮罩，并刷新一次 /scheduler 让「最近执行」列出现新记录（脉冲）
             setTimeout(async () => {
                 hideTriggerOverlay();
                 await fetchSchedulerPage();
                 pulseLatestExecutionRecord(jobId);
-            }, 5000);
+            }, 3000);
         } else {
             hideTriggerOverlay();
             // 401：token 已被服务端判无效（过期/登出），清掉本地 token，下次触发重新输密码
@@ -5357,14 +5446,14 @@ function showTriggerOverlay() {
             <div class="auth-box trigger-running-content">
                 <div class="trigger-running-spinner"></div>
                 <div class="auth-title trigger-running-text">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_running') : '已加入执行队列'}</div>
-                <div class="trigger-running-timer" id="trigger-running-timer">0s</div>
+                <div class="trigger-running-timer" id="trigger-running-timer">3s</div>
             </div>
         `;
         document.body.appendChild(overlay);
     }
     overlay.style.display = 'flex';
     const timerEl = overlay.querySelector('#trigger-running-timer');
-    let secs = 5;  // 5 秒倒计时
+    let secs = 3;  // 3 秒倒计时
     timerEl.textContent = secs + 's';
     if (_triggerOverlayTimer) clearInterval(_triggerOverlayTimer);
     _triggerOverlayTimer = setInterval(() => {
@@ -5498,38 +5587,43 @@ function formatNextExecutionTime(timestamp) {
 
 // 更新倒计时
 function updateCountdowns() {
-    // 更新时间轴旁边的倒计时
+    // 更新时间轴旁边的倒计时（执行中的 span 不设 data-next-run-time，故不进此分支）
     document.querySelectorAll('.scheduler-countdown').forEach(element => {
         const nextRunTimeStr = element.getAttribute('data-next-run-time');
-        if (nextRunTimeStr) {
-            const nextRunTime = new Date(nextRunTimeStr);
-            const now = new Date();
-            const diffMs = nextRunTime - now;
-            
-            if (diffMs < 0) {
-                element.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.running') : '执行中';
+        if (!nextRunTimeStr) return;
+        const nextRunTime = new Date(nextRunTimeStr);
+        const now = new Date();
+        const diffMs = nextRunTime - now;
+        if (diffMs < 0) return;  // 已到点但尚未被 server 刷新：等下次渲染，不置「执行中」（由后端 is_running 统一接管）
+
+        const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+
+        if (diffHours < 24) {
+            // 24小时内，显示倒计时
+            const diffMinutes = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+            const diffSeconds = Math.floor((diffMs % (1000 * 60)) / 1000);
+            element.textContent = `${diffHours.toString().padStart(2, '0')}:${diffMinutes.toString().padStart(2, '0')}:${diffSeconds.toString().padStart(2, '0')}`;
+        } else {
+            // 超过24小时，显示"X天X小时后"
+            const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+            const remainingHours = diffHours % 24;
+            if (typeof i18n !== 'undefined') {
+                element.textContent = i18n.t('monitor.time.days_hours_later').replace('{days}', diffDays).replace('{hours}', remainingHours);
             } else {
-                const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
-                
-                if (diffHours < 24) {
-                    // 24小时内，显示倒计时
-                    const diffMinutes = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-                    const diffSeconds = Math.floor((diffMs % (1000 * 60)) / 1000);
-                    
-                    element.textContent = `${diffHours.toString().padStart(2, '0')}:${diffMinutes.toString().padStart(2, '0')}:${diffSeconds.toString().padStart(2, '0')}`;
-                } else {
-                    // 超过24小时，显示"X天X小时后"
-                    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-                    const remainingHours = diffHours % 24;
-                    
-                    if (typeof i18n !== 'undefined') {
-                        element.textContent = i18n.t('monitor.time.days_hours_later').replace('{days}', diffDays).replace('{hours}', remainingHours);
-                    } else {
-                        element.textContent = `${diffDays}天${remainingHours}小时后`;
-                    }
-                }
+                element.textContent = `${diffDays}天${remainingHours}小时后`;
             }
         }
+    });
+
+    // 更新「执行中 Ns」徽章的秒数：起点时间由渲染时写入 _runningJobStartTimes，每秒递增
+    document.querySelectorAll('.execution-status.running[data-running-job-id]').forEach(el => {
+        const jobId = el.dataset.runningJobId;
+        const start = _runningJobStartTimes[jobId];
+        if (!start) return;
+        const elapsed = Math.floor((Date.now() - start) / 1000);
+        // 保留 i18n 前缀（执行中/running 等），仅替换秒数
+        const baseText = el.textContent.replace(/\s*\d+s$/, '');
+        el.textContent = `${baseText} ${elapsed}s`;
     });
 }
 

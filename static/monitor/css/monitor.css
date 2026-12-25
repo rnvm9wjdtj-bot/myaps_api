@@ -1694,6 +1694,17 @@ body {
     font-weight: 500;
 }
 
+/* 任务真实执行中（后端 is_running=true）的「执行中」标识 */
+.scheduler-countdown.running {
+    color: #ff9300;
+    animation: scheduler-running-pulse 1s ease-in-out infinite;
+}
+
+@keyframes scheduler-running-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}
+
 /* 时间轴右侧内容区域 */
 .scheduler-content-section {
     display: flex;
@@ -3508,6 +3519,20 @@ td {
     background-color: rgba(82, 196, 26, 0.1);
     color: #52c41a;
     border: 1px solid rgba(82, 196, 26, 0.3);
+}
+
+/* 任务真实执行中的「执行中 Ns」徽章 */
+.execution-status.running {
+    background-color: rgba(255, 147, 0, 0.1);
+    color: #ff9300;
+    border: 1px solid rgba(255, 147, 0, 0.4);
+    font-family: var(--mono-font);
+    animation: execution-running-pulse 1s ease-in-out infinite;
+}
+
+@keyframes execution-running-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
 }
 
 .execution-status.error {

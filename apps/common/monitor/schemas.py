@@ -140,6 +140,7 @@ class JobInfo(BaseModel):
     pending: bool = Field(description="是否等待执行")
     allow_manual_trigger: bool = Field(True, description="是否允许前端手动触发")
     is_project_job: bool = Field(False, description="是否为项目级任务（job_id 以 project_files. 前缀判定）")
+    is_running: bool = Field(False, description="任务是否正在执行（SUBMITTED~EXECUTED/ERROR）")
 
 
 class SchedulerStatus(BaseModel):

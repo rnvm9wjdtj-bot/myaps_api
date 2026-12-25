@@ -9,7 +9,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.executors.asyncio import AsyncIOExecutor
 from apscheduler.jobstores.memory import MemoryJobStore
-from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISSED, EVENT_JOB_EXECUTED
+from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISSED, EVENT_JOB_EXECUTED, EVENT_JOB_SUBMITTED
 
 from globalobjects import logger as log_config
 from apps.common.utils.thread_pool_manager import global_pool_manager
@@ -128,6 +128,7 @@ class SchedulerManager:
         self._initialized = False
         self.main_loop: Optional[asyncio.AbstractEventLoop] = None
         self._job_execution_history = {}  # 存储任务的执行历史记录，格式: {job_id: [{time: datetime, error: str or None}, ...]}
+        self._running_job_ids = set()  # 正在执行的 job_id 集合（EVENT_JOB_SUBMITTED 加入，EVENT_JOB_EXECUTED/ERROR 移除）
         self._job_errors = {}  # 存储任务的最后错误信息
         self._job_descriptions = {}  # 存储任务的描述信息
         self._job_allow_manual = {}  # 存储任务是否允许前端手动触发，格式: {job_id: bool}
@@ -175,7 +176,7 @@ class SchedulerManager:
             )
             
             # 添加事件监听
-            self.scheduler.add_listener(self._job_error_listener, EVENT_JOB_ERROR | EVENT_JOB_MISSED | EVENT_JOB_EXECUTED)
+            self.scheduler.add_listener(self._job_error_listener, EVENT_JOB_ERROR | EVENT_JOB_MISSED | EVENT_JOB_EXECUTED | EVENT_JOB_SUBMITTED)
             
             # 添加所有注册的任务
             self._add_registered_jobs()
@@ -389,10 +390,33 @@ class SchedulerManager:
 
     def _job_error_listener(self, event):
         # 导入事件常量
-        from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MISSED
-        
+        from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MISSED, EVENT_JOB_SUBMITTED
+
         logger.info(f"事件监听器被调用，事件类型: {event.code}, 任务ID: {event.job_id}")
-        
+
+        # 维护正在执行集合：SUBMITTED 加入，EXECUTED/ERROR 移除（真实执行窗口，不依赖 next_run_time 推测）
+        if event.code == EVENT_JOB_SUBMITTED:
+            self._running_job_ids.add(event.job_id)
+            return
+        if event.code in (EVENT_JOB_EXECUTED, EVENT_JOB_ERROR):
+            self._running_job_ids.discard(event.job_id)
+        if event.code == EVENT_JOB_MISSED:
+            # MISSED：该轮未真实执行（超过 misfire_grace_time 被调度器跳过），无 SUBMITTED/EXECUTED/ERROR 配对事件。
+            # 兜底处理：
+            #  1) 清理执行集合，防止 SUBMITTED 残留导致 is_running 永久为 true
+            #  2) 补写一条错失记录——前端乐观触发标记依赖「最新 history 时间 >= 触发起点」收敛，
+            #     MISSED 不写记录会导致乐观标记永久滞留、全局互斥锁死所有手动触发按钮
+            self._running_job_ids.discard(event.job_id)
+            import datetime
+            if event.job_id not in self._job_execution_history:
+                self._job_execution_history[event.job_id] = []
+            self._job_execution_history[event.job_id].insert(0, {
+                'time': datetime.datetime.now(datetime.timezone.utc),
+                'error': 'misfire: scheduled run missed (grace time exceeded)'
+            })
+            if len(self._job_execution_history[event.job_id]) > 12:
+                self._job_execution_history[event.job_id] = self._job_execution_history[event.job_id][:12]
+
         if event.exception or event.code == EVENT_JOB_EXECUTED:
             import datetime
             execution_time = datetime.datetime.now(datetime.timezone.utc)
@@ -651,7 +675,9 @@ class SchedulerManager:
                 'allow_manual_trigger': self._job_allow_manual.get(job.id, True),
                 # 任务级别后端判定：job_id 形如 project_files.<租户目录>.<模块>_<函数名>，
                 # 以 project_files. 前缀区分项目级/系统级，避免前端依赖 environment 缓存导致漂移
-                'is_project_job': (job.id or '').startswith('project_files.')
+                'is_project_job': (job.id or '').startswith('project_files.'),
+                # 真实执行状态：SUBMITTED~EXECUTED/ERROR 之间为 true（不依赖 next_run_time 推测）
+                'is_running': job.id in self._running_job_ids
             })
         
         # 打印返回的任务列表
