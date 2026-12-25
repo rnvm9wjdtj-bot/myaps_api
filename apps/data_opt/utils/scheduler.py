@@ -98,6 +98,8 @@ class TaskRegistry:
         description = trigger_args.pop('description', None)
         # 移除可能存在的extra参数，避免传递给CronTrigger
         trigger_args.pop('extra', None)
+        # 提取手动触发开关：不能留在 trigger_args 里，否则会被当作 trigger 参数传给 APScheduler 报错
+        allow_manual_trigger = trigger_args.pop('allow_manual_trigger', True)
         
         # 智能推导 description
         resolved_description = self._get_description(description, func)
@@ -108,7 +110,8 @@ class TaskRegistry:
             'trigger_args': trigger_args,
             'module': inspect.getmodule(func).__name__,
             'func_name': func.__name__,
-            'description': resolved_description
+            'description': resolved_description,
+            'allow_manual_trigger': bool(allow_manual_trigger)
         }
         self.tasks.append(task_info)
         logger.success("定时任务注册", f"{task_info['module']}.{task_info['func_name']}", f"描述: {resolved_description}")
@@ -127,6 +130,7 @@ class SchedulerManager:
         self._job_execution_history = {}  # 存储任务的执行历史记录，格式: {job_id: [{time: datetime, error: str or None}, ...]}
         self._job_errors = {}  # 存储任务的最后错误信息
         self._job_descriptions = {}  # 存储任务的描述信息
+        self._job_allow_manual = {}  # 存储任务是否允许前端手动触发，格式: {job_id: bool}
         self._redis_client = None  # Redis客户端
         self._sync_task: Optional[asyncio.Task] = None  # 后台同步任务
         self._sync_running = False  # 同步任务运行标志
@@ -250,7 +254,10 @@ class SchedulerManager:
                 # 直接存储描述信息到scheduler_manager的字典中，而不是依赖APScheduler的extra参数
                 if 'description' in task_info and task_info['description']:
                     self._job_descriptions[job_id] = task_info['description']
-                
+
+                # 存储手动触发开关（默认 True）
+                self._job_allow_manual[job_id] = task_info.get('allow_manual_trigger', True)
+
                 self.scheduler.add_job(**job_kwargs)
                 
                 logger.success("定时任务添加", job_id, "")
@@ -640,7 +647,8 @@ class SchedulerManager:
                 'last_run_time': last_run_time,
                 'last_error': last_error,  # 包含错误信息
                 'execution_history': execution_history,  # 包含执行历史记录
-                'trigger': str(job.trigger)
+                'trigger': str(job.trigger),
+                'allow_manual_trigger': self._job_allow_manual.get(job.id, True)
             })
         
         # 打印返回的任务列表

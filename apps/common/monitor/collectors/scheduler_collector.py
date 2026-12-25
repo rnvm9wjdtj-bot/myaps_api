@@ -12,6 +12,28 @@ from apps.data_opt.utils.scheduler import scheduler_manager, get_scheduler_statu
 logger = log_config.get_logger(__name__)
 
 
+def _read_admin_password() -> str:
+    """读取 ADMIN_PASSWORD（与 routers._get_admin_password 同逻辑，内联以避免反向依赖）。
+
+    优先环境变量；缺失时从 .env 文件兜底解析（兼容 NSSM 等服务场景）。
+    """
+    import os
+    pwd = os.getenv("ADMIN_PASSWORD", "").strip()
+    if pwd:
+        return pwd
+    try:
+        from core.settings import BASE_DIR
+        env_path = BASE_DIR / ".env"
+        if env_path.exists():
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("ADMIN_PASSWORD="):
+                    return line.split("=", 1)[1].strip()
+    except Exception:
+        pass
+    return ""
+
+
 class SchedulerCollector:
     """定时任务指标采集器"""
 
@@ -114,11 +136,16 @@ class SchedulerCollector:
                     "last_run_time": job_info['last_run_time'].isoformat() if hasattr(job_info['last_run_time'], 'isoformat') else job_info['last_run_time'],
                     "last_error": job_info['last_error'],
                     "execution_history": execution_history,  # 包含执行历史记录
-                    "pending": False  # 暂不支持pending状态
+                    "pending": False,  # 暂不支持pending状态
+                    "allow_manual_trigger": job_info.get('allow_manual_trigger', True)
                 }
                 # logger.debug(f"转换后的任务信息: {job_dict}")
                 jobs.append(job_dict)
-            
+
+            # 手动触发总开关：仅当配置了 ADMIN_PASSWORD 才允许（与后端守卫一致）
+            # 注意：内联读取而非 import routers._get_admin_password，避免 collector -> routers 反向循环依赖
+            manual_trigger_enabled = bool(_read_admin_password())
+
             result = {
                 "timestamp": time.time(),
                 "scheduler": {
@@ -129,6 +156,7 @@ class SchedulerCollector:
                 },
                 "jobs": jobs,
                 "job_count": status.get("job_count", 0),
+                "manual_trigger_enabled": manual_trigger_enabled,
                 "task_stats": {
                     "misfire_count": status.get("misfire_count", 0),
                     "timeout_count": status.get("timeout_count", 0),

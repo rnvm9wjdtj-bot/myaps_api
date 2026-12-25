@@ -175,6 +175,79 @@ async def get_scheduler_metrics():
     return monitor_service.get_scheduler_metrics()
 
 
+@router.post("/scheduler/jobs/{job_id}/trigger")
+async def trigger_scheduler_job(job_id: str, request: Request):
+    """
+    手动立即触发指定定时任务（仅把任务插入执行队列，接口立即返回 202，不等任务真正执行完）。
+
+    守卫顺序：
+    1. job_id 路径参数白名单校验（防注入）
+    2. job 存在
+    3. 该任务注册时 allow_manual_trigger=True
+    4. 已配置 ADMIN_PASSWORD（未配置则全局禁用）
+    5. 鉴权：X-Om-Token 有效 或 请求体带正确 ADMIN_PASSWORD（复用 restart 同款失败锁定）
+    6. 防重复排队：任务已到点但尚未被调度器取走（next_run_time <= now）返回 409；
+       真正的重入保护由 job 的 max_instances=1 兜底
+    """
+    # 1) 路径参数白名单（job_id 形如 apps_common_monitor_tasks_xxx / project_files.WXZJJX.client_xxx，含模块路径点号）
+    if not re.match(r"^[A-Za-z0-9_.\-]+$", job_id):
+        return JSONResponse(status_code=400, content={"success": False, "error": "invalid_job_id"})
+
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.time()
+
+    # 失败锁定（复用 restart 同款）
+    if _is_fail_blocked(client_ip):
+        return JSONResponse(status_code=429, content={"success": False, "error": "too_many_attempts"})
+
+    from apps.data_opt.utils.scheduler import scheduler_manager
+
+    # 2) job 存在
+    if not scheduler_manager.scheduler:
+        return JSONResponse(status_code=503, content={"success": False, "error": "scheduler_not_running"})
+    job = scheduler_manager.scheduler.get_job(job_id)
+    if job is None:
+        return JSONResponse(status_code=404, content={"success": False, "error": "job_not_found"})
+
+    # 3) 允许手动触发
+    if not scheduler_manager._job_allow_manual.get(job_id, True):
+        return JSONResponse(status_code=403, content={"success": False, "error": "manual_trigger_not_allowed"})
+
+    # 4) 已配置 ADMIN_PASSWORD
+    admin_pwd = _get_admin_password()
+    if not admin_pwd:
+        return JSONResponse(status_code=403, content={"success": False, "error": "auth_not_enabled"})
+
+    # 5) 鉴权：token 桥接 或 明文密码
+    if not _om_verify_token(request):
+        try:
+            body = await request.json()
+            password = body.get("password", "")
+        except Exception:
+            password = ""
+        if not hmac.compare_digest(password.encode("utf-8"), admin_pwd.encode("utf-8")):
+            _record_fail(client_ip, now)
+            return JSONResponse(status_code=401, content={"success": False, "error": "wrong_password"})
+    _reset_fail(client_ip)
+
+    # 6) 防重复排队：next_run_time <= now 说明任务已到点（或被上次手动触发置为当前时刻），
+    #    但尚未被调度器取走；此窗口内连续点击/并发请求一律拒绝，避免同一 job 重复入队。
+    #    注意：任务执行期间 cron 会把 next_run_time 推进到下一个计划点（未来），
+    #    故本判断无法识别"正在执行"；真正防重入依赖 job 的 max_instances=1（重复触发会被 APScheduler 跳过）。
+    now_dt = datetime.now(timezone.utc)
+    if job.next_run_time is not None and job.next_run_time <= now_dt:
+        return JSONResponse(status_code=409, content={"success": False, "error": "job_already_queued"})
+
+    # 触发：把 next_run_time 提前到当前时刻，APScheduler 下一个周期立即执行
+    job.modify(next_run_time=now_dt)
+    logger.warning("定时任务手动触发", job_id, "管理员触发，已加入执行队列")
+
+    return JSONResponse(
+        status_code=202,
+        content={"success": True, "error": None, "message": "job_triggered", "job_id": job_id}
+    )
+
+
 @router.get("/overview")
 async def get_monitor_overview():
     """

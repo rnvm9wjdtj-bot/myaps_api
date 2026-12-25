@@ -6,7 +6,7 @@ LOG_LEVEL = "INFO"
 logger = log_config.get_logger(__name__, level=LOG_LEVEL)
 
 
-@cron_task(hour="*", minute=30, description="每小时清理旧的收发请求及系统日志数据库记录")
+@cron_task(hour="*", minute=30, description="每小时清理旧的收发请求及系统日志数据库记录", allow_manual_trigger=False)
 async def task_clean_old_requests():
     """定时任务：每小时清理旧的收发请求及系统日志数据库记录"""
     try:

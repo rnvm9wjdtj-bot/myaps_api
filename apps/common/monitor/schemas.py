@@ -138,6 +138,7 @@ class JobInfo(BaseModel):
     last_error: Optional[str] = Field(None, description="最后一次错误信息")
     execution_history: List[JobExecutionRecord] = Field(default_factory=list, description="执行历史记录")
     pending: bool = Field(description="是否等待执行")
+    allow_manual_trigger: bool = Field(True, description="是否允许前端手动触发")
 
 
 class SchedulerStatus(BaseModel):
@@ -168,6 +169,7 @@ class SchedulerMetrics(BaseModel):
     scheduler: SchedulerStatus = Field(description="调度器状态")
     jobs: List[JobInfo] = Field(description="任务列表")
     job_count: int = Field(description="任务数量")
+    manual_trigger_enabled: bool = Field(False, description="是否允许前端手动触发（已配置 ADMIN_PASSWORD）")
     task_stats: Optional[TaskExecutionStats] = Field(None, description="执行统计")
     scheduler_stats: Optional[SchedulerExecStats] = Field(None, description="执行耗时统计（总次数/平均时长）")
 

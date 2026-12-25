@@ -5023,11 +5023,28 @@ function updateSchedulerDetailDisplay(data) {
         const lastRunTime = job.last_run_time ? formatDateTime(job.last_run_time) : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.never_run') : '从未执行');
         const nextRunTime = job.next_run_time ? formatDateTime(job.next_run_time) : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.not_scheduled') : '未计划');
         const maxExecutionTime = job.max_execution_time ? `${job.max_execution_time.toFixed(2)} ` + (typeof i18n !== 'undefined' ? i18n.t('monitor.other.seconds') : '秒') : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.default') : '默认');
-        
+
         // 判断任务级别：检查任务名称是否包含项目路径
         const jobName = job.name || job.id || '';
         const isProjectTask = projectDir && jobName.includes(`project_files.${projectDir}`);
         const isSystemTask = !isProjectTask;
+
+        // 手动触发按钮三态：
+        //  - allow_manual_trigger=false → 不渲染按钮
+        //  - allow_manual_trigger=true 但 manual_trigger_enabled=false（未配置 ADMIN_PASSWORD）→ disable + title 提示
+        //  - 正常 → 可点击
+        const canManual = job.allow_manual_trigger !== false;
+        const manualEnabled = data.manual_trigger_enabled === true;
+        let triggerBtnHtml = '';
+        if (canManual) {
+            const btnLabel = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_now') : '立即执行';
+            if (manualEnabled) {
+                triggerBtnHtml = `<button class="scheduler-trigger-btn" data-job-id="${job.id}" title="${btnLabel}">▶ ${btnLabel}</button>`;
+            } else {
+                const disabledTip = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_disabled_no_pwd') : '未配置运维密码，手动触发已禁用';
+                triggerBtnHtml = `<button class="scheduler-trigger-btn disabled" disabled title="${disabledTip}">▶ ${btnLabel}</button>`;
+            }
+        }
         
         // 解析下次执行时间为日期和时间部分
         let timeStr = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.not_scheduled') : '未计划';
@@ -5087,6 +5104,7 @@ function updateSchedulerDetailDisplay(data) {
                             return typeof i18n !== 'undefined' ? taskType : taskType + '级任务';
                         })()}
                     </span>
+                    ${triggerBtnHtml}
                 </div>
                 <table class="scheduler-detail-table">
                     <tr class="scheduler-detail-row">
@@ -5123,6 +5141,154 @@ function updateSchedulerDetailDisplay(data) {
         </div>
         `;
     }).join('');
+
+    // 触发按钮事件委托（点击 → 弹密码模态框 → 鉴权 → 调触发接口）
+    gridEl.querySelectorAll('.scheduler-trigger-btn:not(.disabled)').forEach(btn => {
+        btn.addEventListener('click', () => onTriggerSchedulerJob(btn.dataset.jobId));
+    });
+}
+
+// ===== 定时任务手动触发 =====
+let _triggerOverlayTimer = null;
+
+async function onTriggerSchedulerJob(jobId) {
+    // 每次触发都强制输密码（防滥用），不复用 session 里的 token
+    const entered = await promptOmPassword();
+    if (entered === null) return;  // 用户取消
+    const result = await OmAuth.login(entered);
+    if (!result.success) {
+        const errMsg = result.error === 'wrong_password'
+            ? (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_wrong_pwd') : '密码错误')
+            : result.error === 'too_many_attempts'
+                ? (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_too_many') : '尝试次数过多，请稍后再试')
+                : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_login_failed') : '登录失败');
+        alert(errMsg);
+        return;
+    }
+    const token = result.token;
+
+    // 展示遮罩并计时（方案A：接口立即返回，遮罩仅作「已加入队列」提示 + 防连点）
+    showTriggerOverlay();
+    try {
+        const resp = await fetch(`${API_BASE}/scheduler/jobs/${encodeURIComponent(jobId)}/trigger`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Om-Token': token },
+            body: JSON.stringify({})
+        });
+        const data = await resp.json();
+        if (resp.status === 202 && data.success) {
+            // 触发成功：3 秒后关闭遮罩，并刷新一次 /scheduler 让「最近执行」列出现新记录（脉冲）
+            setTimeout(async () => {
+                hideTriggerOverlay();
+                await fetchSchedulerPage();
+                pulseLatestExecutionRecord(jobId);
+            }, 3000);
+        } else {
+            hideTriggerOverlay();
+            // 401：token 已被服务端判无效（过期/登出），清掉本地 token，下次触发重新输密码
+            if (resp.status === 401 && typeof OmAuth !== 'undefined') {
+                OmAuth.clearToken();
+            }
+            const errText = data.error === 'job_already_queued'
+                ? (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_already_queued') : '任务已在执行队列中')
+                : data.error === 'manual_trigger_not_allowed'
+                    ? (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_not_allowed') : '该任务不允许手动触发')
+                : data.error === 'wrong_password'
+                    ? (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_wrong_pwd') : '密码错误')
+                    : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_failed') : '触发失败');
+            alert(errText);
+        }
+    } catch (e) {
+        hideTriggerOverlay();
+        alert(typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_failed') : '触发失败');
+    }
+}
+
+// 弹出「确认 + 密码输入」整合模态框，resolve(密码) / 用户取消 resolve(null)
+// 样式与 om.html 登录弹窗（.auth-overlay/.auth-box）对齐
+function promptOmPassword() {
+    return new Promise(resolve => {
+        let modal = document.getElementById('trigger-auth-modal');
+        if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'trigger-auth-modal';
+            modal.className = 'auth-overlay';
+            modal.style.display = 'none';
+            modal.innerHTML = `
+                <div class="auth-box">
+                    <div class="auth-title">🔐 ${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_auth_title') : '手动触发定时任务'}</div>
+                    <div class="auth-subtitle">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_auth_tip') : '此操作将立即执行该任务，请输入运维密码确认。'}</div>
+                    <input type="password" class="auth-input" id="trigger-auth-password" placeholder="${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_auth_placeholder') : '运维密码'}" />
+                    <button class="auth-btn" id="trigger-auth-confirm">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_confirm') : '确认执行'}</button>
+                    <div class="auth-error" id="trigger-auth-error"></div>
+                </div>
+            `;
+            document.body.appendChild(modal);
+        }
+        modal.style.display = 'flex';
+        const pwdInput = modal.querySelector('#trigger-auth-password');
+        pwdInput.value = '';
+        modal.querySelector('#trigger-auth-error').textContent = '';
+        setTimeout(() => pwdInput.focus(), 50);
+
+        const cleanup = (val) => {
+            modal.style.display = 'none';
+            modal.querySelector('#trigger-auth-confirm').onclick = null;
+            pwdInput.onkeydown = null;
+            resolve(val);
+        };
+        modal.querySelector('#trigger-auth-confirm').onclick = () => cleanup(pwdInput.value);
+        pwdInput.onkeydown = (e) => { if (e.key === 'Enter') cleanup(pwdInput.value); };
+        modal.onclick = (e) => { if (e.target === modal) cleanup(null); };
+    });
+}
+
+// 执行中遮罩（方案A：仅作提示 + 防连点，3 秒后由调用方关闭）
+function showTriggerOverlay() {
+    let overlay = document.getElementById('trigger-running-overlay');
+    if (!overlay) {
+        overlay = document.createElement('div');
+        overlay.id = 'trigger-running-overlay';
+        overlay.className = 'auth-overlay';
+        overlay.style.display = 'none';
+        overlay.innerHTML = `
+            <div class="auth-box trigger-running-content">
+                <div class="trigger-running-spinner"></div>
+                <div class="auth-title trigger-running-text">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_running') : '已加入执行队列'}</div>
+                <div class="trigger-running-timer" id="trigger-running-timer">0s</div>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+    }
+    overlay.style.display = 'flex';
+    const timerEl = overlay.querySelector('#trigger-running-timer');
+    let secs = 0;
+    if (_triggerOverlayTimer) clearInterval(_triggerOverlayTimer);
+    _triggerOverlayTimer = setInterval(() => { secs += 1; timerEl.textContent = secs + 's'; }, 1000);
+}
+
+function hideTriggerOverlay() {
+    const overlay = document.getElementById('trigger-running-overlay');
+    if (overlay) overlay.style.display = 'none';
+    if (_triggerOverlayTimer) { clearInterval(_triggerOverlayTimer); _triggerOverlayTimer = null; }
+}
+
+// 触发成功后，对「最近执行」列的最新一条记录做 3 秒脉冲闪烁
+function pulseLatestExecutionRecord(jobId) {
+    // 找到对应 job 卡片下的第一个 execution-status（列表已按时间倒序，第一个即最新）
+    const gridEl = document.getElementById('scheduler-detail-grid');
+    if (!gridEl) return;
+    const cards = gridEl.querySelectorAll('.scheduler-detail-item');
+    cards.forEach(card => {
+        // 卡片无 job id 直存，用按钮 data-job-id 反查
+        const btn = card.querySelector(`.scheduler-trigger-btn[data-job-id="${jobId}"]`);
+        if (!btn) return;
+        const firstStatus = card.querySelector('.execution-history .execution-status');
+        if (firstStatus) {
+            firstStatus.classList.add('execution-pulse');
+            setTimeout(() => firstStatus.classList.remove('execution-pulse'), 3000);
+        }
+    });
 }
 
 function refreshSchedulerPage() {

@@ -1728,6 +1728,96 @@ body {
     font-size: 12px;
 }
 
+/* 触发按钮：与系统/项目徽章成组居右（覆盖 space-between 分散） */
+.scheduler-trigger-btn {
+    margin-left: 12px;
+    align-self: flex-start;
+    padding: 2px 10px;
+    font-size: 12px;
+    border-radius: 4px;
+    border: 1px solid rgba(135, 206, 235, 0.5);
+    background: rgba(135, 206, 235, 0.12);
+    color: #87ceeb;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.2s;
+}
+
+.scheduler-trigger-btn:hover {
+    background: rgba(135, 206, 235, 0.25);
+}
+
+.scheduler-trigger-btn.disabled,
+.scheduler-trigger-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    border-color: rgba(255, 255, 255, 0.15);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-secondary);
+}
+
+/* 触发成功后「最近执行」新记录的 3 秒脉冲闪烁 */
+.execution-status.execution-pulse {
+    animation: executionPulse 0.6s ease-in-out 5;
+}
+
+@keyframes executionPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(82, 196, 26, 0.6); }
+    50% { box-shadow: 0 0 0 6px rgba(82, 196, 26, 0); }
+}
+
+/* 触发密码模态框（与 om.html 登录弹窗 .auth-overlay/.auth-box 同款样式） */
+.auth-overlay {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.85);
+    display: flex; align-items: center; justify-content: center; z-index: 10000;
+}
+.auth-box {
+    background: #282c34; border: 1px solid #3e4451; border-radius: 10px;
+    padding: 36px 40px; width: 380px; max-width: 90vw;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+}
+.auth-title { font-size: 18px; font-weight: 600; color: #abb2bf; margin-bottom: 8px; text-align: center; }
+.auth-subtitle { font-size: 12px; color: #5c6370; margin-bottom: 24px; text-align: center; }
+.auth-input {
+    width: 100%; padding: 10px 14px; border: 1px solid #3e4451; border-radius: 6px;
+    background: #21252b; color: #abb2bf; font-size: 14px;
+    box-sizing: border-box; margin-bottom: 12px;
+}
+.auth-input:focus { outline: none; border-color: #61afef; }
+.auth-btn {
+    width: 100%; padding: 10px; border: none; border-radius: 6px;
+    background: #61afef; color: #282c34; font-size: 14px; font-weight: 600;
+    cursor: pointer; margin-top: 8px;
+}
+.auth-btn:hover { background: #82c8ff; }
+.auth-error { color: #e06c75; font-size: 12px; text-align: center; margin-top: 10px; min-height: 16px; }
+
+/* 执行中遮罩（与 om 登录弹窗同款 .auth-overlay/.auth-box） */
+.trigger-running-spinner {
+    width: 36px;
+    height: 36px;
+    margin: 0 auto 16px;
+    border: 3px solid #3e4451;
+    border-top-color: #61afef;
+    border-radius: 50%;
+    animation: triggerSpin 0.8s linear infinite;
+}
+
+@keyframes triggerSpin {
+    to { transform: rotate(360deg); }
+}
+
+.trigger-running-text {
+    margin-bottom: 8px;
+}
+
+.trigger-running-timer {
+    font-size: 22px;
+    font-family: monospace;
+    color: #61afef;
+    text-align: center;
+}
+
 .scheduler-detail-table {
     width: 100%;
     border-collapse: collapse;
