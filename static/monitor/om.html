@@ -417,6 +417,8 @@
             content: attr(data-disabled-hint);
             display: block; margin-bottom: 8px; font-size: 12px; color: #d19a66; font-family: monospace;
         }
+        /* 「如何获取镜像tar包」按钮在 disabled 块内仍可点击（用户可能在非 docker 机器上远程获取镜像） */
+        .deploy-block.disabled #tar-help-btn { pointer-events: auto; opacity: 1; filter: none; }
         .deploy-block h3 { margin: 0 0 12px; font-size: 18px; color: #abb2bf; cursor: help; }
         .deploy-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
         .deploy-row label { color: #5c6370; font-size: 13px; white-space: nowrap; }
@@ -571,7 +573,7 @@
                             <button onclick="deployDockerTar()" class="deploy-btn">📦 上传镜像并重建</button>
                         </div>
                         <div class="deploy-row" style="margin-top: 16px;">
-                            <button onclick="openTarHelpModal()" class="deploy-btn" style="background:#abb2bf;">💡 如何获取镜像tar包</button>
+                            <button id="tar-help-btn" onclick="openTarHelpModal()" class="deploy-btn" style="background:#abb2bf;">💡 如何获取镜像tar包</button>
                         </div>
                         <div class="deploy-hint" id="docker-manual-hint" style="display:none;"></div>
                     </section>
