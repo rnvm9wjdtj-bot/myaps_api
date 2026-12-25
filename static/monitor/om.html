@@ -428,6 +428,7 @@
         .deploy-btn {
             padding: 6px 14px; border: none; border-radius: 4px; cursor: pointer;
             background: #61afef; color: #282c34; font-size: 13px; font-weight: 600;
+            min-width: 140px; white-space: nowrap;
         }
         .deploy-btn:hover { background: #82c8ff; }
         .deploy-btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -569,8 +570,9 @@
                             <input type="file" id="docker-tar-input" accept=".tar" class="deploy-input">
                             <button onclick="deployDockerTar()" class="deploy-btn">📦 上传镜像并重建</button>
                         </div>
-                        <div class="deploy-hint">💡 镜像包制作方法：在已有新版本镜像的机器上执行 docker save 导出 tar 文件，命令如下（镜像名已按当前镜像自动填充）：</div>
-                        <pre class="deploy-code" id="docker-save-cmd">--</pre>
+                        <div class="deploy-row" style="margin-top: 16px;">
+                            <button onclick="openTarHelpModal()" class="deploy-btn" style="background:#abb2bf;">💡 如何获取镜像tar包</button>
+                        </div>
                         <div class="deploy-hint" id="docker-manual-hint" style="display:none;"></div>
                     </section>
 
@@ -617,6 +619,21 @@
             <div class="deploy-modal-percent" id="deploy-modal-percent">0%</div>
             <div class="deploy-modal-message" id="deploy-modal-message"></div>
             <button class="deploy-modal-close" id="deploy-modal-close" style="display:none;" onclick="closeDeployModal()">关闭</button>
+        </div>
+    </div>
+
+    <!-- 镜像 tar 包获取指引模态框：tag 输入框 + docker save 命令示例 -->
+    <div class="deploy-modal-overlay" id="tar-help-modal" style="display:none;">
+        <div class="deploy-modal-box" style="width: 960px;">
+            <div class="deploy-modal-title">💡 如何获取镜像 tar 包</div>
+            <div class="deploy-hint" style="margin: 0 0 12px;">在已有新版本镜像的机器上执行 docker save 导出 tar 文件。镜像名已按当前环境自动填充，tag 可在下方输入框自定义：</div>
+            <!-- tag 输入框：实时替换命令示例中的 <tag> 占位符；同时作为 tar 上传重打 tag 的数据源（deployDockerTar 读取 ?tag=） -->
+            <div class="deploy-row">
+                <label for="docker-tag-input">镜像 tag：</label>
+                <input type="text" id="docker-tag-input" placeholder="输入 tag（如 74f52b6），实时替换下方命令示例" class="deploy-input" oninput="renderDockerSaveCmd()">
+            </div>
+            <pre class="deploy-code" id="docker-save-cmd">--</pre>
+            <button class="deploy-modal-close" onclick="closeTarHelpModal()">关闭</button>
         </div>
     </div>
 
@@ -992,7 +1009,9 @@
                     imgEl.textContent = d.docker_image;
                     if (flashAfterUpdate) flashVersionEl(imgEl);
 
-                    // 仓库不可达时仅禁用「在线拉取」行（该行已注释下线，元素可能不存在，做空值防护）
+                    // 「在线拉取」按钮与 registry 提示已下线，docker-tag-input 现在是命令示例的 tag 输入框，
+                    // 不再参与在线拉取的禁用逻辑；这里保留 pullBtn/regHint 双元素存在才生效的防护，
+                    // 恢复在线拉取入口时此块自动生效，无需额外改动。
                     const tagInput = document.getElementById('docker-tag-input');
                     const pullBtn = document.getElementById('docker-pull-btn');
                     const regHint = document.getElementById('docker-registry-hint');
@@ -1026,22 +1045,45 @@
                 }
 
                 // 打包命令代码块：所有环境都填充（镜像名来自环境变量或 .env 解析）
+                // 镜像名部分存到模块级变量，供 renderDockerSaveCmd() 在 tag 输入时复用
                 // 注意：占位符含尖括号，必须用 HTML 实体转义，否则会被 innerHTML 当成未知标签吞掉
-                const img = d.docker_image || '&lt;镜像名&gt;:&lt;tag&gt;';
-                const registry = img.includes('/') ? img.split('/')[0] : '';
-                const loginLine = registry
-                    ? `<span class="code-comment"># 登录私有镜像仓库（公网机器执行一次即可）</span>\n` +
-                      `docker login ${registry}\n`
-                    : '';
-                document.getElementById('docker-save-cmd').innerHTML =
-                    `<span class="code-comment"># 先在公网 pull 镜像</span>\n` +
-                    (loginLine ? loginLine : '') +
-                    `docker pull ${img}\n` +
-                    `<span class="code-comment"># 在已有新版本镜像的机器上执行</span>\n` +
-                    `docker save -o myaps-api-image.tar ${img}\n`;
+                _dockerImgBase = d.docker_image || '&lt;镜像名&gt;:&lt;tag&gt;';
+                renderDockerSaveCmd();
             } catch (e) {
                 console.error('加载部署信息失败:', e);
             }
+        }
+
+        // 镜像名（不含 tag），由 loadDeployInfo 填充；tag 输入框实时替换命令示例中的 <tag> 占位符
+        let _dockerImgBase = '';
+
+        // 渲染 docker save 命令示例：镜像名部分已填充，tag 优先取输入框值，留空时回退为占位符 &lt;tag&gt;
+        function renderDockerSaveCmd() {
+            const img = _dockerImgBase || '&lt;镜像名&gt;:&lt;tag&gt;';
+            // 用户输入的 tag：转义 HTML 实体防注入，留空时使用占位符
+            const tagInput = document.getElementById('docker-tag-input');
+            const rawTag = tagInput ? tagInput.value.trim() : '';
+            const tagSafe = rawTag
+                ? rawTag.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                : '&lt;tag&gt;';
+            // 从 img 中剥离已有 tag，仅保留镜像名部分（避免把 .env 里已有的 tag 写死进示例）
+            const tagIdx = img.lastIndexOf(':');
+            const imgName = (tagIdx > 0 && tagIdx > img.lastIndexOf('/'))
+                ? img.slice(0, tagIdx)
+                : img;
+            const imgWithTag = imgName + ':' + tagSafe;
+            // 私有仓库地址（registry 域名）用于生成 docker login 行
+            const registry = img.includes('/') ? img.split('/')[0] : '';
+            const loginLine = registry
+                ? `<span class="code-comment"># 登录私有镜像仓库（公网机器执行一次即可）</span>\n` +
+                  `docker login ${registry}\n`
+                : '';
+            document.getElementById('docker-save-cmd').innerHTML =
+                `<span class="code-comment"># 先在公网 pull 镜像</span>\n` +
+                (loginLine ? loginLine : '') +
+                `docker pull ${imgWithTag}\n` +
+                `<span class="code-comment"># 在已有新版本镜像的机器上执行</span>\n` +
+                `docker save -o myaps-api-image-${tagSafe}.tar ${imgWithTag}\n`;
         }
 
         function showDeployResult(success, msg, tone) {
@@ -1084,6 +1126,15 @@
         function closeDeployModal() {
             document.getElementById('deploy-modal').style.display = 'none';
             if (_deployPollTimer) { clearInterval(_deployPollTimer); _deployPollTimer = null; }
+        }
+
+        // 镜像 tar 包获取指引模态框：打开时先按当前 tag 输入框值渲染一次命令示例
+        function openTarHelpModal() {
+            renderDockerSaveCmd();
+            document.getElementById('tar-help-modal').style.display = 'flex';
+        }
+        function closeTarHelpModal() {
+            document.getElementById('tar-help-modal').style.display = 'none';
         }
 
         // 与后端 _DOCKER_TAR_STEPS 对齐：用于当前步骤内的时间缓动爬升，
@@ -1227,7 +1278,8 @@
             if (!fileInput.files || !fileInput.files[0]) { alert('请选择 docker save 导出的镜像 tar 文件'); return; }
 
             const file = fileInput.files[0];
-            // tag 输入框属于已下线的在线拉取行，元素可能不存在，为空即跳过重打
+            // tag 输入框现在是命令示例的 tag 自定义输入（同时作为 tar 上传重打 tag 的数据源），
+            // 用户留空时跳过重打；输入后 tar 包自动以该 tag 重新打标签再重建容器
             const tagInput = document.getElementById('docker-tag-input');
             const tag = (tagInput && tagInput.value) ? tagInput.value.trim() : '';
             let url = `${API_BASE}/deploy/docker/tar`;
