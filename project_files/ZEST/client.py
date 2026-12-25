@@ -22,7 +22,7 @@ from .._base import (
 # ⬇️定时任务设置
 #################################################################################
 
-@cron_task(hour=SCHEDULER_HOUR, minute=get_scheduler_minute(), description="刷新库存数据")
+@cron_task(hour=SCHEDULER_HOUR, minute=get_scheduler_minute(), description="刷新库存数据", allow_manual_trigger=False)
 async def task_test():
     CLIENT_LOGGER.info("测试任务")
 

@@ -746,12 +746,12 @@ async def task_push_changed_mo():
         )
 
 
-@cron_task(hour=0, minute=30, description="推送周要货计划到SRM")  # 日初00:05刷新库存(含投料)后执行
+@cron_task(hour=0, minute=30, description="推送周要货计划到SRM", allow_manual_trigger=False)  # 日初00:05刷新库存(含投料)后执行
 async def task_push_weekpr_to_srm():
     await push_weekpr_to_srm()
 
 
-@cron_task(day=1, hour=1, minute=0, description="推送月度要货计划到SRM")  # 日初库存刷新后执行，错开周推送(00:30)
+@cron_task(day=1, hour=1, minute=0, description="推送月度要货计划到SRM", allow_manual_trigger=False)  # 日初库存刷新后执行，错开周推送(00:30)
 async def task_push_seasonpr_to_srm():
     await push_monthpr_to_srm()
 
@@ -893,7 +893,7 @@ MO_RELEASE_COMPENSATE_MARKER = "MO回写失败待补偿"    # 本地回写失败
 MO_RELEASE_DEADLOCK_TEXT = "Deadlock found when trying to get lock"  # 历史死锁分歧数据的 apiex_info 特征文本
 
 
-@cron_task(minute=f"*/{MO_RELEASE_COMPENSATE_INTERVAL_MINUTES}", description="补偿MO回写（死锁/回写失败数据专项扫描）")
+@cron_task(minute=f"*/{MO_RELEASE_COMPENSATE_INTERVAL_MINUTES}", description="补偿MO回写（死锁/回写失败数据专项扫描）", allow_manual_trigger=False)
 async def task_compensate_mo_release_writeback():
     """扫描 apiex_info 含死锁特征文本或回写失败补偿标记、且推送时间在近 MO_RELEASE_COMPENSATE_LOOKBACK_DAYS 天内的PL，交给通用补偿工具重放回写。"""
 
