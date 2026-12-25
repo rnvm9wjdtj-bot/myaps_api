@@ -648,7 +648,10 @@ class SchedulerManager:
                 'last_error': last_error,  # 包含错误信息
                 'execution_history': execution_history,  # 包含执行历史记录
                 'trigger': str(job.trigger),
-                'allow_manual_trigger': self._job_allow_manual.get(job.id, True)
+                'allow_manual_trigger': self._job_allow_manual.get(job.id, True),
+                # 任务级别后端判定：job_id 形如 project_files.<租户目录>.<模块>_<函数名>，
+                # 以 project_files. 前缀区分项目级/系统级，避免前端依赖 environment 缓存导致漂移
+                'is_project_job': (job.id or '').startswith('project_files.')
             })
         
         # 打印返回的任务列表

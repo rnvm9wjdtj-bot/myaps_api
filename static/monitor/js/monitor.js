@@ -5022,16 +5022,11 @@ function updateSchedulerDetailDisplay(data) {
     }
     
     // 将系统级任务置顶显示
-    // 项目级任务：PROJECT_DIR 目录下的任务
-    const envData = getCachedData('environment');
-    const projectDir = envData ? envData.project_dir : '';
-    console.log('[任务级别判断] projectDir:', projectDir, 'envData:', envData);
-    jobs.forEach(job => {
-        console.log('[任务级别判断] 任务:', job.name || job.id, '是否包含 project_files.' + projectDir + ':', (job.name || job.id).includes(`project_files.${projectDir}`));
-    });
+    // 任务级别由后端 get_jobs_info 下发 is_project_job 字段（job_id 以 project_files. 前缀判定），
+    // 不再依赖前端 environment 缓存，避免缓存过期/被清空时所有任务误判为系统级
     jobs.sort((a, b) => {
-        const aIsProjectTask = projectDir && (a.name || a.id).includes(`project_files.${projectDir}`);
-        const bIsProjectTask = projectDir && (b.name || b.id).includes(`project_files.${projectDir}`);
+        const aIsProjectTask = !!a.is_project_job;
+        const bIsProjectTask = !!b.is_project_job;
         const aIsSystem = !aIsProjectTask;
         const bIsSystem = !bIsProjectTask;
         if (aIsSystem && !bIsSystem) return -1;
@@ -5044,9 +5039,8 @@ function updateSchedulerDetailDisplay(data) {
         const nextRunTime = job.next_run_time ? formatDateTime(job.next_run_time) : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.not_scheduled') : '未计划');
         const maxExecutionTime = job.max_execution_time ? `${job.max_execution_time.toFixed(2)} ` + (typeof i18n !== 'undefined' ? i18n.t('monitor.other.seconds') : '秒') : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.default') : '默认');
 
-        // 判断任务级别：检查任务名称是否包含项目路径
-        const jobName = job.name || job.id || '';
-        const isProjectTask = projectDir && jobName.includes(`project_files.${projectDir}`);
+        // 判断任务级别：以后端下发的 is_project_job 为准，不再用 job.name 匹配 projectDir
+        const isProjectTask = !!job.is_project_job;
         const isSystemTask = !isProjectTask;
 
         // 手动触发按钮三态：

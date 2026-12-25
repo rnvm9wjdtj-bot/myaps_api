@@ -137,7 +137,8 @@ class SchedulerCollector:
                     "last_error": job_info['last_error'],
                     "execution_history": execution_history,  # 包含执行历史记录
                     "pending": False,  # 暂不支持pending状态
-                    "allow_manual_trigger": job_info.get('allow_manual_trigger', True)
+                    "allow_manual_trigger": job_info.get('allow_manual_trigger', True),
+                    "is_project_job": job_info.get('is_project_job', False)  # 任务级别后端判定，避免前端 environment 缓存漂移
                 }
                 # logger.debug(f"转换后的任务信息: {job_dict}")
                 jobs.append(job_dict)

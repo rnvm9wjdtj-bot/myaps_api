@@ -139,6 +139,7 @@ class JobInfo(BaseModel):
     execution_history: List[JobExecutionRecord] = Field(default_factory=list, description="执行历史记录")
     pending: bool = Field(description="是否等待执行")
     allow_manual_trigger: bool = Field(True, description="是否允许前端手动触发")
+    is_project_job: bool = Field(False, description="是否为项目级任务（job_id 以 project_files. 前缀判定）")
 
 
 class SchedulerStatus(BaseModel):
