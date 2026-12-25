@@ -1598,66 +1598,56 @@ body {
     display: flex !important;
     gap: 20px !important;
     margin-top: 20px !important;
+    margin-bottom: 20px !important;
     width: 100% !important;
     align-items: flex-start !important;
     box-sizing: border-box !important;
     padding: 0 !important;
+    /* main-content 是 grid 布局，本容器作为普通 div 需横跨所有列才能撑满整行 */
+    grid-column: 1 / -1 !important;
 }
 
-/* 左侧列：回调跟踪器和事件去重器 */
+/* 左侧列：回调跟踪器和事件去重器（左右相邻并排，各占一半宽度） */
 #page-event-helpers .event-helpers-layout .left-column {
     flex: 1 !important;
     display: flex !important;
-    flex-direction: column !important;
+    flex-direction: row !important;
     gap: 20px !important;
     min-width: 0 !important;
 }
 
-/* 右侧列：DeadLetter队列 */
-#page-event-helpers .event-helpers-layout .right-column {
+/* 左侧列内两张卡片等宽并排 */
+#page-event-helpers .event-helpers-layout .left-column .card {
     flex: 1 !important;
     min-width: 0 !important;
 }
 
-/* 确保卡片能够铺满列宽 */
-#page-event-helpers .event-helpers-layout .left-column .card,
-#page-event-helpers .event-helpers-layout .right-column .card {
-    width: 100% !important;
-    box-sizing: border-box !important;
-}
-
-/* DeadLetter队列卡片 */
-#page-event-helpers .event-helpers-layout .dead-letter-card {
-    height: 100% !important;
+/* DeadLetter 队列卡片（已独立为通栏 section，位于回调跟踪器/事件去重器行下方） */
+#page-event-helpers .dead-letter-card {
+    margin-top: 20px !important;
+    margin-bottom: 20px !important;
     display: flex !important;
     flex-direction: column !important;
 }
 
-#page-event-helpers .event-helpers-layout .dead-letter-card .card-body {
-    flex: 1 !important;
+#page-event-helpers .dead-letter-card .card-body {
     display: flex !important;
     flex-direction: column !important;
 }
 
-#page-event-helpers .event-helpers-layout .dead-letter-table-container {
-    flex: 1 !important;
+#page-event-helpers .dead-letter-table-container {
     overflow: auto !important;
 }
 
 /* 左侧卡片样式 */
 #page-event-helpers .event-helpers-layout .left-column .card {
     margin: 0 !important;
-    width: 100% !important;
 }
 
 /* 响应式布局 */
 @media (max-width: 1200px) {
     #page-event-helpers .event-helpers-layout {
         flex-direction: column !important;
-    }
-    
-    #page-event-helpers .event-helpers-layout .right-column {
-        min-width: auto !important;
     }
 }
 

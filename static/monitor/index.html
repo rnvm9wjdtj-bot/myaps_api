@@ -330,7 +330,12 @@
                                 <div class="metric-value" id="sql-error-count" style="color:#ef4444;">0</div>
                             </div>
                         </div>
-                        <div class="db-detail-table-container" style="margin-top:12px;">
+                        <!-- 操作分布表：可折叠标题行，页面刷新后默认折叠 -->
+                        <div class="sql-op-collapse-header" id="sql-op-collapse-header" onclick="toggleSqlOpTable()" style="margin-top:12px;cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px;padding:6px 0;color:#888;font-size:13px;">
+                            <span id="sql-op-collapse-arrow">▶</span>
+                            <h4 data-i18n="monitor.sql_op.table_title" style="margin:0;font-size:13px;font-weight:600;color:#888;">操作分布表</h4>
+                        </div>
+                        <div class="db-detail-table-container" id="sql-op-table-wrap" style="display:none;">
                             <table class="db-detail-table" id="sql-operation-stats">
                                 <thead>
                                     <tr>
@@ -517,55 +522,6 @@
                         </div>
                         <div id="db-digest-empty" class="digest-empty" style="display:none;" data-i18n="monitor.digest.empty">当前榜单暂无记录</div>
                     </div>
-                </div>
-            </section>
-
-            <!-- Redis 监控卡片 -->
-            <section class="card full-width">
-                <div class="card-header">
-                    <h2 data-i18n="monitor.card.redis">Redis</h2>
-                    <span class="badge" id="redis-badge">检查中</span>
-                </div>
-                <div class="card-body">
-                    <div class="redis-pool-metrics redis-metrics-row">
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.address">地址</div>
-                            <div class="metric-value" id="redis-address">--</div>
-                        </div>
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.database">数据库</div>
-                            <div class="metric-value" id="redis-db">--</div>
-                        </div>
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.pool_connections">连接池</div>
-                            <div class="metric-value">
-                                <span id="redis-connections-used">0</span>
-                                <span> / </span>
-                                <span id="redis-connections-max">0</span>
-                                <span class="memory-percent" id="redis-connection-usage">0%</span>
-                            </div>
-                            <div class="progress-bar">
-                                <div class="progress-fill" id="redis-connection-bar"></div>
-                            </div>
-                        </div>
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.pool_buffer">缓冲区</div>
-                            <div class="metric-value">
-                                <span id="redis-buffer-size">0 B</span>
-                                <span> / </span>
-                                <span id="redis-buffer-threshold">0 B</span>
-                                <span class="memory-percent" id="redis-buffer-usage">0%</span>
-                            </div>
-                            <div class="progress-bar">
-                                <div class="progress-fill" id="redis-buffer-bar"></div>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="chart-container">
-                        <h3 data-i18n="monitor.chart.redis_combined">Redis 连接池 & 缓冲实时</h3>
-                        <canvas id="redis-combined-chart"></canvas>
-                    </div>
-
                 </div>
             </section>
         </main>
@@ -906,12 +862,60 @@
                         </div>
                     </section>
                 </div>
+            </div>
 
-                <!-- 右边：DeadLetter队列 -->
-                <div class="right-column">
-                    <section class="card dead-letter-card">
-                        <div class="card-header">
-                            <h2>Dead Letter Queue</h2>
+            <!-- Redis 监控卡片（位于回调跟踪器/事件去重器行下方，Dead Letter Queue 上方） -->
+            <section class="card full-width">
+                <div class="card-header">
+                    <h2 data-i18n="monitor.card.redis">Redis</h2>
+                    <span class="badge" id="redis-badge">检查中</span>
+                </div>
+                <div class="card-body">
+                    <div class="redis-pool-metrics redis-metrics-row">
+                        <div class="metric-item">
+                            <div class="metric-label" data-i18n="monitor.metric.address">地址</div>
+                            <div class="metric-value" id="redis-address">--</div>
+                        </div>
+                        <div class="metric-item">
+                            <div class="metric-label" data-i18n="monitor.metric.database">数据库</div>
+                            <div class="metric-value" id="redis-db">--</div>
+                        </div>
+                        <div class="metric-item">
+                            <div class="metric-label" data-i18n="monitor.metric.pool_connections">连接池</div>
+                            <div class="metric-value">
+                                <span id="redis-connections-used">0</span>
+                                <span> / </span>
+                                <span id="redis-connections-max">0</span>
+                                <span class="memory-percent" id="redis-connection-usage">0%</span>
+                            </div>
+                            <div class="progress-bar">
+                                <div class="progress-fill" id="redis-connection-bar"></div>
+                            </div>
+                        </div>
+                        <div class="metric-item">
+                            <div class="metric-label" data-i18n="monitor.metric.pool_buffer">缓冲区</div>
+                            <div class="metric-value">
+                                <span id="redis-buffer-size">0 B</span>
+                                <span> / </span>
+                                <span id="redis-buffer-threshold">0 B</span>
+                                <span class="memory-percent" id="redis-buffer-usage">0%</span>
+                            </div>
+                            <div class="progress-bar">
+                                <div class="progress-fill" id="redis-buffer-bar"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="chart-container">
+                        <h3 data-i18n="monitor.chart.redis_combined">Redis 连接池 & 缓冲实时</h3>
+                        <canvas id="redis-combined-chart"></canvas>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 下一行：Dead Letter Queue（通栏，位于 Redis 卡片下方） -->
+            <section class="card dead-letter-card full-width">
+                <div class="card-header">
+                    <h2>Dead Letter Queue</h2>
                             <div class="dead-letter-actions">
                                 <button class="btn btn-small" onclick="refreshDeadLetterStats()" data-i18n="monitor.btn.refresh">刷新</button>
                                 <button class="btn btn-small btn-secondary" onclick="clearDeadLetters()" data-i18n="monitor.btn.clear">清空</button>
@@ -936,18 +940,18 @@
                                     <div class="metric-value" id="dlq-running">--</div>
                                 </div>
                             </div>
-                            <div class="dead-letter-summary" id="dead-letter-summary" style="margin-top: 15px; padding-top: 15px; border-top: 1px solid #e2e8f0;">
-                                <div class="summary-item">
-                                    <span class="summary-label" data-i18n="monitor.metric.dl_total">DL总数</span>
-                                    <span class="summary-value" id="dead-letter-total">--</span>
+                            <div class="metrics-grid" style="margin-top: 15px; padding-top: 15px; border-top: 1px solid #e2e8f0;">
+                                <div class="metric-item">
+                                    <div class="metric-label" data-i18n="monitor.metric.dl_total">DL总数</div>
+                                    <div class="metric-value" id="dead-letter-total">--</div>
                                 </div>
-                                <div class="summary-item">
-                                    <span class="summary-label" data-i18n="monitor.metric.recent_dl">最近DL</span>
-                                    <span class="summary-value" id="dead-letter-recent">--</span>
+                                <div class="metric-item">
+                                    <div class="metric-label" data-i18n="monitor.metric.recent_dl">最近DL</div>
+                                    <div class="metric-value" id="dead-letter-recent">--</div>
                                 </div>
-                                <div class="summary-item">
-                                    <span class="summary-label" data-i18n="monitor.metric.process_success_rate">处理成功率</span>
-                                    <span class="summary-value" id="dead-letter-success-rate">--%</span>
+                                <div class="metric-item">
+                                    <div class="metric-label" data-i18n="monitor.metric.process_success_rate">处理成功率</div>
+                                    <div class="metric-value" id="dead-letter-success-rate">--%</div>
                                 </div>
                             </div>
                             <div class="dead-letter-table-container" style="margin-top: 15px;">
@@ -970,8 +974,6 @@
                             </div>
                         </div>
                     </section>
-                </div>
-            </div>
         </main>
 
         <footer class="footer">

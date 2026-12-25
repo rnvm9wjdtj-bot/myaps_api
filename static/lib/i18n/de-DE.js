@@ -280,6 +280,7 @@ window.__i18n_de_DE__ = {
     'monitor.sql_monitor.source_hint': 'Quelle: alle DB-Abfragen dieses Anwendungsprozesses (inkl. Schreibvorgänge in die Log-DB). Deckt keine Event-Scheduler-, DBA-Sitzungen- oder externen Client-SQLs ab. Komplementär zur serverseitigen Zusammenfassung unten.',
     'monitor.sql_op.tab_24h': 'Letzte 24h',
     'monitor.sql_op.tab_all': 'Alle Zeiträume',
+    'monitor.sql_op.table_title': 'Vorgangsverteilung (zum Erweitern/Reduzieren klicken)',
     'monitor.sql_op.empty': 'Keine Vorgänge entsprechen dem aktuellen Filter',
     'monitor.sql_op.partial_total_hint': 'Nicht-vollständiger Aufzeichnungsmodus: Im Zeitfenster werden nur langsame/fehlerhafte Abfragen gezählt; die Gesamtsumme ist zu niedrig',
     'monitor.digest.last_seen': 'Zuletzt gesehen',

@@ -3499,6 +3499,16 @@ function _sqlOpSinceTs(window) {
     return null;
 }
 
+/** 操作分布表折叠/展开切换：默认折叠（HTML 已设 display:none），点击标题行切换 */
+function toggleSqlOpTable() {
+    const wrap = document.getElementById('sql-op-table-wrap');
+    const arrow = document.getElementById('sql-op-collapse-arrow');
+    if (!wrap || !arrow) return;
+    const collapsed = wrap.style.display === 'none';
+    wrap.style.display = collapsed ? '' : 'none';
+    arrow.textContent = collapsed ? '▼' : '▶';
+}
+
 /** 切换 SQL 监控时间跨度 tab：缓存命中 → 立即切换；未命中 → 异步请求后再切换 */
 async function switchSqlOpWindow(window) {
     if (!['24h', 'all'].includes(window)) return;

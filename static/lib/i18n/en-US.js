@@ -279,6 +279,7 @@ window.__i18n_en_US__ = {
     'monitor.sql_monitor.source_hint': 'Source: all DB queries issued by this application process (including log DB writes). Does not cover event scheduler, DBA sessions, or external client SQL. Complementary to the server-side digest below.',
     'monitor.sql_op.tab_24h': 'Last 24h',
     'monitor.sql_op.tab_all': 'All Time',
+    'monitor.sql_op.table_title': 'Operation Distribution (click to expand/collapse)',
     'monitor.sql_op.empty': 'No operation records match the current filter',
     'monitor.sql_op.partial_total_hint': 'Non-full-logging mode: window counts only slow/error records; total is understated',
     'monitor.digest.last_seen': 'Last Seen',

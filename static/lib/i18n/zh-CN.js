@@ -280,6 +280,7 @@ window.__i18n_zh_CN__ = {
     'monitor.sql_monitor.source_hint': '口径：本应用进程发出的全部数据库查询（含日志库写入），不含事件调度器、DBA 会话或外部客户端 SQL。与下方「服务端慢 SQL 摘要」互补。',
     'monitor.sql_op.tab_24h': '近24小时',
     'monitor.sql_op.tab_all': '全时段',
+    'monitor.sql_op.table_title': '操作分布表（点击展开/收起）',
     'monitor.sql_op.empty': '当前筛选下暂无操作记录',
     'monitor.sql_op.partial_total_hint': '非全记录模式：窗口内仅统计慢查询与错误记录，总数偏小',
     'monitor.digest.last_seen': '最近发生',
