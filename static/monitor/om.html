@@ -403,9 +403,14 @@
         .config-error { color: #e06c75; }
 
         /* 部署更新页签 */
-        .deploy-panel { padding: 24px 28px; }
+        .deploy-card-wrap { width: 100%; }
+        /* 三个功能区块横向占满卡片宽度，仅保留垂直方向间距，左右无缩进 */
+        .deploy-panel { padding: 24px 0 0; display: flex; flex-direction: column; gap: 20px; background: transparent; }
         .deploy-status { font-size: 14px; color: #828997; margin-bottom: 20px; }
-        .deploy-block { margin-bottom: 28px; padding: 16px 18px; border: 1px solid #3e4451; border-radius: 6px; transition: opacity .2s; }
+        .deploy-block {
+            padding: 16px 18px; border-radius: 6px; transition: opacity .2s;
+            background: #282c34; border: 1px solid #3e4451;
+        }
         .deploy-block.disabled { opacity: 0.4; pointer-events: none; filter: grayscale(0.6); border-style: dashed; }
         .deploy-block.disabled::before {
             content: attr(data-disabled-hint);
@@ -445,6 +450,19 @@
         .deploy-result.error { background: #3a282c; border: 1px solid #8a3a4a; color: #e06c75; }
         .deploy-nav-tab { border-bottom-color: transparent; }
         .deploy-nav-tab.active { border-bottom-color: #4a9eff; }
+
+        /* 版本元素部署成功后的高亮动画（缩放+脉冲，3秒后自动移除） */
+        @keyframes deploy-version-flash {
+            0%   { transform: scale(1);    background-color: transparent; }
+            30%  { transform: scale(1.15); background-color: rgba(76, 175, 80, 0.35); }
+            60%  { transform: scale(0.98);  background-color: rgba(76, 175, 80, 0.20); }
+            100% { transform: scale(1);    background-color: transparent; }
+        }
+        .deploy-value.flash-success {
+            animation: deploy-version-flash 0.9s ease-in-out 3;
+            border-radius: 4px;
+            padding: 2px 6px;
+        }
 
         /* 部署进度模态框 */
         .deploy-modal-overlay {
@@ -494,7 +512,7 @@
                 <a href="#" class="nav-item config-nav-tab active" data-kind="env">🌐 环境变量</a>
                 <a href="#" class="nav-item config-nav-tab" data-kind="project_json">📄 项目 JSON</a>
                 <a href="#" class="nav-item config-nav-tab" data-kind="client_py">👑 项目 client.py</a>
-                <a href="#" class="nav-item deploy-nav-tab" data-kind="deploy">🚀 部署更新</a>
+                <a href="#" class="nav-item deploy-nav-tab" data-kind="deploy">🚀 升级／重启</a>
             </nav>
             <div class="header-info">
                 <span class="session-timer" id="session-timer" style="display:none;"></span>
@@ -528,11 +546,11 @@
                 </div>
             </section>
 
-            <!-- 🚀 部署更新页签 -->
-            <section class="viewer-card" id="deploy-card" style="display:none;">
+            <!-- 🚀 部署更新页签（外层仅作页签容器，内部三个独立深色卡片） -->
+            <section class="deploy-card-wrap" id="deploy-card" style="display:none;">
                 <div class="deploy-panel">
-                    <!-- Docker 场景：镜像 tag 表单 + 镜像包上传 -->
-                    <div class="deploy-block" id="docker-block">
+                    <!-- Docker 场景：镜像 tag 表单 + 镜像包上传（独立卡片） -->
+                    <section class="viewer-card deploy-block" id="docker-block">
                         <h3 title="方式一：输入新镜像 tag（如 v1.2.3 或 master），点击按钮后自动拉取镜像并重建容器；方式二：上传 docker save 导出的镜像 tar 文件（docker load 方式，适用于离线环境）。容器无 docker 权限时将显示手动操作指引。">🐳 镜像更新</h3>
                         <div class="deploy-row">
                             <label>当前镜像：</label>
@@ -552,10 +570,10 @@
                         <div class="deploy-hint">💡 镜像包制作方法：在已有新版本镜像的机器上执行 docker save 导出 tar 文件，命令如下（镜像名已按当前镜像自动填充）：</div>
                         <pre class="deploy-code" id="docker-save-cmd">--</pre>
                         <div class="deploy-hint" id="docker-manual-hint" style="display:none;"></div>
-                    </div>
+                    </section>
 
-                    <!-- Linux/Windows 场景：bundle 上传 -->
-                    <div class="deploy-block" id="bundle-block">
+                    <!-- Linux/Windows 场景：bundle 上传（独立卡片） -->
+                    <section class="viewer-card deploy-block" id="bundle-block">
                         <h3 title="选择 git bundle 文件（git bundle create 生成的标准 master 分支包），上传后自动执行 verify → fetch → 冲突检测 → merge → 重启服务。存在冲突时会中止，不强制对齐。">📦 Bundle 更新</h3>
                         <div class="deploy-row">
                             <label>当前版本：</label>
@@ -565,10 +583,10 @@
                             <input type="file" id="bundle-file-input" accept=".bundle" class="deploy-input">
                             <button onclick="deployBundle()" class="deploy-btn">📦 上传并重启</button>
                         </div>
-                    </div>
+                    </section>
 
-                    <!-- 原地重启：不更新代码/镜像，仅重启进程使 .env 等配置生效（所有环境可用） -->
-                    <div class="deploy-block" id="restart-block">
+                    <!-- 原地重启：不更新代码/镜像，仅重启进程使 .env 等配置生效（所有环境可用，独立卡片） -->
+                    <section class="viewer-card deploy-block" id="restart-block">
                         <h3 title="不更新代码与镜像，仅优雅关闭进程并由守护机制自动拉起（Docker restart 策略 / gunicorn master / NSSM / dev_bat）。用于使 .env 等配置修改生效。注意：Docker 场景下 compose environment: 注入的变量优先级高于 .env，此类配置需重建容器才能生效。">🔄 原地重启</h3>
                         <div class="deploy-row">
                             <label>用途：</label>
@@ -577,7 +595,7 @@
                         <div class="deploy-row">
                             <button onclick="restartInPlace()" class="deploy-btn">🔄 立即重启</button>
                         </div>
-                    </div>
+                    </section>
 
                     <!-- 部署结果 -->
                     <div class="deploy-result" id="deploy-result" style="display:none;"></div>
@@ -1059,7 +1077,7 @@
         // ========== 🚀 部署更新 ==========
         let deployMode = null;
 
-        async function loadDeployInfo() {
+        async function loadDeployInfo(flashAfterUpdate) {
             try {
                 const resp = await omFetch(`${API_BASE}/deploy/current`);
                 const result = await resp.json();
@@ -1078,7 +1096,9 @@
                     dockerBlock.removeAttribute('data-disabled-hint');
                     bundleBlock.classList.add('disabled');
                     bundleBlock.setAttribute('data-disabled-hint', '⚠️ Docker 环境不支持 bundle 部署（镜像内无 .git 目录），请使用镜像更新');
-                    document.getElementById('docker-current-image').textContent = d.docker_image;
+                    const imgEl = document.getElementById('docker-current-image');
+                    imgEl.textContent = d.docker_image;
+                    if (flashAfterUpdate) flashVersionEl(imgEl);
 
                     // 仓库不可达时仅禁用「在线拉取」行（该行已注释下线，元素可能不存在，做空值防护）
                     const tagInput = document.getElementById('docker-tag-input');
@@ -1099,7 +1119,9 @@
                     bundleBlock.removeAttribute('data-disabled-hint');
                     dockerBlock.classList.add('disabled');
                     dockerBlock.setAttribute('data-disabled-hint', '⚠️ 非 Docker 环境不支持镜像拉取，请使用 Bundle 更新');
-                    document.getElementById('bundle-current-version').textContent = d.git_version;
+                    const verEl = document.getElementById('bundle-current-version');
+                    verEl.textContent = d.git_version;
+                    if (flashAfterUpdate) flashVersionEl(verEl);
                 }
 
                 // 权限预检：当前用户权限不足时整体置灰禁用两个部署区块，并展示具体原因
@@ -1137,6 +1159,16 @@
             el.textContent = msg;
         }
 
+        // 版本元素部署成功后：缩放+脉冲闪烁 3 秒（0.9s × 3 次），动画结束自动清理类
+        function flashVersionEl(el) {
+            if (!el) return;
+            el.classList.remove('flash-success');
+            // 强制重排后再加类，保证连续触发时动画重新启动
+            void el.offsetWidth;
+            el.classList.add('flash-success');
+            setTimeout(() => el.classList.remove('flash-success'), 3000);
+        }
+
         // ===== 部署进度模态框 =====
         let _deployPollTimer = null;
 
@@ -1149,6 +1181,11 @@
             document.getElementById('deploy-modal-percent').textContent = '0%';
             document.getElementById('deploy-modal-message').textContent = '';
             document.getElementById('deploy-modal-close').style.display = 'none';
+            // 清空上次部署的结果条，防止上次失败的 ❌ 报错误导本次操作
+            const resultEl = document.getElementById('deploy-result');
+            resultEl.style.display = 'none';
+            resultEl.textContent = '';
+            resultEl.className = 'deploy-result';
             startDeployPoll();
         }
 
@@ -1380,7 +1417,7 @@
                         document.getElementById('deploy-modal-percent').textContent = '100%';
                         document.getElementById('deploy-modal-close').style.display = '';
                         showDeployResult(true, '✅ 服务已重启完成');
-                        loadDeployInfo();
+                        loadDeployInfo(true);
                     }
                 } catch (e) {
                     // 服务还没起来，继续等
