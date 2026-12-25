@@ -58,9 +58,9 @@ TO_DATABASE=true           # 写入数据库
 LOG_STACK_TRACE=false      # 是否启用调用栈追踪
 ```
 
-### 旧版本备份
-- `logger_v1_backup.py` - 原logger.py备份
-- `logger_v2_backup.py` - 原logger_v2.py备份
+### 模块组成
+- 入口：`globalobjects/logger.py`（统一日志系统入口，兼容旧 API）
+- 实现：`globalobjects/logger/` 包（core.py、handlers/、router.py、queue.py 等）
 
 ## 分布式锁系统
 
@@ -261,27 +261,26 @@ pytest tests/ -v
 
 ### 运行单个测试文件
 ```bash
-# 测试统一数据入口
-python -m pytest tests/test_unified_router.py -v
+# 测试分布式锁
+python -m pytest tests/test_distributed_lock.py -v
 
-# 测试业务规则
-python -m pytest tests/test_business_rules.py -v
+# 测试业务键校验
+python -m pytest tests/test_business_key_validation.py -v
 
-# 测试日志系统
-python -m pytest tests/test_logger.py -v
+# 测试 MDS 依赖传播
+python -m pytest tests/test_mds_dependency_propagation.py -v
+
+# 测试调度器任务ID稳定性
+python -m pytest tests/test_scheduler_stable_job_id.py -v
 ```
 
-### 运行单个测试类
+### 运行单个测试类/方法
 ```bash
 # 测试特定的测试类
-python -m pytest tests/test_unified_router.py::TestIsStagingMode -v
-python -m pytest tests/test_unified_router.py::TestMapStagingResponseToDirect -v
-```
+python -m pytest tests/test_distributed_lock.py::<测试类名> -v
 
-### 运行单个测试方法
-```bash
 # 测试特定的测试方法
-python -m pytest tests/test_unified_router.py::TestIsStagingMode::test_staging_mode_with_reserved_value -v
+python -m pytest tests/test_distributed_lock.py::<测试类名>::<测试方法名> -v
 ```
 
 ### 测试标记
@@ -472,22 +471,29 @@ logger.error("错误信息", exc_info=True)
 ```
 myaps_api/
 ├── apps/                    # 应用模块
-│   ├── common/             # 通用模块（监控、帮助）
-│   ├── data_opt/           # 数据操作模块
+│   ├── common/             # 通用模块（monitor监控、help帮助、utils工具）
+│   ├── data_opt/           # 数据操作模块（components连接器、mds主数据同步、utils）
 │   └── io_api/             # I/O API模块
 ├── core/                   # 核心组件
 │   ├── app.py             # FastAPI应用工厂
-│   ├── database.py        # 数据库配置
+│   ├── database.py        # 数据库配置（含DatabaseInitManager初始化管理）
+│   ├── lifespan.py        # 应用生命周期管理
 │   ├── settings.py        # 应用设置
+│   ├── task_manager.py    # 定时任务管理
+│   ├── routes_register.py # 路由注册
+│   ├── openapi.py         # OpenAPI文档配置
+│   ├── websocket.py       # WebSocket管理
 │   └── middleware.py      # 中间件
-├── globalobjects/          # 全局对象管理
+├── globalobjects/          # 全局对象管理（logger日志、db_manager、db_pool连接池、globalconst）
 ├── scripts/               # 脚本目录
 │   ├── dev_server.sh     # 开发服务器管理
 │   ├── deploy/           # 部署配置
 │   └── migrate/          # 数据库迁移
-├── static/               # 静态文件
+├── static/               # 静态文件（monitor监控面板、mds主数据页面）
+├── project_files/        # 租户配置目录（按PROJECT_DIR区分子目录）
 ├── storage/             # 数据存储
 ├── tests/               # 测试文件
+├── docs/                # 项目文档（maintenance维护指南、spec规格、archive归档）
 ├── .env                 # 环境变量配置
 ├── main.py              # 应用入口
 └── requirements.txt     # 依赖包
@@ -532,7 +538,7 @@ mypy .
 pytest tests/
 
 # 运行特定模块测试
-pytest tests/test_unified_router.py
+pytest tests/test_distributed_lock.py
 
 # 运行带详细输出
 pytest -v
@@ -613,7 +619,16 @@ cp .env.example .env
 PORT=8000                    # 生产环境端口（开发环境默认 8001）
 HOST=0.0.0.0
 LOG_LEVEL=INFO
-TIMEZONE=Asia/Shanghai
+TIMEZONE=+8                  # 时区偏移
+GUNICORN_WORKERS=1           # Worker进程数（建议保持1，多进程监控数据会失真）
+GUNICORN_TIMEOUT=360         # 超时时间（秒），需覆盖定时任务最长执行耗时
+```
+
+#### 安全配置（可选）
+```bash
+# API_KEY=your-api-key-here          # API密钥，设置后非公开接口需要认证
+# IP_WHITELIST=127.0.0.1,192.168.1.* # IP白名单，支持通配符、范围和CIDR
+ENABLE_ROUTE_GUARD=true              # 路由守卫，拦截未注册路径返回404（默认开启）
 ```
 
 #### 数据库配置
@@ -659,15 +674,20 @@ STAGING_DB_NAME=--s           # 用于数据清洗模式的特殊数据库标识
 ```bash
 PROJECT_DIR={{ 租户文件夹名称 }}            # 租户项目目录名（对应 project_files/ 下的子目录）
 PROJECT_JSON=dev              # 配置文件名（不含.json 后缀）
+HOST_DEPLOY_DIR=/opt/myaps_api  # 宿主机部署绝对路径（docker-compose bind-mount源路径）
+                               # 必须与docker-compose.yml实际所在目录一致，否则容器重建后挂载错误导致数据"丢失"
+```
+
+#### Docker 部署/运维配置（可选）
+```bash
+# COMPOSE_PROJECT_NAME=myaps_api  # 与docker-compose.yml的name/container_name插值同源，多套并存或改租户时覆盖
+# APP_CONTAINER_NAME=myaps_api    # 仅Docker部署时生效，控制om页面容器自定位与旁路重建
 ```
 
 ### Gunicorn配置
-生产环境使用Gunicorn多进程配置：
-```python
-# scripts/deploy/gunicorn.conf.py
-workers = 4
-worker_class = "uvicorn.workers.UvicornWorker"
-bind = "0.0.0.0:8000"
+生产环境通过 `.env` 的 `GUNICORN_WORKERS` / `GUNICORN_TIMEOUT` 控制（建议 Workers=1，超时360秒以上以覆盖定时任务）：
+```bash
+gunicorn -c scripts/deploy/gunicorn.conf.py main:app
 ```
 
 ## 监控和调试
@@ -682,6 +702,21 @@ bind = "0.0.0.0:8000"
 1. 使用`scripts/dev_server.sh logs -f`实时查看日志
 2. 检查`logs/`目录下的日志文件
 3. 使用FastAPI自动生成的API文档（`/docs`和`/redoc`）
+
+## 轻量运维（OM）模块
+
+`static/monitor/om.html` 提供轻量运维页面，后端实现位于 `apps/common/monitor/routers.py`。
+
+### 功能
+- **配置文件管理**：查看/编辑租户配置（project_files/ 下的 JSON），支持行数标尺
+- **部署更新**：支持从 Gitea Registry 拉取新镜像重建容器、tar 包上传离线部署、bundle 部署冲突对齐
+- **容器自定位**：通过 `COMPOSE_PROJECT_NAME` / `APP_CONTAINER_NAME` 定位本服务容器，支持旁路重建（修复容器内重建中断问题）
+- **权限预检**：拦截权限不足的远程升级
+- **鉴权机制**：challenge-response + session token，管理员密码动态读取（兼容 NSSM 服务场景）
+
+### 注意
+- 监控面板重启服务功能已下线，统一迁移至 OM 页原地重启入口
+- 部署告警会落盘，`.env` 写入后自动回读校验
 
 ## 华为云CodeArts集成
 
@@ -739,20 +774,25 @@ await start_pool_monitoring(["db1", "db2", "db3"])
 ### 环境变量配置
 
 ```bash
-DBPOOL_USE_ENHANCED=true            # 是否使用增强的连接池管理
-DBPOOL_STATE_LOCK_TIMEOUT=10.0      # 状态锁超时时间（秒）
-DBPOOL_HEALTH_CHECK_TIMEOUT=5.0     # 健康检查超时时间（秒）
-DBPOOL_CLEANUP_INTERVAL=300         # 后台清理任务间隔（秒）
-DBPOOL_LEAK_WARNING_THRESHOLD=80    # 泄漏警告阈值（百分比）
-DBPOOL_LEAK_CRITICAL_THRESHOLD=90   # 泄漏严重阈值（百分比）
-DBPOOL_LEAK_EMERGENCY_THRESHOLD=95  # 泄漏紧急阈值（百分比）
+USE_ENHANCED_POOL=true            # 增强连接池总开关（core/database.py 读取）
+DBPOOL_USE_ENHANCED=true          # db_pool模块内部开关
+DBPOOL_STATE_LOCK_TIMEOUT=10.0    # 状态锁超时时间（秒）
+DBPOOL_HEALTH_CHECK_TIMEOUT=10    # 健康检查超时时间（秒）
+DBPOOL_HEALTH_CHECK_SQL=SELECT 1  # 健康检查SQL语句
+DBPOOL_CLEANUP_INTERVAL=300       # 后台清理任务间隔（秒）
+DBPOOL_LEAK_WARNING_THRESHOLD=80  # 泄漏警告阈值（百分比）
+DBPOOL_LEAK_CRITICAL_THRESHOLD=90 # 泄漏严重阈值（百分比）
+DBPOOL_LEAK_EMERGENCY_THRESHOLD=95 # 泄漏紧急阈值（百分比）
+DBPOOL_ALERT_COOLDOWN=300         # 泄漏告警冷却时间（秒）
 ```
+
+**注意**：连接池参数全部使用 `DBPOOL_` 前缀（由 `globalobjects/db_pool/config.py` 读取）；`USE_ENHANCED_POOL` 是唯一的裸名变量（由 `core/database.py` 读取的总开关）。
 
 ### 相关文档
 
 - 模块文档：`globalobjects/db_pool/README.md`
 - 使用示例：`globalobjects/db_pool/examples.py`
-- 部署指南：`docs/db_pool_deployment_guide.md`
+- 部署指南：`docs/archive/db_pool_deployment_guide.md`（历史文档已归档）
 
 ## 注意事项
 
@@ -826,7 +866,7 @@ FastAPI启动时，`register_tortoise`异步初始化与`lifespan`检查存在�
 **解决方案**（已实施）：
 使用**事件驱动的智能等待机制**（非硬编码等待）：
 
-1. **DatabaseInitManager** (`core/db_init_manager.py`)
+1. **DatabaseInitManager** (`core/database.py`)
    - 事件驱动：初始化完成后主动通知等待者
    - 精确计时：记录实际初始化耗时
    - 状态追踪：监控初始化进度
@@ -835,7 +875,7 @@ FastAPI启动时，`register_tortoise`异步初始化与`lifespan`检查存在�
    - `@app.on_event("startup")` 中标记初始化完成
    - 通知所有等待的协程
 
-3. **智能等待** (`core/lifespan.py`, `apps/common/utils/db_helpers.py`)
+3. **智能等待** (`core/lifespan.py`)
    - 使用`asyncio.Event`而非轮询
    - 实际等待时间 = 数据库真实初始化时间
    - 超时保护：最多等待30秒
@@ -865,16 +905,16 @@ result = await db_init_manager.wait_for_init(max_wait=30.0)
 
 ---
 
-**最后更新**: 2026-06-04  
+**最后更新**: 2026-12-25  
 **维护者**: MyAPS 开发团队  
-**版本**: 2.0.0
+**版本**: 2.1.0
 
 ## 附录：快速参考
 
 ### 核心目录
-- `/opt/myaps_api/scripts/deploy_docker/` - Docker 部署脚本
-- `/opt/myaps_api/project_files/` - 租户配置目录
-- `/opt/myaps_api/static/` - 前端静态资源
+- `scripts/deploy/` - 部署配置与脚本
+- `project_files/` - 租户配置目录
+- `static/` - 前端静态资源
 
 ### 常用命令速查
 ```bash
@@ -887,7 +927,7 @@ docker-compose logs -f app
 
 # 测试
 pytest tests/ -v
-pytest tests/test_unified_router.py::TestIsStagingMode -v
+pytest tests/test_distributed_lock.py -v
 ```
 
 ### 关键配置
