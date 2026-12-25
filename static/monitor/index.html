@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n-page-title="page.title">MyAPI 系统监控面板</title>
     <link rel="icon" type="image/svg+xml" href="/static/monitor/favicon.svg">
-    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261225-trigger11">
+    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261225-trigger12">
     <link rel="stylesheet" href="/static/monitor/lib/prism.min.css">
     <script src="/static/monitor/lib/chart.min.js"></script>
     <script src="/static/monitor/lib/prism.min.js"></script>
@@ -51,11 +51,9 @@
             <section class="card col-span-2">
                 <div class="card-header">
                     <h2 data-i18n="monitor.card.resource">资源使用</h2>
-                    <span class="badge" id="resource-badge"
-                          style="cursor:pointer;"
-                          title="点击打开轻量运维页面"
-                          onclick="openOmPage()">
-                        <span id="resource-badge-text" title="宿主机硬件配置及开机时刻">🖥️ --</span>
+                    <span class="badge" id="resource-badge">
+                        <span id="om-entry-emoji" title="宿主机硬件配置及开机时刻">🖥️</span>
+                        <span id="resource-badge-text" title="宿主机硬件配置及开机时刻">--</span>
                         <span id="header-uptime" class="header-uptime" data-i18n-title="monitor.metric.uptime">
                             <span class="header-uptime-icon">🕐</span>
                             <span id="uptime-usage">--</span>
@@ -1051,6 +1049,6 @@
     </div>
 
     <script src="/static/monitor/js/om-auth.js?v=20261225-trigger1"></script>
-    <script src="/static/monitor/js/monitor.js?v=20261225-trigger11"></script>
+    <script src="/static/monitor/js/monitor.js?v=20261225-trigger13"></script>
 </body>
 </html>

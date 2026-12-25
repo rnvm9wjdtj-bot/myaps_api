@@ -122,6 +122,8 @@ function getElement(id) {
 }
 
 // 轻量运维页跳转：先检查 ADMIN_PASSWORD 是否已配置
+// om 页入口已收敛至 🖥️ emoji，且需「按住 Shift + 双击」才触发（降低普通用户误触概率）。
+// 普通单击/悬停均无任何响应，鼠标指针保持普通样式不切换为手型。
 async function openOmPage() {
     try {
         const resp = await fetch('/monitor/api/om/auth/status');
@@ -136,6 +138,20 @@ async function openOmPage() {
         window.open('/static/monitor/om.html', '_blank');
     }
 }
+
+// 绑定隐藏入口：仅 #om-entry-emoji 在 Shift+双击 时触发
+// （用 Shift 而非 Ctrl：macOS 下 Ctrl+单击会被映射为右键菜单，且跨平台行为不一致）
+(function bindOmEntry() {
+    const emoji = document.getElementById('om-entry-emoji');
+    if (!emoji) return;
+    emoji.addEventListener('dblclick', (e) => {
+        if (e.shiftKey) {
+            e.preventDefault();
+            openOmPage();
+        }
+        // 非 Shift 的双击：什么都不做（保持隐身）
+    });
+})();
 
 // 平滑滚动数字（里程表式过渡）：仅当旧/新文本“数值+单位后缀”一致时插值，否则直接设置
 function smoothSetText(el, newText, duration = 500) {
@@ -722,8 +738,9 @@ async function fetchSystemInfo() {
                 boot = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
             } catch (_) {}
         }
-        // 紧凑格式：🖥️ Linux · 2C · 3.42GB RAM · 2026-12-21 08:15:03
-        el.textContent = `🖥️ ${[platform, cpu, ram, boot].filter(Boolean).join(' · ')}`;
+        // 紧凑格式：Linux · 2C · 3.42GB RAM · 2026-12-21 08:15:03
+        // （emoji 🖥️ 已拆为独立的 #om-entry-emoji span，此处只写文字部分）
+        el.textContent = `${[platform, cpu, ram, boot].filter(Boolean).join(' · ')}`;
     } catch (_) {
         // 硬件信息属于装饰性展示，失败静默降级
     }
