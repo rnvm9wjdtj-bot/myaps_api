@@ -3624,12 +3624,16 @@ function updateSqlMonitorSummary(data) {
 function updateSqlSlowList(data) {
     const tbody = document.getElementById('sql-slow-tbody');
     if (!tbody) return;
+
+    // 缓存慢查询数据供展开详情使用
+    _slowAllRecords = Array.isArray(data) ? data : [];
+
     if (!data || !data.length) {
         const noSlow = typeof i18n !== 'undefined' ? i18n.t('monitor.status.no_slow_queries') : '暂无慢查询';
         tbody.innerHTML = `<tr><td colspan="6" class="empty-state">${noSlow}</td></tr>`;
         return;
     }
-    tbody.innerHTML = data.map(r => `<tr>
+    tbody.innerHTML = data.map((r, idx) => `<tr data-row-idx="${idx}" onclick="toggleSlowRowDetail(${idx})" style="cursor:pointer;">
         <td>${new Date((r.timestamp || 0) * 1000).toLocaleString()}</td>
         <td>${escapeHtml(r.connection || '')}</td>
         <td>${escapeHtml(r.operation || '')}</td>
@@ -3649,6 +3653,8 @@ let _recentFilterDebounceTimer = null;
 let _deadlockDbMap = {};
 let _dbDetailData = null;
 let _recentAllRecords = [];
+let _slowAllRecords = [];
+let _expandedSlowRowIdx = null;
 
 async function fetchDbRecentQueries() {
     const tbody = document.getElementById('sql-recent-tbody');
@@ -3734,7 +3740,7 @@ function toggleRecentRowDetail(rowIdx) {
     if (!row) return;
     const record = _recentAllRecords[rowIdx];
     if (!record) return;
-    row.insertAdjacentHTML('afterend', renderRecentDetailRow(record));
+    row.insertAdjacentHTML('afterend', renderRecentDetailRow(record, 7));
     _expandedRecentRowIdx = rowIdx;
     if (typeof Prism !== 'undefined' && Prism.languages.sql) {
         const code = document.querySelector('#sql-recent-tbody tr.recent-detail-row code.language-sql');
@@ -3742,7 +3748,30 @@ function toggleRecentRowDetail(rowIdx) {
     }
 }
 
-function renderRecentDetailRow(record) {
+/** 慢查询列表展开/收起详情行（复用 renderRecentDetailRow，colspan=6） */
+function toggleSlowRowDetail(rowIdx) {
+    const existingDetail = document.querySelector('#sql-slow-tbody tr.recent-detail-row');
+    if (existingDetail) existingDetail.remove();
+
+    if (_expandedSlowRowIdx === rowIdx) {
+        _expandedSlowRowIdx = null;
+        return;
+    }
+
+    const row = document.querySelector(`#sql-slow-tbody tr[data-row-idx="${rowIdx}"]`);
+    if (!row) return;
+    const record = _slowAllRecords[rowIdx];
+    if (!record) return;
+    row.insertAdjacentHTML('afterend', renderRecentDetailRow(record, 6));
+    _expandedSlowRowIdx = rowIdx;
+    if (typeof Prism !== 'undefined' && Prism.languages.sql) {
+        const code = document.querySelector('#sql-slow-tbody tr.recent-detail-row code.language-sql');
+        if (code) { try { Prism.highlightElement(code); } catch (e) {} }
+    }
+}
+
+function renderRecentDetailRow(record, colspan) {
+    colspan = colspan || 7;
     const t = (k, fallback) => typeof i18n !== 'undefined' ? i18n.t(k) : fallback;
     const none = t('monitor.label.placeholder_none', '-');
     const noStack = t('monitor.label.no_stack', '无调用栈');
@@ -3756,9 +3785,9 @@ function renderRecentDetailRow(record) {
     const affected = (record.affected !== null && record.affected !== undefined) ? record.affected : none;
     const stack = record.stack ? `<pre style="white-space:pre-wrap;max-height:200px;overflow-y:auto;background:#f5f5f5;padding:8px;border-radius:4px;">${escapeHtml(record.stack)}</pre>` : noStack;
 
-    return `<tr class="recent-detail-row"><td colspan="7" style="background:#fafafa;padding:12px;">
-        <div style="margin-bottom:8px;"><strong>${sqlLabel}:</strong><pre style="white-space:pre-wrap;max-height:300px;overflow-y:auto;background:#f5f5f5;padding:8px;border-radius:4px;"><code class="language-sql">${escapeHtml(record.sql_rendered || record.sql || '')}</code></pre></div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;">
+    return `<tr class="recent-detail-row"><td colspan="${colspan}" style="background:#fafafa;padding:12px;">
+        <div style="margin-bottom:8px;"><strong>${sqlLabel}:</strong><pre style="white-space:pre-wrap;max-height:300px;overflow-y:auto;overflow-x:auto;background:#f5f5f5;padding:8px;border-radius:4px;word-break:break-all;"><code class="language-sql" style="white-space:pre-wrap;word-break:break-all;">${escapeHtml(record.sql_rendered || record.sql || '')}</code></pre></div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
             <div><strong>${paramsLabel}:</strong> ${params}</div>
             <div><strong>${durationLabel}:</strong> ${((record.duration || 0) * 1000).toFixed(0)}ms</div>
             <div><strong>${affectedLabel}:</strong> ${affected}</div>

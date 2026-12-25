@@ -2167,17 +2167,36 @@ code[class*="language-"] {
 #sql-slow-table th:nth-child(2), #sql-recent-table th:nth-child(2) { width: 120px; }
 #sql-slow-table th:nth-child(3), #sql-recent-table th:nth-child(3) { width: 80px; }
 #sql-slow-table th:nth-child(4), #sql-recent-table th:nth-child(4) { width: 140px; }
-#sql-slow-table th:nth-child(5), #sql-recent-table th:nth-child(5) { width: 80px; }
+#sql-slow-table th:nth-child(5), #sql-recent-table th:nth-child(5) { width: 100px; }
 #sql-recent-table th:nth-child(6) { width: 80px; }
 #sql-slow-table td, #sql-recent-table td {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+/* 响应时间列（slow-table 第5列）：数值较长时不截断，完整显示毫秒数 */
+#sql-slow-table td:nth-child(5) {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: nowrap;
+}
+/* SQL 列（slow-table 第6列）：允许换行完整显示，不再截断成省略号 */
+#sql-slow-table td:nth-child(6) {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: pre-wrap;
+    word-break: break-all;
+    max-width: none;
+}
 #sql-slow-table code.language-sql, #sql-recent-table code.language-sql {
     background: none;
     padding: 0;
     border-radius: 0;
+}
+/* slow-table 的 SQL code 跟随 td 换行，避免 Prism token 被截断 */
+#sql-slow-table td:nth-child(6) code.language-sql {
+    white-space: pre-wrap;
+    word-break: break-all;
 }
 
 /* 监控暂停模态框样式 */
