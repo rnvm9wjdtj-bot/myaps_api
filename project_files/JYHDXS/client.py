@@ -699,10 +699,8 @@ async def push_monthpr_to_srm():
 
 @cron_task(hour=SCHEDULER_HOUR, minute=get_scheduler_minute(), description="刷新库存数据")
 async def task_refresh_stock():
-    try:
-        await StockManager.refresh()
-    except Exception as e:
-        pass
+    # 异常不再吞掉：re-raise 让调度器记红（EVENT_JOB_ERROR），前端执行历史显示失败徽章
+    await StockManager.refresh()
 
 
 

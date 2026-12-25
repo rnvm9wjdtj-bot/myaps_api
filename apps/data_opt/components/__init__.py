@@ -1755,6 +1755,10 @@ class ApsPayloadSponsor:
                 logger.fail("通用补偿", "", f"单条补偿异常: {e}; dto: {str(dto)[:200]}")
                 error_count += 1
         logger.success("通用补偿", "", f"补偿完成，扫描{len(rows)}条，取证跳过{forensic_skip_count}，可调度{len(compensation_list)}，回写成功{done_count}，需人工核对{skip_count}，异常{error_count}")
+        # 方案A（已注释，备后续需要）：单条补偿异常计入 error_count 时抛异常，让调度器记红（否则批处理吞异常导致执行历史全绿）。
+        # compensate_list 为空（L1729 提前 return）属正常无数据，不视为失败。
+        # if error_count > 0:
+        #     raise RuntimeError(f"补偿完成但存在 {error_count} 条回写失败，详见上方单条异常日志")
 
 
     @classmethod
