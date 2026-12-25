@@ -127,6 +127,8 @@ window.__i18n_zh_CN__ = {
     'monitor.metric.used_connections': '使用连接数',
     'monitor.metric.max_connections': '最大连接数',
     'monitor.metric.connection_usage': '连接使用率',
+    'monitor.metric.pool_connections': '连接池',
+    'monitor.metric.pool_buffer': '缓冲区',
     'monitor.metric.buffer_size': '缓冲大小',
     'monitor.metric.buffer_threshold': '缓冲阈值',
     'monitor.metric.buffer_usage': '缓冲使用率',

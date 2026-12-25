@@ -126,6 +126,8 @@ window.__i18n_en_US__ = {
     'monitor.metric.used_connections': 'Used Connections',
     'monitor.metric.max_connections': 'Max Connections',
     'monitor.metric.connection_usage': 'Connection Usage',
+    'monitor.metric.pool_connections': 'Connection Pool',
+    'monitor.metric.pool_buffer': 'Buffer Pool',
     'monitor.metric.buffer_size': 'Buffer Size',
     'monitor.metric.buffer_threshold': 'Buffer Threshold',
     'monitor.metric.buffer_usage': 'Buffer Usage',

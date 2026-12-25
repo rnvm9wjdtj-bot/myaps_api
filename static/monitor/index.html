@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n-page-title="page.title">MyAPI 系统监控面板</title>
     <link rel="icon" type="image/svg+xml" href="/static/monitor/favicon.svg">
-    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261225-trigger12">
+    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261225-trigger17">
     <link rel="stylesheet" href="/static/monitor/lib/prism.min.css">
     <script src="/static/monitor/lib/chart.min.js"></script>
     <script src="/static/monitor/lib/prism.min.js"></script>
@@ -527,11 +527,7 @@
                     <span class="badge" id="redis-badge">检查中</span>
                 </div>
                 <div class="card-body">
-                    <div class="redis-pool-metrics">
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.connection_status">连接状态</div>
-                            <div class="metric-value" id="redis-status">--</div>
-                        </div>
+                    <div class="redis-pool-metrics redis-metrics-row">
                         <div class="metric-item">
                             <div class="metric-label" data-i18n="monitor.metric.address">地址</div>
                             <div class="metric-value" id="redis-address">--</div>
@@ -540,33 +536,29 @@
                             <div class="metric-label" data-i18n="monitor.metric.database">数据库</div>
                             <div class="metric-value" id="redis-db">--</div>
                         </div>
-                    </div>
-                    <div class="redis-pool-metrics">
                         <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.used_connections">使用连接数</div>
-                            <div class="metric-value" id="redis-connections-used">0</div>
+                            <div class="metric-label" data-i18n="monitor.metric.pool_connections">连接池</div>
+                            <div class="metric-value">
+                                <span id="redis-connections-used">0</span>
+                                <span> / </span>
+                                <span id="redis-connections-max">0</span>
+                                <span class="memory-percent" id="redis-connection-usage">0%</span>
+                            </div>
+                            <div class="progress-bar">
+                                <div class="progress-fill" id="redis-connection-bar"></div>
+                            </div>
                         </div>
                         <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.max_connections">最大连接数</div>
-                            <div class="metric-value" id="redis-connections-max">0</div>
-                        </div>
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.connection_usage">连接使用率</div>
-                            <div class="metric-value" id="redis-connection-usage">0%</div>
-                        </div>
-                    </div>
-                    <div class="redis-buffer-metrics">
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.buffer_size">缓冲大小</div>
-                            <div class="metric-value" id="redis-buffer-size">0</div>
-                        </div>
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.buffer_threshold">缓冲阈值</div>
-                            <div class="metric-value" id="redis-buffer-threshold">0</div>
-                        </div>
-                        <div class="metric-item">
-                            <div class="metric-label" data-i18n="monitor.metric.buffer_usage">缓冲使用率</div>
-                            <div class="metric-value" id="redis-buffer-usage">0%</div>
+                            <div class="metric-label" data-i18n="monitor.metric.pool_buffer">缓冲区</div>
+                            <div class="metric-value">
+                                <span id="redis-buffer-size">0 B</span>
+                                <span> / </span>
+                                <span id="redis-buffer-threshold">0 B</span>
+                                <span class="memory-percent" id="redis-buffer-usage">0%</span>
+                            </div>
+                            <div class="progress-bar">
+                                <div class="progress-fill" id="redis-buffer-bar"></div>
+                            </div>
                         </div>
                     </div>
                     <div class="chart-container">
@@ -1049,6 +1041,6 @@
     </div>
 
     <script src="/static/monitor/js/om-auth.js?v=20261225-trigger1"></script>
-    <script src="/static/monitor/js/monitor.js?v=20261225-trigger13"></script>
+    <script src="/static/monitor/js/monitor.js?v=20261225-trigger17"></script>
 </body>
 </html>

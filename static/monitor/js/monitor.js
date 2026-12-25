@@ -2954,20 +2954,15 @@ function updateRedisBadge() {
 
 // 更新 Redis 监控显示
 function updateRedisDisplay(data) {
-    // 更新状态指示器
-    const statusIndicator = document.getElementById('redis-status');
+    // 更新概览页 Redis 状态指示器（event-redis-status）
     const eventRedisStatus = getElement('event-redis-status');
 
     if (data.healthy) {
-        statusIndicator.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.healthy') : '健康';
-        statusIndicator.className = 'status healthy';
         if (eventRedisStatus) {
             eventRedisStatus.textContent = '🟢';
             eventRedisStatus.className = 'info-value success';
         }
     } else {
-        statusIndicator.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.metric.unhealthy') : '异常';
-        statusIndicator.className = 'status error';
         if (eventRedisStatus) {
             eventRedisStatus.textContent = '🔴';
             eventRedisStatus.className = 'info-value error';
@@ -2983,14 +2978,26 @@ function updateRedisDisplay(data) {
     document.getElementById('redis-db').textContent = data.db ?? '-';
     
     // 更新连接池信息
-    document.getElementById('redis-connections-used').textContent = data.connections_used || 0;
-    document.getElementById('redis-connections-max').textContent = data.connections_max || 0;
-    document.getElementById('redis-connection-usage').textContent = (data.connection_usage || 0).toFixed(2) + '%';
+    const connUsed = data.connections_used || 0;
+    const connMax = data.connections_max || 0;
+    const connUsage = data.connection_usage || 0;
+    document.getElementById('redis-connections-used').textContent = connUsed;
+    document.getElementById('redis-connections-max').textContent = connMax;
+    document.getElementById('redis-connection-usage').textContent = connUsage.toFixed(2) + '%';
+    // 进度条：宽度=使用率，颜色按阈值切换（>=80% 警告、>=95% 异常）
+    const connBar = document.getElementById('redis-connection-bar');
+    connBar.style.width = Math.min(connUsage, 100) + '%';
+    connBar.className = 'progress-fill' + (connUsage >= 95 ? ' error' : connUsage >= 80 ? ' warning' : '');
     
     // 更新缓冲信息
+    const bufUsage = data.buffer_usage || 0;
     document.getElementById('redis-buffer-size').textContent = formatBytes(data.buffer_size || 0);
     document.getElementById('redis-buffer-threshold').textContent = formatBytes(data.buffer_threshold || 0);
-    document.getElementById('redis-buffer-usage').textContent = (data.buffer_usage || 0).toFixed(2) + '%';
+    document.getElementById('redis-buffer-usage').textContent = bufUsage.toFixed(2) + '%';
+    // 缓冲进度条：宽度=使用率，颜色按阈值切换（>=80% 警告、>=95% 异常）
+    const bufBar = document.getElementById('redis-buffer-bar');
+    bufBar.style.width = Math.min(bufUsage, 100) + '%';
+    bufBar.className = 'progress-fill' + (bufUsage >= 95 ? ' error' : bufUsage >= 80 ? ' warning' : '');
     
     // 更新图表
     updateRedisCharts(data);

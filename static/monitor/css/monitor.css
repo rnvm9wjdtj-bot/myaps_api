@@ -3548,22 +3548,32 @@ td {
     margin-bottom: 20px;
 }
 
+/* Redis 四指标同一行布局（地址 / 数据库 / 连接池 / 缓冲区） */
+.redis-metrics-row {
+    grid-template-columns: repeat(4, 1fr);
+}
+
 /* 响应式调整 */
 @media (max-width: 1200px) {
     .redis-metrics-grid {
         grid-template-columns: repeat(2, 1fr);
     }
-    
+
     .redis-pool-metrics,
     .redis-buffer-metrics {
         grid-template-columns: repeat(3, 1fr);
+    }
+
+    .redis-metrics-row {
+        grid-template-columns: repeat(2, 1fr);
     }
 }
 
 @media (max-width: 768px) {
     .redis-metrics-grid,
     .redis-pool-metrics,
-    .redis-buffer-metrics {
+    .redis-buffer-metrics,
+    .redis-metrics-row {
         grid-template-columns: 1fr;
     }
 }
@@ -4056,11 +4066,12 @@ tr.digest-row-open .digest-sql-cell {
     white-space: nowrap;
 }
 
-/* 卡片头部「标题 + 状态徽章」成组样式（数据库 MySQL 合并徽章、Redis 状态徽章）。
+/* 卡片头部「标题 + 状态徽章」成组样式（数据库 MySQL 合并徽章、Redis 状态徽章、定时任务详情徽章）。
    margin-right:auto 吸收剩余空间，使徽章紧贴 h2 右侧成组（同 #db-server-badge 头部形态），
    而非被 .card-header 的 space-between 推到卡片最右端 */
 #db-detail-badge,
-#redis-badge {
+#redis-badge,
+#scheduler-detail-badge {
     margin-left: 12px;
     margin-right: auto;
     flex-shrink: 0;

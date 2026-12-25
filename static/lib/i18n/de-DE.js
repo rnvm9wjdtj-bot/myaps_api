@@ -127,6 +127,8 @@ window.__i18n_de_DE__ = {
     'monitor.metric.used_connections': 'Verwendete Verbindungen',
     'monitor.metric.max_connections': 'Max. Verbindungen',
     'monitor.metric.connection_usage': 'Verbindungsnutzung',
+    'monitor.metric.pool_connections': 'Verbindungs-Pool',
+    'monitor.metric.pool_buffer': 'Puffer-Pool',
     'monitor.metric.buffer_size': 'Puffergröße',
     'monitor.metric.buffer_threshold': 'Pufferschwellwert',
     'monitor.metric.buffer_usage': 'Puffernutzung',
