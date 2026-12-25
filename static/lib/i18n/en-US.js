@@ -553,6 +553,8 @@ window.__i18n_en_US__ = {
     'monitor.scheduler.not_scheduled': 'Not Scheduled',
     'monitor.scheduler.trigger_now': 'Run Now',
     'monitor.scheduler.trigger_disabled_no_pwd': 'Admin password not set; manual trigger disabled',
+    'monitor.scheduler.trigger_running_tip': 'Task is running',
+    'monitor.scheduler.trigger_next_soon': 'Next scheduled run is imminent; manual trigger temporarily disabled to avoid system overload',
     'monitor.scheduler.trigger_auth_title': 'Manually Trigger Task',
     'monitor.scheduler.trigger_auth_tip': 'This will execute the task immediately. Enter admin password to confirm.',
     'monitor.scheduler.trigger_auth_placeholder': 'Admin password',

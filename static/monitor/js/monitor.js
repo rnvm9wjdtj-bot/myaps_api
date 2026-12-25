@@ -4981,6 +4981,9 @@ async function fetchSchedulerPage() {
 
 function updateSchedulerDetailDisplay(data) {
     console.log('定时任务数据:', data);
+    // server 真相优先：每次渲染前清空乐观禁用集合，
+    // 让 server 下发的 next_run_time 重新接管按钮 enable/disable 判定，避免集合永久阻塞按钮
+    _optimisticTriggeredJobIds.clear();
     const gridEl = document.getElementById('scheduler-detail-grid');
     const scheduler = data.scheduler || {};
     let jobs = data.jobs || [];
@@ -5032,17 +5035,36 @@ function updateSchedulerDetailDisplay(data) {
         // 手动触发按钮三态：
         //  - allow_manual_trigger=false → 不渲染按钮
         //  - allow_manual_trigger=true 但 manual_trigger_enabled=false（未配置 ADMIN_PASSWORD）→ disable + title 提示
+        //  - 任务正在执行（next_run_time <= now，已到点排队/执行中）→ disable + title 提示
         //  - 正常 → 可点击
         const canManual = job.allow_manual_trigger !== false;
         const manualEnabled = data.manual_trigger_enabled === true;
         let triggerBtnHtml = '';
         if (canManual) {
             const btnLabel = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_now') : '立即执行';
-            if (manualEnabled) {
-                triggerBtnHtml = `<button class="scheduler-trigger-btn" data-job-id="${job.id}" title="${btnLabel}">▶ ${btnLabel}</button>`;
-            } else {
+            // 判定任务是否正在执行：next_run_time 已过期说明已到点排队/执行中（与后端并发守卫同口径）
+            // 或：本会话刚成功触发过（乐观禁用），不等 server 刷新直接 disable，防重复触发
+            let isRunning = _optimisticTriggeredJobIds.has(job.id);
+            let nextSoon = false;
+            if (!isRunning && job.next_run_time) {
+                const next = new Date(job.next_run_time);
+                if (!isNaN(next.getTime())) {
+                    const nextTs = next.getTime();
+                    if (nextTs <= Date.now()) isRunning = true;
+                    else if (nextTs - Date.now() < 3 * 60 * 1000) nextSoon = true;  // 距下次定时触发不足 3 分钟
+                }
+            }
+            if (!manualEnabled) {
                 const disabledTip = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_disabled_no_pwd') : '未配置运维密码，手动触发已禁用';
                 triggerBtnHtml = `<button class="scheduler-trigger-btn disabled" disabled title="${disabledTip}">▶ ${btnLabel}</button>`;
+            } else if (isRunning) {
+                const runningTip = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_running_tip') : '任务正在执行';
+                triggerBtnHtml = `<button class="scheduler-trigger-btn disabled" disabled title="${runningTip}">▶ ${btnLabel}</button>`;
+            } else if (nextSoon) {
+                const soonTip = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_next_soon') : '下一次定时触发临近，为避免系统拥堵，暂时禁止手动触发';
+                triggerBtnHtml = `<button class="scheduler-trigger-btn disabled" disabled title="${soonTip}">▶ ${btnLabel}</button>`;
+            } else {
+                triggerBtnHtml = `<button class="scheduler-trigger-btn" data-job-id="${job.id}" title="${btnLabel}">▶ ${btnLabel}</button>`;
             }
         }
         
@@ -5085,12 +5107,13 @@ function updateSchedulerDetailDisplay(data) {
         }
         
         return `
-        <div class="scheduler-detail-item ${isSystemTask ? 'system-task' : ''}">
+        <div class="scheduler-detail-item ${isSystemTask ? 'system-task' : ''}" data-job-id="${job.id}">
             <div class="scheduler-time-dot"></div>
             <div class="scheduler-time-section">
                 <span class="scheduler-date">${dateStr}</span>
                 <span class="scheduler-time">${timeStr}</span>
                 ${job.next_run_time ? `<span class="scheduler-countdown" data-next-run-time="${job.next_run_time}">${formatNextExecutionTime(job.next_run_time)}</span>` : ''}
+                ${triggerBtnHtml}
             </div>
             <div class="scheduler-content-section">
                 <div class="scheduler-detail-header">
@@ -5104,7 +5127,6 @@ function updateSchedulerDetailDisplay(data) {
                             return typeof i18n !== 'undefined' ? taskType : taskType + '级任务';
                         })()}
                     </span>
-                    ${triggerBtnHtml}
                 </div>
                 <table class="scheduler-detail-table">
                     <tr class="scheduler-detail-row">
@@ -5146,10 +5168,25 @@ function updateSchedulerDetailDisplay(data) {
     gridEl.querySelectorAll('.scheduler-trigger-btn:not(.disabled)').forEach(btn => {
         btn.addEventListener('click', () => onTriggerSchedulerJob(btn.dataset.jobId));
     });
+
+    // 自动脉冲：每个 job 最新一条执行记录若为失败（error），加红色脉冲 3 秒
+    // 覆盖定时到点失败、手动触发失败两种场景，不依赖 pulseLatestExecutionRecord
+    gridEl.querySelectorAll('.scheduler-detail-item').forEach(card => {
+        // 只取「最新一条」执行记录（列表按时间倒序，第一个即最新），再判断其是否失败
+        const latestStatus = card.querySelector('.execution-history .execution-status');
+        if (latestStatus && latestStatus.classList.contains('error')) {
+            latestStatus.classList.add('execution-pulse-error');
+            setTimeout(() => latestStatus.classList.remove('execution-pulse-error'), 3000);
+        }
+    });
 }
 
 // ===== 定时任务手动触发 =====
 let _triggerOverlayTimer = null;
+// 乐观禁用集合：触发成功（202）后立即把 jobId 标记为「已触发中」，
+// 不等 server 下次 /scheduler 刷新，堵住遮罩关闭→按钮刷新之间的窗口期，防止重复触发。
+// 每次 fetchSchedulerPage() 刷新后清空（server 真相优先）。
+const _optimisticTriggeredJobIds = new Set();
 
 async function onTriggerSchedulerJob(jobId) {
     // 每次触发都强制输密码（防滥用），不复用 session 里的 token
@@ -5177,12 +5214,14 @@ async function onTriggerSchedulerJob(jobId) {
         });
         const data = await resp.json();
         if (resp.status === 202 && data.success) {
-            // 触发成功：3 秒后关闭遮罩，并刷新一次 /scheduler 让「最近执行」列出现新记录（脉冲）
+            // 触发成功：立即乐观禁用该 job 的按钮，堵住遮罩关闭→server 刷新之间的重复触发窗口
+            _optimisticTriggeredJobIds.add(jobId);
+            // 5 秒倒计时结束后关闭遮罩，并刷新一次 /scheduler 让「最近执行」列出现新记录（脉冲）
             setTimeout(async () => {
                 hideTriggerOverlay();
                 await fetchSchedulerPage();
                 pulseLatestExecutionRecord(jobId);
-            }, 3000);
+            }, 5000);
         } else {
             hideTriggerOverlay();
             // 401：token 已被服务端判无效（过期/登出），清掉本地 token，下次触发重新输密码
@@ -5220,6 +5259,7 @@ function promptOmPassword() {
                     <div class="auth-subtitle">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_auth_tip') : '此操作将立即执行该任务，请输入运维密码确认。'}</div>
                     <input type="password" class="auth-input" id="trigger-auth-password" placeholder="${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_auth_placeholder') : '运维密码'}" />
                     <button class="auth-btn" id="trigger-auth-confirm">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_confirm') : '确认执行'}</button>
+                    <button class="auth-btn auth-btn-cancel" id="trigger-auth-cancel">${typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_cancel') : '取消'}</button>
                     <div class="auth-error" id="trigger-auth-error"></div>
                 </div>
             `;
@@ -5234,16 +5274,21 @@ function promptOmPassword() {
         const cleanup = (val) => {
             modal.style.display = 'none';
             modal.querySelector('#trigger-auth-confirm').onclick = null;
+            modal.querySelector('#trigger-auth-cancel').onclick = null;
             pwdInput.onkeydown = null;
+            document.removeEventListener('keydown', escHandler);
             resolve(val);
         };
+        const escHandler = (e) => { if (e.key === 'Escape') cleanup(null); };
         modal.querySelector('#trigger-auth-confirm').onclick = () => cleanup(pwdInput.value);
+        modal.querySelector('#trigger-auth-cancel').onclick = () => cleanup(null);
         pwdInput.onkeydown = (e) => { if (e.key === 'Enter') cleanup(pwdInput.value); };
+        document.addEventListener('keydown', escHandler);
         modal.onclick = (e) => { if (e.target === modal) cleanup(null); };
     });
 }
 
-// 执行中遮罩（方案A：仅作提示 + 防连点，3 秒后由调用方关闭）
+// 执行中遮罩（方案A：仅作提示 + 防连点，5 秒后由调用方关闭）
 function showTriggerOverlay() {
     let overlay = document.getElementById('trigger-running-overlay');
     if (!overlay) {
@@ -5262,9 +5307,14 @@ function showTriggerOverlay() {
     }
     overlay.style.display = 'flex';
     const timerEl = overlay.querySelector('#trigger-running-timer');
-    let secs = 0;
+    let secs = 5;  // 5 秒倒计时
+    timerEl.textContent = secs + 's';
     if (_triggerOverlayTimer) clearInterval(_triggerOverlayTimer);
-    _triggerOverlayTimer = setInterval(() => { secs += 1; timerEl.textContent = secs + 's'; }, 1000);
+    _triggerOverlayTimer = setInterval(() => {
+        secs -= 1;
+        timerEl.textContent = secs + 's';
+        if (secs <= 0) { clearInterval(_triggerOverlayTimer); _triggerOverlayTimer = null; }
+    }, 1000);
 }
 
 function hideTriggerOverlay() {
@@ -5275,20 +5325,16 @@ function hideTriggerOverlay() {
 
 // 触发成功后，对「最近执行」列的最新一条记录做 3 秒脉冲闪烁
 function pulseLatestExecutionRecord(jobId) {
-    // 找到对应 job 卡片下的第一个 execution-status（列表已按时间倒序，第一个即最新）
+    // 通过卡片 data-job-id 直接定位（不再依赖按钮：按钮 disabled 时无 data-job-id，会定位失败）
     const gridEl = document.getElementById('scheduler-detail-grid');
     if (!gridEl) return;
-    const cards = gridEl.querySelectorAll('.scheduler-detail-item');
-    cards.forEach(card => {
-        // 卡片无 job id 直存，用按钮 data-job-id 反查
-        const btn = card.querySelector(`.scheduler-trigger-btn[data-job-id="${jobId}"]`);
-        if (!btn) return;
-        const firstStatus = card.querySelector('.execution-history .execution-status');
-        if (firstStatus) {
-            firstStatus.classList.add('execution-pulse');
-            setTimeout(() => firstStatus.classList.remove('execution-pulse'), 3000);
-        }
-    });
+    const card = gridEl.querySelector(`.scheduler-detail-item[data-job-id="${jobId}"]`);
+    if (!card) return;
+    const firstStatus = card.querySelector('.execution-history .execution-status');
+    if (firstStatus) {
+        firstStatus.classList.add('execution-pulse');
+        setTimeout(() => firstStatus.classList.remove('execution-pulse'), 3000);
+    }
 }
 
 function refreshSchedulerPage() {

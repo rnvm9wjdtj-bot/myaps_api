@@ -554,6 +554,8 @@ window.__i18n_zh_CN__ = {
     'monitor.scheduler.not_scheduled': '未计划',
     'monitor.scheduler.trigger_now': '立即执行',
     'monitor.scheduler.trigger_disabled_no_pwd': '未配置运维密码，手动触发已禁用',
+    'monitor.scheduler.trigger_running_tip': '任务正在执行',
+    'monitor.scheduler.trigger_next_soon': '下一次定时触发临近，为避免系统拥堵，暂时禁止手动触发',
     'monitor.scheduler.trigger_auth_title': '手动触发定时任务',
     'monitor.scheduler.trigger_auth_tip': '此操作将立即执行该任务，请输入运维密码确认。',
     'monitor.scheduler.trigger_auth_placeholder': '运维密码',

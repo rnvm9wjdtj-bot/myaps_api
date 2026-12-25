@@ -554,6 +554,8 @@ window.__i18n_de_DE__ = {
     'monitor.scheduler.not_scheduled': 'Nicht geplant',
     'monitor.scheduler.trigger_now': 'Jetzt ausführen',
     'monitor.scheduler.trigger_disabled_no_pwd': 'Admin-Passwort nicht gesetzt; manueller Start deaktiviert',
+    'monitor.scheduler.trigger_running_tip': 'Task wird ausgeführt',
+    'monitor.scheduler.trigger_next_soon': 'Nächster geplanter Lauf steht bevor; manueller Start vorübergehend deaktiviert, um Systemüberlastung zu vermeiden',
     'monitor.scheduler.trigger_auth_title': 'Task manuell auslösen',
     'monitor.scheduler.trigger_auth_tip': 'Dadurch wird der Task sofort ausgeführt. Admin-Passwort zur Bestätigung eingeben.',
     'monitor.scheduler.trigger_auth_placeholder': 'Admin-Passwort',

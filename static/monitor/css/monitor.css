@@ -1728,11 +1728,11 @@ body {
     font-size: 12px;
 }
 
-/* 触发按钮：与系统/项目徽章成组居右（覆盖 space-between 分散） */
+/* 触发按钮：位于 time-section 倒计时下方，独占一行 */
 .scheduler-trigger-btn {
-    margin-left: 12px;
+    margin-top: 8px;
     align-self: flex-start;
-    padding: 2px 10px;
+    padding: 3px 12px;
     font-size: 12px;
     border-radius: 4px;
     border: 1px solid rgba(135, 206, 235, 0.5);
@@ -1766,6 +1766,16 @@ body {
     50% { box-shadow: 0 0 0 6px rgba(82, 196, 26, 0); }
 }
 
+/* 失败记录红色脉冲（3 秒） */
+.execution-status.execution-pulse-error {
+    animation: executionPulseError 0.6s ease-in-out 5;
+}
+
+@keyframes executionPulseError {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(224, 108, 117, 0.7); }
+    50% { box-shadow: 0 0 0 6px rgba(224, 108, 117, 0); }
+}
+
 /* 触发密码模态框（与 om.html 登录弹窗 .auth-overlay/.auth-box 同款样式） */
 .auth-overlay {
     position: fixed; inset: 0; background: rgba(15, 23, 42, 0.85);
@@ -1790,6 +1800,13 @@ body {
     cursor: pointer; margin-top: 8px;
 }
 .auth-btn:hover { background: #82c8ff; }
+.auth-btn-cancel {
+    background: transparent;
+    color: #5c6370;
+    border: 1px solid #3e4451;
+    margin-top: 8px;
+}
+.auth-btn-cancel:hover { background: rgba(62, 68, 81, 0.4); color: #abb2bf; }
 .auth-error { color: #e06c75; font-size: 12px; text-align: center; margin-top: 10px; min-height: 16px; }
 
 /* 执行中遮罩（与 om 登录弹窗同款 .auth-overlay/.auth-box） */
