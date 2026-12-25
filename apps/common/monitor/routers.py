@@ -2856,6 +2856,7 @@ _deploy_progress = {
     "error": "",            # 错误信息
     "warnings": [],         # 非致命告警（如 .env 回读校验失败）
     "flow": "",             # 部署流程标识（bundle/docker/tar），前端据此启用步骤缓动
+    "restarted": True,      # 本次部署是否会重启进程（同版本短路时为 False，前端据此跳过「重新登录」过渡）
 }
 
 # .env 写入回读校验失败的统一告警文案（bind mount 错位时宿主机侧修复指引）
@@ -3169,6 +3170,7 @@ async def deploy_bundle(request: Request):
         fetch_head = _git(["rev-parse", "FETCH_HEAD"]).stdout.strip()
         current_head = _git(["rev-parse", "HEAD"]).stdout.strip()
         if not force and fetch_head and fetch_head == current_head:
+            _deploy_progress["restarted"] = False  # 进程不重启，session token 仍有效，前端跳过重新登录过渡
             _finish_deploy(True)
             _deploy_progress["message"] = f"bundle 版本 {current_head[:7]} 与本地一致，跳过重启"
             return {
@@ -3682,6 +3684,7 @@ async def deploy_docker(request: Request):
         # 1.5) 同版本短路：拉取的镜像 ID 与运行容器镜像 ID 一致时跳过 .env 改写与重建
         new_id = _docker_image_id(new_image)
         if new_id and new_id == running_id:
+            _deploy_progress["restarted"] = False  # 进程不重启，session token 仍有效，前端跳过重新登录过渡
             _finish_deploy(True)
             _deploy_progress["message"] = "镜像与当前运行版本一致，跳过重建"
             # 顺带对齐 .env，避免其长期偏离实际运行版本
@@ -3836,6 +3839,7 @@ async def deploy_docker_tar(request: Request):
         # 2.5) 同版本短路：加载出的镜像 ID 与运行容器镜像 ID 一致时跳过 .env 改写与重建
         loaded_id = _docker_image_id(image)
         if loaded_id and loaded_id == running_id:
+            _deploy_progress["restarted"] = False  # 进程不重启，session token 仍有效，前端跳过重新登录过渡
             _finish_deploy(True)
             _deploy_progress["message"] = "镜像与当前运行版本一致，跳过重建"
             # 顺带对齐 .env，避免其长期偏离实际运行版本

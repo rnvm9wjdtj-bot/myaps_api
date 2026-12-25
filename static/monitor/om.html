@@ -1180,7 +1180,7 @@
                         showDeployResult(d.success, d.success
                             ? (warns ? `✅ 部署完成（${warns}）` : '✅ 部署完成')
                             : `❌ ${d.error}`);
-                        if (d.success) pollHealth();
+                        if (d.success) pollHealth(d.restarted !== false);
                     }
                 } catch (e) {
                     // 轮询失败（服务重启中），继续等
@@ -1346,7 +1346,7 @@
 
         // 轮询健康检查，确认服务重启完成
         // 注意：重启后后端内存进度状态已丢失（进程重启），模态框终态由本函数主动推送
-        async function pollHealth() {
+        async function pollHealth(processRestarted = true) {
             showDeployResult(true, '⏳ 等待服务恢复…', 'pending');
             // 模态框推进到「等待服务恢复」阶段（95%）
             const modalStep = document.getElementById('deploy-modal-step');
@@ -1367,8 +1367,22 @@
                         document.getElementById('deploy-modal-step').textContent = '✅ 部署完成';
                         document.getElementById('deploy-modal-percent').textContent = '100%';
                         document.getElementById('deploy-modal-close').style.display = '';
-                        showDeployResult(true, '✅ 服务已重启完成');
-                        loadDeployInfo(true);
+
+                        if (processRestarted) {
+                            // 进程已重启：新进程 _OM_SESSIONS 内存为空，旧 token 失效。
+                            // 此时调 loadDeployInfo 会 401 立即弹遮罩，盖住成功反馈——
+                            // 改为：先展示「升级完成」过渡页 3 秒，再弹登录框让用户重新鉴权。
+                            showDeployResult(true, '✅ 升级完成，即将返回登录页…');
+                            setTimeout(() => {
+                                OmAuth.clearToken();
+                                omExpiresAt = 0;
+                                showAuthOverlay();
+                            }, 3000);
+                        } else {
+                            // 同版本短路：进程未重启，session token 仍有效，原地刷新版本即可
+                            showDeployResult(true, '✅ 服务已重启完成');
+                            loadDeployInfo(true);
+                        }
                     }
                 } catch (e) {
                     // 服务还没起来，继续等
