@@ -1118,7 +1118,8 @@ async def save_config_file(kind: str, request: Request):
                 tmp_path.unlink()
             except OSError:
                 pass
-            warn_msg = f"原子写 rename 失败（{e}），已回退为原地覆盖写（非原子）"
+            warn_msg = (f"配置写入成功（非原子写）：原子 rename 因 {e} 回退为原地覆盖写，"
+                        f"原 {path.name} 已被新内容覆盖")
             logger.warning("配置写入降级", path.name, warn_msg)
             warnings.append(warn_msg)
             path.write_text(content, encoding="utf-8")
