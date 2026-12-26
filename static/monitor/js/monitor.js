@@ -3662,17 +3662,11 @@ function updateSqlMonitorSummary(data) {
     const errEl = document.getElementById('sql-error-count');
     const thrNoteEl = document.getElementById('sql-slow-threshold-note');
     if (totalEl) {
+        // total_count / slow_count / error_count 现在由后端窗口增量采样点重算，
+        // 不受 deque maxlen=2000 封顶，也不受 DB_QUERY_LOG_ALL=false 的子集影响。
         totalEl.textContent = totalCount;
-        // 非全记录模式（DB_QUERY_LOG_ALL=false）下 _history 只含慢查询+错误，
-        // since 窗口重算的 total_count 是子集而非真实总查询数，需显式降级提示防止口径误读
-        if (data.log_all_mode === false && data.window_start !== null && data.window_start !== undefined) {
-            totalEl.title = _t('monitor.sql_op.partial_total_hint',
-                '非全记录模式：窗口内仅统计慢查询与错误记录，总数偏小');
-            totalEl.classList.add('metric-value--note');
-        } else {
-            totalEl.title = '';
-            totalEl.classList.remove('metric-value--note');
-        }
+        totalEl.title = '';
+        totalEl.classList.remove('metric-value--note');
     }
     if (slowEl) slowEl.textContent = slowCount;
     if (errEl) errEl.textContent = errorCount;

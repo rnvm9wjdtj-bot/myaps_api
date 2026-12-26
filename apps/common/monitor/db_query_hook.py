@@ -31,6 +31,12 @@ from core.settings import (
 
 logger = log_config.get_logger(__name__)
 
+# 窗口增量采样点配置：每隔 _SAMPLE_INTERVAL_SEC 记一次 (ts, total, slow, error)，
+# get_stats(since=ts) 用当前累计 - 窗口起点采样点累计 算真实窗口增量。
+# 只保留最近 _SAMPLE_RETENTION_SEC 的采样点（默认 48h，覆盖 24h tab + 缓冲）。
+_SAMPLE_INTERVAL_SEC: float = 60.0
+_SAMPLE_RETENTION_SEC: float = 48 * 3600.0
+
 # ========== 全部连接名（用于前端筛选下拉框） ==========
 # MySQL 账套 + SQLite 监控库，排除 default 别名，去空去重
 # 不含 PostgreSQL staging 库（THIS_DB_NAME），清洗库查询不纳入业务筛选
@@ -233,6 +239,11 @@ class DBQueryCollector:
         self._total_count: int = 0
         self._slow_count: int = 0
         self._error_count: int = 0
+        # 窗口增量采样点：每隔 _SAMPLE_INTERVAL_SEC 追加 (ts, total, slow, error)
+        # 用于 get_stats(since=ts) 计算真实窗口增量，避免依赖 len(filtered_history) 受 deque maxlen 封顶。
+        # 只保留最近 _SAMPLE_RETENTION_SEC 的采样点，防止长期运行内存膨胀。
+        self._samples: List[tuple] = []  # [(ts, total, slow, error), ...] 按 ts 升序
+        self._last_sample_ts: float = 0.0
 
 
     async def record(
@@ -257,6 +268,17 @@ class DBQueryCollector:
                 self._slow_count += 1
             if not success:
                 self._error_count += 1
+
+            # 窗口增量采样：每隔 _SAMPLE_INTERVAL_SEC 记一次当前累计计数器快照，
+            # 供 get_stats(since=ts) 用「当前累计 - 窗口起点累计」算真实窗口增量（不受 deque maxlen 封顶）。
+            now_ts = time.time()
+            if now_ts - self._last_sample_ts >= _SAMPLE_INTERVAL_SEC:
+                self._samples.append((now_ts, self._total_count, self._slow_count, self._error_count))
+                self._last_sample_ts = now_ts
+                # 清理过期采样点（只保留最近 _SAMPLE_RETENTION_SEC）
+                cutoff = now_ts - _SAMPLE_RETENTION_SEC
+                while self._samples and self._samples[0][0] < cutoff:
+                    self._samples.pop(0)
             transient = not success and _is_transient_error(error)
             record = {
                 'timestamp': time.time(),
@@ -339,12 +361,47 @@ class DBQueryCollector:
                 break
         return results
 
+    def _window_increment(self, since: float) -> tuple:
+        """计算 since 时刻到现在的真实窗口增量 (total, slow, error)。
+
+        通过采样点列表二分查找 since 之前最近的一个采样点，
+        用「当前累计 - 该采样点累计」算增量。
+        找不到采样点（since 早于首个采样点，即进程刚启动/窗口超出保留期）时，
+        since 之前累计视为 0，直接返回当前全量累计。
+        since 在未来（非法/超前输入）时窗口内尚无数据，返回 (0, 0, 0)。
+        """
+        # since 在未来（非法/超前输入）：窗口内尚无数据，返回 0
+        # （与旧版 filtered_history 按 timestamp>=since 过滤的口径一致）
+        if since >= time.time():
+            return (0, 0, 0)
+        # 二分找 since 之前最后一个采样点
+        lo, hi = 0, len(self._samples) - 1
+        best_idx = -1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if self._samples[mid][0] <= since:
+                best_idx = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if best_idx >= 0:
+            _, base_total, base_slow, base_error = self._samples[best_idx]
+            return (
+                self._total_count - base_total,
+                self._slow_count - base_slow,
+                self._error_count - base_error,
+            )
+        # 没有采样点落在 since 之前：窗口起点之前没有历史数据（进程刚启动）
+        # 此时 since 之前累计为 0，窗口增量 = 当前累计
+        return (self._total_count, self._slow_count, self._error_count)
+
     def get_stats(self, since: Optional[float] = None) -> Dict[str, Any]:
         """返回聚合统计。
 
         - stats / total_count / slow_count / error_count：
             since=None  → 进程启动以来累计（total_count/slow_count/error_count 来自自增计数器；stats 来自全队列聚合）
-            since=ts    → 仅统计 timestamp >= ts 的记录（三个计数与操作分布均从过滤后的队列重算）
+            since=ts    → total/slow/error 用窗口增量采样点重算（不受 deque maxlen 封顶）；
+                          stats 仍从 filtered_history 聚合（队列内的操作分布）
         - history_size：当前内存队列长度（<= maxlen）
         """
         now_ts = time.time()
@@ -355,15 +412,15 @@ class DBQueryCollector:
             else list(self._history)
         )
 
-        #累计计数器 / 窗口计数器：since=None 用自增计数器；否则从过滤后的 history 重算
+        #累计计数器 / 窗口计数器：
+        #   since=None → 自增计数器（进程启动以来累计，不封顶）
+        #   since=ts   → 窗口增量采样点重算（真实窗口查询数，不受 deque maxlen=2000 封顶）
         if since is None:
             total_count = self._total_count
             slow_count = self._slow_count
             error_count = self._error_count
         else:
-            total_count = len(filtered_history)
-            slow_count = sum(1 for r in filtered_history if r.get('is_slow'))
-            error_count = sum(1 for r in filtered_history if not r.get('success', True))
+            total_count, slow_count, error_count = self._window_increment(since)
 
         db_order = {name: i for i, name in enumerate(MYAPS_DBSET_LIST)}
         fallback = len(db_order)
@@ -400,8 +457,9 @@ class DBQueryCollector:
             'history_max': DB_QUERY_HISTORY_SIZE,
             'slow_threshold': DB_QUERY_SLOW_THRESHOLD,
             'connections': list(_ALL_CONNECTION_NAMES),
-            # 采集模式标志：false = 非全记录模式（_history 只含慢查询+错误），
-            # 此时 since 窗口重算的 total_count 只是慢/错误子集，前端需对总数卡片降级提示
+            # 采集模式标志：false = 非全记录模式（_history 只含慢查询+错误）。
+            # total/slow/error 计数已改由窗口增量采样点计算（全模式真实值），
+            # 此标志不再影响总数口径，保留仅供前端提示当前采集模式
             'log_all_mode': DB_QUERY_LOG_ALL,
             'window_start': since,
             'now_ts': now_ts,
