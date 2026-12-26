@@ -3476,9 +3476,11 @@ async def deploy_bundle(request: Request):
         except Exception:
             pass
 
-    # 5) 触发重启（延迟 0.5s，先返回响应）
+    # 5) 触发重启（延迟 3s，先返回响应 + 给前端轮询读 done=True 的窗口）
     async def _restart_after_deploy():
-        await asyncio.sleep(0.5)
+        # 0.5s 太短：前端进度轮询间隔 1s，进程在 T=0.5s 被杀后，轮询在 T=1s
+        # 根本读不到 done=True → 永远卡在 95%。放宽到 3s，给至少 2 个轮询周期。
+        await asyncio.sleep(3)
         try:
             if env["mode"] == "linux":
                 # Linux sh：调用 dev_server.sh restart
