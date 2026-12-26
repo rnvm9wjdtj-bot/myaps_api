@@ -3237,10 +3237,12 @@ def _detect_runtime_env() -> dict:
     # Windows 下进一步区分 NSSM 服务（simple_deploy.bat）还是 bat 前台（dev_run.bat）
     windows_variant = None
     if is_windows:
+        # 服务名从 .env 的 SERVICE_NAME 读取（非必要不改），默认 MyAPS_API
+        svc_name = os.getenv("SERVICE_NAME", "MyAPS_API")
         try:
             import subprocess
             r = subprocess.run(
-                ["sc", "query", "MyAPS_API"],
+                ["sc", "query", svc_name],
                 capture_output=True, text=True, timeout=5,
             )
             windows_variant = "nssm" if r.returncode == 0 else "dev_bat"
@@ -3498,8 +3500,9 @@ async def deploy_bundle(request: Request):
                     # 否则 nssm restart STOP 阶段会连带杀掉自己（它是服务进程的孙子进程），
                     # 导致 START 阶段没执行到，服务停了起不来。
                     nssm_exe = str(BASE_DIR / "scripts" / "nssm.exe")
+                    svc_name = os.getenv("SERVICE_NAME", "MyAPS_API")
                     subprocess.Popen(
-                        [nssm_exe, "restart", "MyAPS_API"],
+                        [nssm_exe, "restart", svc_name],
                         creationflags=subprocess.DETACHED_PROCESS,
                         close_fds=True,
                     )

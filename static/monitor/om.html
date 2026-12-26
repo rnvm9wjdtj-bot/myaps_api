@@ -592,6 +592,13 @@
                             <input type="file" id="bundle-file-input" accept=".bundle" class="deploy-input">
                             <button onclick="deployBundle()" class="deploy-btn">📦 上传并重启</button>
                         </div>
+                        <div class="deploy-hint" style="margin-top:12px;">
+                            <b>升级流程：</b><br>
+                            ① 上传 bundle 自动执行 verify → fetch → merge → 对齐代码<br>
+                            ② 代码对齐后自动重启服务，加载新代码<br>
+                            <span style="color:#d19a66;">⚠️ 重启时前端报「Failed to fetch」是正常现象（进程被杀），等 10-20 秒自动恢复后刷新页面即可</span><br>
+                            <span style="color:#d19a66;">⚠️ 若重启后版本号未变/旧功能仍在，回 om 页面点「🔄 原地重启」；仍无效则远程桌面到 Windows 执行 <code>nssm restart MyAPS_API</code>（服务名取自 .env 的 SERVICE_NAME）</span>
+                        </div>
                         <div class="deploy-row" style="margin-top:16px;">
                             <button id="bundle-help-btn" onclick="openBundleHelpModal()" class="deploy-btn" style="background:#abb2bf;">💡 如何制作 git bundle 包</button>
                         </div>
