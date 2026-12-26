@@ -1588,9 +1588,14 @@ function _buildDivergingAxisTicks(negativeMax, positiveMax, segmentsPerSide = 2,
 
 /**
  * 让 y（请求数）和 y2（流量）两个轴共享相同的零位比例，保证 0 刻度在 canvas 上对齐。
- * 两个轴的单位不同，各自的入站/出站峰值比例也可能不同；本函数先算出各自的 nice 量程，
- * 再取较大的入站占比作为 target ratio，让较小 ratio 的那个轴扩展其正向侧来对齐。
- * 两侧数据均不会被截断（最终 min/max 的绝对值始终 >= 原始 nice 量程）。
+ *
+ * 背景：两个轴单位不同（请求数 vs 字节），若各自按自身峰值独立决定 入站/出站 量程比例，
+ * 零位会落在 canvas 不同高度，正反向比例也会因两轴互相拉伸而失真（一侧数据被压扁）。
+ *
+ * 核心思路：两轴必须使用**同一个**入站占比 targetRatio。为避免任一轴数据被截断，
+ * 该比例需同时满足两轴的「入站峰值 ≤ 入站量程」「出站峰值 ≤ 出站量程」。
+ * 我们先把两轴的峰值各自归一化到自身量程，再按归一化后的入站占比取平均，
+ * 得到一个既不偏袒请求轴、也不偏袒流量轴的折中 targetRatio，使两侧量程同步对齐。
  * 当某侧峰值为 0 时，强制对称（min = -max），避免零位贴边。
  *
  * @param {object} yScale   - 请求数轴的 scale options 引用
@@ -1605,12 +1610,8 @@ function _applyAlignedDivergingScales(yScale, y2Scale, yNegPeak, yPosPeak, y2Neg
         const value = Math.max(0, Number(peak) || 0);
         return value > 0 ? _niceCeil(value * 1.1) : 0;
     };
-    const safeRatio = (neg, pos) => {
-        const total = neg + pos;
-        return total > 0 ? neg / total : 0.5;
-    };
 
-    // 先分别 nice 化
+    // 先分别 nice 化（带 1.1 余量，给数据留一点呼吸空间）
     let yNeg = niceSideMax(yNegPeak);
     let yPos = niceSideMax(yPosPeak);
     let y2Neg = niceSideMax(y2NegPeak);
@@ -1626,16 +1627,18 @@ function _applyAlignedDivergingScales(yScale, y2Scale, yNegPeak, yPosPeak, y2Neg
     if (y2Pos === 0) y2Pos = y2Neg;
 
     // 计算各自的入站占比（0 位从 canvas 底部算起的比例）
-    const ratioY = safeRatio(yNeg, yPos);
-    const ratioY2 = safeRatio(y2Neg, y2Pos);
+    const ratioY = yNeg / (yNeg + yPos);
+    const ratioY2 = y2Neg / (y2Neg + y2Pos);
 
-    // 取较大的 ratio 作为 target（入站侧占比大的那个），让另一侧扩展正向侧来对齐
-    const targetRatio = Math.max(ratioY, ratioY2);
+    // 取两轴入站占比的平均值作为共享 targetRatio：
+    // 既不偏袒请求轴也不偏袒流量轴，两轴零位因此落在同一 canvas 高度，
+    // 且正/反向比例不再因互相拉伸而失真。
+    const targetRatio = (ratioY + ratioY2) / 2;
 
     // 对每个轴：按 targetRatio 分配正负侧，range 取两侧约束的较大值，保证数据不截断
     const adjustScale = (scale, neg, pos) => {
-        const rangeFromNeg = neg / targetRatio;          // 入站侧约束：range 至少要这么大
-        const rangeFromPos = pos / (1 - targetRatio);     // 出站侧约束
+        const rangeFromNeg = neg / targetRatio;           // 入站侧约束：range 至少要这么大
+        const rangeFromPos = pos / (1 - targetRatio);      // 出站侧约束
         const scaleRange = Math.max(rangeFromNeg, rangeFromPos);
 
         const finalNeg = scaleRange * targetRatio;
