@@ -1833,6 +1833,7 @@ async def _collect_trace_events(trace_id: str) -> List[Dict[str, Any]]:
     async for r in APIRequest.filter(trace_id=trace_id):
         events.append({
             "source": "inbound",
+            "id": r.id,
             "event_time": _to_datetime(r.timestamp),
             "timestamp": r.timestamp,
             "request_id": r.request_id,
@@ -1848,6 +1849,7 @@ async def _collect_trace_events(trace_id: str) -> List[Dict[str, Any]]:
         event_time = _to_datetime(r.request_timestamp or r.timestamp)
         events.append({
             "source": "outbound",
+            "id": r.id,
             "event_time": event_time,
             "timestamp": event_time,
             "method": r.method,
@@ -1862,6 +1864,7 @@ async def _collect_trace_events(trace_id: str) -> List[Dict[str, Any]]:
     async for r in SystemLog.filter(trace_id=trace_id):
         events.append({
             "source": "log",
+            "id": r.id,
             "event_time": _to_datetime(r.timestamp),
             "timestamp": r.timestamp,
             "level": r.level,

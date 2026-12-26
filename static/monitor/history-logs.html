@@ -614,7 +614,7 @@
         }
         #logs-results-table th:nth-child(6),
         #logs-results-table td:nth-child(6) {
-            width: 180px;
+            width: 200px;
             text-align: center;
         }
         
@@ -657,7 +657,7 @@
         }
         #http-results-table th:nth-child(8),
         #http-results-table td:nth-child(8) {
-            width: 90px;
+            width: 200px;
             text-align: center;
         }
         
@@ -705,7 +705,7 @@
         }
         #outbound-results-table th:nth-child(9),
         #outbound-results-table td:nth-child(9) {
-            width: 90px;
+            width: 200px;
             text-align: center;
         }
          .no-data {
@@ -1125,6 +1125,14 @@
             
             <!-- 时间线标签页 -->
             <div class="result-tab-content" id="tab-timeline">
+                <div class="timeline-trace-bar" style="display:flex;gap:8px;align-items:center;margin:16px 0 12px;flex-wrap:wrap;">
+                    <input type="text" id="trace-input" class="filter-input"
+                           style="width:300px;"
+                           placeholder="yyyyMMdd-xxxxxxxx" data-i18n-ph="monitor.trace.input_placeholder">
+                    <button class="btn btn-primary btn-sm" onclick="loadTraceTimeline()" data-i18n="monitor.trace.view">🔗 查看此链路</button>
+                    <button class="btn btn-outline-secondary btn-sm" id="trace-back-btn" style="display:none;" onclick="backToGlobalTimeline()" data-i18n="monitor.trace.back">← 返回全局时间线</button>
+                    <span id="trace-current-label" class="text-muted" style="font-size:12px;font-family:monospace;"></span>
+                </div>
                 <div class="timeline-container" id="timeline-container">
                     <div class="timeline-empty" data-i18n="monitor.timeline.no_data">暂无数据，请先执行查询</div>
                 </div>
@@ -1719,6 +1727,75 @@
         // 时间线渲染
         let timelineData = [];
         
+        // ========== 全链路追踪（Trace）下钻 ==========
+        let traceModeActive = false;   // 当前是否处于「单链路聚焦」模式
+
+        // 渲染操作列里的「时间线」按钮：有 trace_id 可点击，无则置灰
+        function renderTraceButton(traceId) {
+            if (!traceId) {
+                return `<button class="action-btn" disabled title="该记录无链路ID" style="opacity:0.4;cursor:not-allowed;">时间线</button>`;
+            }
+            return `<button class="action-btn" onclick="jumpToTrace('${traceId}')" title="${traceId}">时间线</button>`;
+        }
+
+        // 从任意表格行点击 trace_id 跳转到链路时间线
+        function jumpToTrace(traceId) {
+            document.getElementById('trace-input').value = traceId;
+            switchResultTab('timeline');   // 切到时间线页签
+            loadTraceTimeline();           // 拉取该链路
+        }
+
+        async function loadTraceTimeline() {
+            const input = document.getElementById('trace-input');
+            const tid = (input?.value || '').trim();
+            if (!tid) {
+                alert((typeof i18n !== 'undefined' && i18n.t('monitor.trace.empty_hint')) || '请输入链路ID');
+                return;
+            }
+            try {
+                const resp = await fetch(`${API_BASE}/history/trace/${encodeURIComponent(tid)}`);
+                const data = await resp.json();
+                if (!data.success) {
+                    alert(data?.error?.message || '查询失败');
+                    return;
+                }
+                // 把后端 events 转成现有 timelineData 格式，复用 renderTimeline
+                const iconMap = {'DEBUG':'🔍','INFO':'📝','WARNING':'⚠️','ERROR':'❌','CRITICAL':'🔥'};
+                const events = (data.events || []).map(e => {
+                    let type, icon, level, summary, detail;
+                    if (e.source === 'inbound') {
+                        type = 'http'; icon = '📥'; level = (e.status_code < 400 ? 'INFO' : 'ERROR');
+                        summary = `${e.method} ${e.path || ''}`;
+                        detail = {method: e.method, path: e.path, status_code: e.status_code, duration: e.duration, client_ip: e.client_ip};
+                    } else if (e.source === 'outbound') {
+                        type = 'outbound'; icon = '📤'; level = (e.status_code < 400 ? 'INFO' : 'ERROR');
+                        summary = `${e.method} ${(e.url || '').substring(0, 80)}`;
+                        detail = {method: e.method, url: e.url, status_code: e.status_code, duration: e.duration, module: e.module, error_message: e.error_message};
+                    } else {
+                        type = 'log'; icon = iconMap[e.level] || '📝'; level = e.level;
+                        summary = (e.message || '').substring(0, 100);
+                        detail = {id: e.id, level: e.level, module: e.module, function: e.function, line_number: e.line_number, message: e.message, stack_trace: e.stack_trace};
+                    }
+                    return {id: `${e.source}_${e.event_time}`, dbId: e.id, timestamp: e.event_time, type, icon, level, summary, detail};
+                });
+                timelineData = events;
+                traceModeActive = true;
+                document.getElementById('trace-back-btn').style.display = '';
+                document.getElementById('trace-current-label').textContent = `trace_id: ${tid}（${data.event_count} 记录）`;
+                renderTimeline();
+            } catch (err) {
+                console.error('trace 查询失败', err);
+                alert('查询链路失败: ' + err.message);
+            }
+        }
+
+        function backToGlobalTimeline() {
+            traceModeActive = false;
+            document.getElementById('trace-back-btn').style.display = 'none';
+            document.getElementById('trace-current-label').textContent = '';
+            loadTimeline();   // 回到全局时间线
+        }
+
         function loadTimeline() {
             // 复用已查询的数据，避免重复请求
             if (!historyQueryData || (!historyQueryData.http?.length && !historyQueryData.outbound?.length && !historyQueryData.logs?.length)) {
@@ -1835,7 +1912,7 @@
             
             // 统计摘要HTML
             const summaryTitle = typeof i18n !== 'undefined' ? i18n.t('monitor.timeline.summary_title') : '📊 时间线统计';
-            const totalLabel = typeof i18n !== 'undefined' ? i18n.t('monitor.timeline.total_events') : '总事件';
+            const totalLabel = typeof i18n !== 'undefined' ? i18n.t('monitor.timeline.total_events') : '总记录';
             const httpLabel = typeof i18n !== 'undefined' ? i18n.t('monitor.timeline.http_requests') : 'HTTP请求';
             const outboundLabel = typeof i18n !== 'undefined' ? i18n.t('monitor.timeline.outbound_requests') : '发送请求';
             const logLabel = typeof i18n !== 'undefined' ? i18n.t('monitor.timeline.system_logs') : '系统日志';
@@ -1963,7 +2040,86 @@
         function showTimelineDetail(eventId) {
             const event = timelineData.find(e => e.id === eventId);
             if (!event) return;
-            alert(JSON.stringify(event.detail, null, 2));
+
+            // 复用详情模态框：按事件 source 分发到对应的懒加载逻辑
+            if (event.type === 'http') {
+                _openTraceEventModal('接收请求详情', 'inbound', event.dbId);
+            } else if (event.type === 'outbound') {
+                _openTraceEventModal('发送请求详情', 'outbound', event.dbId);
+            } else {
+                // log 事件：后端已返回完整 message/stack_trace，无需再请求
+                _openTraceEventModal('系统日志详情', 'log', event.dbId, event.detail);
+            }
+        }
+
+        // trace 时间线事件 → 复用模态框渲染（懒加载完整详情）
+        async function _openTraceEventModal(title, source, rowId, localDetail) {
+            try {
+                let detailData = null;
+                if (source === 'inbound') {
+                    const resp = await fetch(`${API_BASE}/history/http/${rowId}`);
+                    detailData = await resp.json();
+                } else if (source === 'outbound') {
+                    const resp = await fetch(`${API_BASE}/history/outbound/${rowId}`);
+                    detailData = await resp.json();
+                } else {
+                    // log 事件：后端返回的 message/stack_trace 已足够，无需再请求
+                    detailData = localDetail || {};
+                }
+
+                let detail = '';
+                if (source === 'inbound') {
+                    detail = `
+<div style="max-height: 60vh; overflow-y: auto;">
+    <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; width: 120px; color: #8c8c8c;">请求ID</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.id || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">时间戳</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${formatDateTime(detailData.timestamp)}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求方法</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;"><span class="api-method ${(detailData.method || '').toLowerCase()}">${escapeCodeText(detailData.method || '-')}</span></td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求路径</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.path || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">状态码</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono api-status ${(detailData.status_code || 0) >= 400 ? 'error' : ((detailData.status_code || 0) >= 300 ? 'warning' : 'success')}">${detailData.status_code || '-'}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">响应时间</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.duration ? detailData.duration.toFixed(2) + 'ms' : '-'}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">客户端IP</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.client_ip || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">错误信息</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #f5222d;" class="font-mono">${escapeCodeText(detailData.error_message || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求体</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${escapeCodeText(detailData.request_body || '-')}</pre></td></tr>
+        <tr><td style="padding: 8px; color: #8c8c8c;">响应体</td><td style="padding: 8px;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${escapeCodeText(detailData.response_body || '-')}</pre></td></tr>
+    </table>
+</div>`;
+                } else if (source === 'outbound') {
+                    detail = `
+<div style="max-height: 60vh; overflow-y: auto;">
+    <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; width: 120px; color: #8c8c8c;">请求ID</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.id || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">时间戳</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${formatDateTime(detailData.timestamp)}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求方法</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;"><span class="api-method ${(detailData.method || '').toLowerCase()}">${escapeCodeText(detailData.method || '-')}</span></td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求URL</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.url || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">状态码</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono api-status ${(detailData.status_code || 0) >= 400 ? 'error' : ((detailData.status_code || 0) >= 300 ? 'warning' : 'success')}">${detailData.status_code || '-'}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">响应时间</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${detailData.duration ? detailData.duration.toFixed(2) + 'ms' : '-'}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">模块</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.module || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">错误信息</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #f5222d;" class="font-mono">${escapeCodeText(detailData.error_message || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求体</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${escapeCodeText(detailData.request_body || '-')}</pre></td></tr>
+        <tr><td style="padding: 8px; color: #8c8c8c;">响应体</td><td style="padding: 8px;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${escapeCodeText(detailData.response_body || '-')}</pre></td></tr>
+    </table>
+</div>`;
+                } else {
+                    detail = `
+<div style="max-height: 60vh; overflow-y: auto;">
+    <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; width: 120px; color: #8c8c8c;">日志ID</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.id || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">时间</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${formatDateTime(detailData.timestamp)}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">级别</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.level || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">模块</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.module || '-')}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">函数</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.function || '-')}:${escapeCodeText(String(detailData.line_number || '-'))}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">消息</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;">${escapeCodeText(detailData.message || '-')}</pre></td></tr>
+        ${detailData.stack_trace ? `<tr><td style="padding: 8px; color: #8c8c8c;">堆栈</td><td style="padding: 8px;" class="font-mono"><pre style="margin:0;white-space:pre-wrap;word-break:break-all;color:#f5222d;">${escapeCodeText(detailData.stack_trace)}</pre></td></tr>` : ''}
+    </table>
+</div>`;
+                }
+
+                showDetailModal(title, detail, null, null);
+            } catch (err) {
+                console.error('trace 详情加载失败:', err);
+                alert('加载详情失败: ' + err.message);
+            }
         }
         
         // 图表渲染（HTML/CSS可视化）
@@ -2366,6 +2522,7 @@
                         <td>
                             <button class="action-btn" onclick="showHistoryHttpDetail(${index}, this)">详情</button>
                             <button class="action-btn precise-btn" onclick="preciseLocate(${index}, 'http')">± 60s</button>
+                            ${renderTraceButton(req.trace_id)}
                         </td>
                     </tr>
                 `;
@@ -2405,6 +2562,7 @@
                         <td>
                             <button class="action-btn" onclick="showHistoryOutboundDetail(${index}, this)">详情</button>
                             <button class="action-btn precise-btn" onclick="preciseLocate(${index}, 'outbound')">± 60s</button>
+                            ${renderTraceButton(req.trace_id)}
                         </td>
                     </tr>
                 `;
@@ -2448,6 +2606,7 @@
                         <td>
                             <button class="action-btn" onclick="showHistoryLogDetail(${index}, this)">详情</button>
                             <button class="action-btn precise-btn" onclick="preciseLocate(${index}, 'logs')">± 60s</button>
+                            ${renderTraceButton(log.trace_id)}
                         </td>
                     </tr>
                 `;
