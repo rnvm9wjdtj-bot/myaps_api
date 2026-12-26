@@ -1406,7 +1406,10 @@
             const modalStep = document.getElementById('deploy-modal-step');
             if (modalStep) modalStep.textContent = '⏳ 等待服务恢复…';
             let attempts = 0;
-            const maxAttempts = 30;
+            // Windows nssm restart 含优雅退出（10-30s）+ 新进程初始化（10-20s），
+            // 总耗时可能 30-60s；60s 窗口（30 次）在 STOP 阶段慢时会误判超时，
+            // 放宽到 120s（60 次）覆盖慢重启场景
+            const maxAttempts = 60;
             const interval = setInterval(async () => {
                 attempts++;
                 try {

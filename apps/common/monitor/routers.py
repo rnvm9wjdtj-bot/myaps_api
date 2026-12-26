@@ -3436,7 +3436,7 @@ async def deploy_bundle(request: Request):
             return {
                 "success": True,
                 "message": f"版本一致（{current_head[:7]}），无需更新，已跳过重启",
-                "data": {"new_version": current_head, "skipped": True},
+                "data": {"new_version": current_head, "skipped": True, "restarted": False},
             }
 
         # 3) 检测冲突（非 force 模式）
@@ -3505,7 +3505,7 @@ async def deploy_bundle(request: Request):
     return {
         "success": True,
         "message": f"代码已更新到 {new_version}，正在重启服务...",
-        "data": {"new_version": new_version},
+        "data": {"new_version": new_version, "restarted": True},
     }
 
 
