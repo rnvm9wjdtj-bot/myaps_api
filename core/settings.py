@@ -215,6 +215,36 @@ SQLITE_FILE = os.getenv("SQLITE_FILE", "").replace(".sqlite3", "").strip() or "l
 # SQLite 数据库完整路径（公共变量，供其他模块复用）
 SQLITE_DB_PATH = BASE_DIR / "storage" / f"{SQLITE_FILE}.sqlite3"
 
+# 防御性守卫：清理根目录可能被一次性相对路径触碰产生的空壳文件。
+# 背景：启动早期若某段逻辑以相对名 `local_data`（无 .sqlite3 后缀）触碰 SQLite，
+# 因 cwd=项目根目录，会在根目录生成空壳（0 字节 touch 型，或 4KB 有效 SQLite 空库）。
+# 真实库恒为 SQLITE_DB_PATH（storage/ 下），此处仅清理根目录的同名空壳。
+_STRAY_SHELL_MAX_BYTES = 4096  # 一页上限：SQLite 默认页大小 4096，带头且 ≤ 一页必为无数据的空库
+
+def _cleanup_stray_sqlite_shell() -> None:
+    """启动时清理根目录同名 SQLite 空壳（防御一次性相对路径误建）。
+
+    安全性：仅删除体积 ≤ 一页（4096 字节）的文件。SQLite 库只要有表，
+    schema 占据首页、数据从第二页起，必然 > 4096 字节——真库不可能被误删。
+    覆盖两类残留：0 字节 touch 型空壳、4KB 有效 SQLite 空库（带头无表）。
+    """
+    stray = BASE_DIR / SQLITE_FILE  # 根目录同名、无后缀
+    try:
+        if not stray.exists() or stray.is_dir():
+            return
+        size = stray.stat().st_size
+        if size > _STRAY_SHELL_MAX_BYTES:
+            return  # 超过一页必有真实数据（真库三表+数据远超此值），不动
+        stray.unlink()
+        logger.warning(
+            f"已清理根目录 SQLite 空壳 {stray}（size={size}，真实库在 {SQLITE_DB_PATH}）"
+        )
+    except OSError as e:
+        # 仅捕获文件操作异常，避免影响 settings 加载；其他异常正常抛出
+        logger.warning(f"清理 SQLite 空壳失败（可能权限不足）: {e}")
+
+_cleanup_stray_sqlite_shell()
+
 
 PROTOCOL = os.getenv("PROTOCOL", "http://")
 HOST = os.getenv("HOST", "0.0.0.0")

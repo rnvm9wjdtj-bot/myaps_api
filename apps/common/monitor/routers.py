@@ -1616,7 +1616,8 @@ async def get_history_by_time_range(
             "user_agent": req.user_agent,
             "is_slow": req.is_slow,
             "is_error": req.is_error,
-            "error_message": req.error_message
+            "error_message": req.error_message,
+            "trace_id": req.trace_id
             # 不返回: request_body, response_body, request_headers, response_headers
         } for req in http_requests]
     
@@ -1638,7 +1639,8 @@ async def get_history_by_time_range(
             "module": req.module,
             "is_slow": req.is_slow,
             "is_error": req.is_error,
-            "error_message": req.error_message
+            "error_message": req.error_message,
+            "trace_id": req.trace_id
             # 不返回: request_body, response_body, request_headers, response_headers
         } for req in outbound_requests]
     
@@ -1656,7 +1658,8 @@ async def get_history_by_time_range(
             "module": log.module,
             "function": log.function,
             "line_number": log.line_number,
-            "message": log.message[:500] if log.message else None  # 截断message，避免超长日志
+            "message": log.message[:500] if log.message else None,  # 截断message，避免超长日志
+            "trace_id": log.trace_id
             # 不返回: stack_trace
         } for log in logs]
     
