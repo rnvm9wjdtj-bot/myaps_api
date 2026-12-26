@@ -1408,8 +1408,15 @@
                 if (!result.success) {
                     closeDeployModal();
                     showDeployResult(false, `❌ ${result.detail || '未知错误'}`);
+                    return;
                 }
-                // success 时，进度由轮询模态框处理
+                // bundle 成功：直接走 pollHealth 探活，不等进度轮询。
+                // 原因：进程即将被 nssm restart 杀掉，进度轮询必然在中途失败，
+                // 无法可靠读到 done=True。直接根据响应体 success=true 进入探活，
+                // pollHealth 的 120s 窗口覆盖 nssm 慢重启，恢复后推到 100%。
+                // 同时传 process_started_at_before 让 pollHealth 校验 nssm restart 真的执行了。
+                if (_deployPollTimer) { clearInterval(_deployPollTimer); _deployPollTimer = null; }
+                pollHealth(true, (result.data && result.data.process_started_at_before) || null);
             } catch (e) {
                 handleDeployNetworkError(e);
             }
@@ -1454,7 +1461,16 @@
 
         // 轮询健康检查，确认服务重启完成
         // 注意：重启后后端内存进度状态已丢失（进程重启），模态框终态由本函数主动推送
-        async function pollHealth(processRestarted = true) {
+        // expectedProcessStart：bundle 上传前的进程启动时间戳。传入时，探到 /health 200 后
+        //   会调 /deploy/current 校验进程是否真的重启了：
+        //   - 401（旧 token 失效）= 新进程 = nssm restart 成功
+        //   - 200 + process_started_at == expected = 旧进程还活着 = nssm restart 失败 → 报真失败
+        //     注意：必须跨过宽限期（20 次轮询 ≈40s）才能下此结论——nssm restart 的 STOP
+        //     阶段含 10-30s 优雅退出，此窗口内旧进程可能仍在应答 /health，探到同时间戳
+        //     ≠ restart 失败（见 maxAttempts 上方注释）。restart 真失败时旧进程会一直
+        //     应答，40s 后照样报真失败；正常重启则探测要么连接失败要么命中新进程。
+        const _RESTART_CHECK_GRACE = 20;
+        async function pollHealth(processRestarted = true, expectedProcessStart = null) {
             showDeployResult(true, '⏳ 等待服务恢复…', 'pending');
             // 模态框推进到「等待服务恢复」阶段（95%）
             const modalStep = document.getElementById('deploy-modal-step');
@@ -1469,6 +1485,30 @@
                 try {
                     const resp = await fetch(`${API_BASE}/health`, { method: 'GET' });
                     if (resp.ok) {
+                        // 校验进程是否真的重启了（仅 bundle 场景传 expectedProcessStart）
+                        if (expectedProcessStart !== null) {
+                            try {
+                                const curResp = await omFetch(`${API_BASE}/deploy/current`);
+                                const curData = await curResp.json();
+                                // 200 + 进程启动时间没变：跨过宽限期仍探到旧进程才判定
+                                // nssm restart 失败（宽限期内探到 = STOP 优雅退出中，继续等）
+                                if (attempts >= _RESTART_CHECK_GRACE &&
+                                    curData.success && curData.data &&
+                                    Math.abs(curData.data.process_started_at - expectedProcessStart) < 1) {
+                                    clearInterval(interval);
+                                    const bar = document.getElementById('deploy-modal-bar');
+                                    bar.classList.add('error');
+                                    document.getElementById('deploy-modal-step').textContent = '❌ 服务未重启';
+                                    document.getElementById('deploy-modal-percent').textContent = '95%';
+                                    document.getElementById('deploy-modal-close').style.display = '';
+                                    showDeployResult(false, '❌ 代码已对齐但服务未重启（nssm restart 失败），请手动重启');
+                                    return;
+                                }
+                                // 200 + process_started_at 变了 = 新进程（少见，token 还没失效）
+                            } catch (e) {
+                                // 401 = 旧 token 失效 = 新进程刚起来 = nssm restart 成功，继续推 100%
+                            }
+                        }
                         clearInterval(interval);
                         // 服务已恢复：主动把模态框推到 100% 完成
                         if (_deployPollTimer) { clearInterval(_deployPollTimer); _deployPollTimer = null; }

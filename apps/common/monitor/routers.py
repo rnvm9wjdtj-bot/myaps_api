@@ -2947,6 +2947,9 @@ import secrets as _secrets
 _OM_SESSION_TTL = 1200          # 20 分钟
 _OM_CHALLENGE_TTL = 300         # nonce 5 分钟过期
 _OM_SESSIONS = {}               # token -> {expires: float}
+# 进程启动时间戳（Unix 秒）。部署链路用：前端 pollHealth 探到 /health 200 后，
+# 调 /deploy/current 读此值，对比 bundle 上传前的时间戳，判断 nssm restart 是否真的执行了。
+_PROCESS_STARTED_AT = time.time()
 _OM_CHALLENGES = {}             # nonce -> {expires: float}
 
 # 失败锁定（复用 /restart 的失败记录函数）
@@ -3300,6 +3303,8 @@ async def deploy_current(request: Request):
         except Exception:
             pass
     data["docker_image"] = docker_image
+    # 进程启动时间戳：前端部署链路用它判断 nssm restart 是否真的执行了
+    data["process_started_at"] = _PROCESS_STARTED_AT
 
     # 部署权限预检：供前端置灰禁用远程升级入口
     perm = _check_deploy_permissions("docker" if env["mode"] == "docker" else "bundle")
@@ -3476,11 +3481,9 @@ async def deploy_bundle(request: Request):
         except Exception:
             pass
 
-    # 5) 触发重启（延迟 3s，先返回响应 + 给前端轮询读 done=True 的窗口）
+    # 5) 触发重启（延迟 0.5s，先返回响应）
     async def _restart_after_deploy():
-        # 0.5s 太短：前端进度轮询间隔 1s，进程在 T=0.5s 被杀后，轮询在 T=1s
-        # 根本读不到 done=True → 永远卡在 95%。放宽到 3s，给至少 2 个轮询周期。
-        await asyncio.sleep(3)
+        await asyncio.sleep(0.5)
         try:
             if env["mode"] == "linux":
                 # Linux sh：调用 dev_server.sh restart
@@ -3511,7 +3514,15 @@ async def deploy_bundle(request: Request):
     return {
         "success": True,
         "message": f"代码已更新到 {new_version}，正在重启服务...",
-        "data": {"new_version": new_version, "restarted": True},
+        "data": {
+            "new_version": new_version,
+            "restarted": True,
+            # bundle 处理时的进程启动时间戳。前端 pollHealth 探到 /health 200 后，
+            # 调 /deploy/current 读新的 process_started_at 对比：
+            #   新值 > 旧值 = 进程真重启了（nssm restart 成功）
+            #   新值 == 旧值 = 进程没重启（nssm restart 失败，旧进程还活着）
+            "process_started_at_before": _PROCESS_STARTED_AT,
+        },
     }
 
 
