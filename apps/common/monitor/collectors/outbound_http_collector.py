@@ -224,6 +224,7 @@ class OutboundHTTPCollector:
             "is_error": is_error,
             "is_slow": is_slow,
             "is_internal": is_internal,
+            "trace_id": trace_id,
         })
 
     def _enqueue_for_db(self, save_dict: Dict[str, Any]) -> None:
@@ -454,6 +455,7 @@ class OutboundHTTPCollector:
                 "is_error": request_info["is_error"],
                 "is_slow": request_info["is_slow"],
                 "is_internal": request_info["is_internal"],
+                "trace_id": request_info["trace_id"],
             })
         except Exception:
             pass  # 入队失败不影响主流程
