@@ -121,6 +121,7 @@ class APIRequest(Model):
     """API 请求记录模型"""
     id = fields.IntField(primary_key=True, auto_generate=True)
     request_id = fields.CharField(max_length=36, null=True, description="请求唯一标识（UUID）")
+    trace_id = fields.CharField(max_length=20, null=True, description="链路追踪ID（yyyymmdd-xxxxxxxx，17位短ID）")
     timestamp = fields.DatetimeField(default=lambda: datetime.now(timezone.utc), description="请求时间")
     method = fields.CharField(max_length=10, description="HTTP 方法")
     path = fields.CharField(max_length=512, description="请求路径")
@@ -151,6 +152,7 @@ class APIRequest(Model):
             ("is_error",),
             ("is_internal",),
             ("request_id",),
+            ("trace_id",),
             ("client_ip",),
             ("method",),
             ("timestamp", "status_code"),
@@ -160,6 +162,7 @@ class APIRequest(Model):
 class OutboundAPIRequest(Model):
     """对外 HTTP 请求记录模型"""
     id = fields.IntField(primary_key=True, auto_generate=True)
+    trace_id = fields.CharField(max_length=20, null=True, description="链路追踪ID（yyyymmdd-xxxxxxxx，17位短ID）")
     timestamp = fields.DatetimeField(default=lambda: datetime.now(timezone.utc), description="请求时间")
     request_timestamp = fields.DatetimeField(null=True, description="请求发送时间")
     method = fields.CharField(max_length=10, description="HTTP 方法")
@@ -184,6 +187,7 @@ class OutboundAPIRequest(Model):
         indexes = [
             ("timestamp",),
             ("request_timestamp",),
+            ("trace_id",),
             ("module",),
             ("status_code",),
             ("is_error",),
@@ -197,6 +201,7 @@ class OutboundAPIRequest(Model):
 class SystemLog(Model):
     """系统日志模型"""
     id = fields.IntField(primary_key=True, auto_generate=True)
+    trace_id = fields.CharField(max_length=20, null=True, description="链路追踪ID（yyyymmdd-xxxxxxxx，17位短ID）")
     timestamp = fields.DatetimeField(default=lambda: datetime.now(timezone.utc), description="日志时间")
     level = fields.CharField(max_length=10, description="日志级别：DEBUG, INFO, WARNING, ERROR, CRITICAL")
     module = fields.CharField(max_length=255, description="模块名称")
@@ -214,6 +219,7 @@ class SystemLog(Model):
         default_connection = SQLITE_FILE
         indexes = [
             ("timestamp",),
+            ("trace_id",),
             ("level",),
             ("module",),
             ("function",),

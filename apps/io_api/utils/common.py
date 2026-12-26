@@ -55,22 +55,35 @@ def standard_response(
 ):
     # 延迟导入，避免循环依赖
     from .db_operation import DbResult, MultiDbResult
-    
+
+    # 全链路追踪：统一出口自动注入 trace_id 到 meta（业务路由零改动）。
+    # 从 contextvars 读当前链路的 17 位短 ID；无归属时不注入（保持 meta 原样）。
+    # 调用方拿到响应里的 trace_id，即可用 GET /history/trace/{trace_id} 下钻整条链路。
+    def _with_trace(meta_value):
+        try:
+            from globalobjects.trace import current_trace_id
+            tid = current_trace_id()
+        except Exception:
+            tid = None
+        if not tid:
+            return meta_value
+        return {**(meta_value or {}), "trace_id": tid}
+
     # 处理 DbResult 或 MultiDbResult 类型的返回值
     if isinstance(data, (DbResult, MultiDbResult)):
         return {
             "status_code": status_code,
             "success": data.success,
             "message": data.message,
-            "meta": data.meta,
+            "meta": _with_trace(data.meta),
             "data": data.data
         }
-    
+
     return {
         "status_code": status_code,
         "success": success,
         "message": message,
-        "meta": meta,
+        "meta": _with_trace(meta),
         "data": data
     }
 

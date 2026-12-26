@@ -1759,6 +1759,202 @@ async def get_history_by_time_range(
     return result
 
 
+# ========== 全链路追踪（Trace）端点 ==========
+
+# 同一时刻事件的破平优先级：根行(api_requests) 0 < 出站外呼 1 < 业务日志 2
+_TRACE_SOURCE_RANK = {"inbound": 0, "outbound": 1, "log": 2}
+
+# trace_id 合法字符集（与全局业务键白名单一致：字母/数字/下划线/点/连字符）
+_VALID_TRACE_KEY = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+
+def _reject_bad_trace_key(trace_id: str):
+    """trace_id 路径参数白名单校验，非法返回 400 响应，合法返回 None。"""
+    if not _VALID_TRACE_KEY.match(trace_id):
+        logger.warning(f"非法链路ID请求: {trace_id}")
+        return JSONResponse(
+            status_code=400,
+            content={"success": False, "error": {"code": "VALIDATION_ERROR", "message": f"非法链路ID(含非法字符): {trace_id}"}},
+        )
+    return None
+
+
+# SQLite 存储的常见时间格式（空格分隔为主，兼容 ISO 的 T 分隔与纯日期）
+_DATETIME_FORMATS = (
+    "%Y-%m-%d %H:%M:%S.%f",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%dT%H:%M:%S.%f",
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%d",
+)
+
+
+def _to_datetime(value) -> datetime:
+    """把 SQLite 存储的时间统一解析为 datetime，避免跨表字符串比较错位。
+
+    宽容兜底：解析失败返回 datetime.min（仅限内部数据投影，外部查询参数请用 _parse_query_datetime）。
+    """
+    if value is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    # SQLite DatetimeField 存空格分隔格式（'YYYY-MM-DD HH:MM:SS'），不是 ISO 的 T 分隔
+    for fmt in _DATETIME_FORMATS:
+        try:
+            return datetime.strptime(str(value), fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _parse_query_datetime(value: str, field: str) -> datetime:
+    """严格解析外部查询参数中的时间串，解析失败抛 ValueError（路由层转 400）。
+
+    与 _to_datetime 的区别：不静默兜底——静默归到 datetime.min 会让非法参数
+    伪装成「空结果」，调用方无法区分参数错误与真实无数据。
+    """
+    v = str(value).strip()
+    for fmt in _DATETIME_FORMATS:
+        try:
+            return datetime.strptime(v, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    raise ValueError(f"参数 {field} 时间格式无法解析: {value!r}（期望 YYYY-MM-DD[ HH:MM:SS]）")
+
+
+async def _collect_trace_events(trace_id: str) -> List[Dict[str, Any]]:
+    """按 trace_id 合并三表事件，统一投影 event_time 并升序排列（同分按 source_rank 破平）。"""
+    events: List[Dict[str, Any]] = []
+
+    # 1) 入站根行（HTTP 链路才有）
+    async for r in APIRequest.filter(trace_id=trace_id):
+        events.append({
+            "source": "inbound",
+            "event_time": _to_datetime(r.timestamp),
+            "timestamp": r.timestamp,
+            "request_id": r.request_id,
+            "method": r.method,
+            "path": r.path,
+            "status_code": r.status_code,
+            "duration": getattr(r, "response_time", None),
+            "client_ip": r.client_ip,
+        })
+
+    # 2) 出站外呼（按发出时刻 request_timestamp 定位，缺省回退 timestamp）
+    async for r in OutboundAPIRequest.filter(trace_id=trace_id):
+        event_time = _to_datetime(r.request_timestamp or r.timestamp)
+        events.append({
+            "source": "outbound",
+            "event_time": event_time,
+            "timestamp": event_time,
+            "method": r.method,
+            "url": r.url,
+            "status_code": r.status_code,
+            "duration": r.duration,
+            "module": r.module,
+            "error_message": r.error_message,
+        })
+
+    # 3) 业务日志
+    async for r in SystemLog.filter(trace_id=trace_id):
+        events.append({
+            "source": "log",
+            "event_time": _to_datetime(r.timestamp),
+            "timestamp": r.timestamp,
+            "level": r.level,
+            "module": r.module,
+            "function": r.function,
+            "line_number": r.line_number,
+            "message": r.message,
+            "stack_trace": r.stack_trace,
+        })
+
+    # 升序回放；同分按 source_rank 破平（根行 < 外呼 < 日志）
+    events.sort(key=lambda e: (e["event_time"], _TRACE_SOURCE_RANK[e["source"]]))
+    for e in events:
+        e["event_time"] = e["event_time"].isoformat()
+        e["source_rank"] = _TRACE_SOURCE_RANK[e["source"]]
+    return events
+
+
+@router.get("/history/trace/{trace_id}")
+async def get_trace_timeline(trace_id: str):
+    """
+    按链路 trace_id 审计查询：返回该链路全部事件（入站根行 + 出站外呼 + 业务日志），
+    按发生时刻升序排列，用于回放整条链路的完整生命周期。
+
+    Args:
+        trace_id: 17 位短 ID（yyyymmdd-xxxxxxxx）；HTTP 链路也可用其 request_id 查询（若根行 trace_id 为空）
+    """
+    bad = _reject_bad_trace_key(trace_id)
+    if bad:
+        return bad
+
+    events = await _collect_trace_events(trace_id)
+
+    # 兜底：若按 trace_id 没查到（HTTP 老数据 trace_id 为空但 request_id 有值），
+    # 尝试用 trace_id 当作 request_id 匹配根行，再用根行的 trace_id 重查
+    if not events:
+        async for r in APIRequest.filter(request_id=trace_id):
+            if r.trace_id and r.trace_id != trace_id:
+                events = await _collect_trace_events(r.trace_id)
+                break
+
+    return {
+        "success": True,
+        "trace_id": trace_id,
+        "event_count": len(events),
+        "events": events,
+    }
+
+
+@router.get("/history/orphans")
+async def get_orphan_links(
+    start_time: str = Query(..., description="开始时间（YYYY-MM-DD[ HH:MM:SS]），必填"),
+    end_time: str = Query(..., description="结束时间（YYYY-MM-DD[ HH:MM:SS]），必填"),
+    limit: int = Query(50, le=500, description="每表返回条数上限，最大 500"),
+):
+    """
+    孤儿链路观测：查询指定时间窗内 trace_id 为 NULL 的散数据（未被串起来的链路），
+    用于观察打戳覆盖率。强制时间窗，防全表扫描。
+
+    Args:
+        start_time: 开始时间（YYYY-MM-DD[ HH:MM:SS]）
+        end_time: 结束时间（YYYY-MM-DD[ HH:MM:SS]）
+        limit: 每表返回条数上限（≤500，防超大值拉爆内存）
+    """
+    # 严格解析：非法时间直接 400，不静默兜底（静默会让参数错误伪装成空结果）
+    try:
+        st = _parse_query_datetime(start_time, "start_time")
+        et = _parse_query_datetime(end_time, "end_time")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if st > et:
+        raise HTTPException(status_code=400, detail="start_time 不能晚于 end_time")
+
+    orphans: Dict[str, Any] = {"inbound": [], "outbound": [], "logs": []}
+
+    async for r in APIRequest.filter(trace_id__isnull=True, timestamp__gte=st, timestamp__lte=et).limit(limit):
+        orphans["inbound"].append({
+            "timestamp": r.timestamp, "method": r.method, "path": r.path,
+            "status_code": r.status_code, "request_id": r.request_id,
+        })
+
+    async for r in OutboundAPIRequest.filter(trace_id__isnull=True, timestamp__gte=st, timestamp__lte=et).limit(limit):
+        orphans["outbound"].append({
+            "timestamp": r.timestamp, "method": r.method, "url": r.url,
+            "status_code": r.status_code, "module": r.module,
+        })
+
+    async for r in SystemLog.filter(trace_id__isnull=True, timestamp__gte=st, timestamp__lte=et).limit(limit):
+        orphans["logs"].append({
+            "timestamp": r.timestamp, "level": r.level, "module": r.module,
+            "function": r.function, "message": r.message,
+        })
+
+    return {"success": True, "time_range": {"start": start_time, "end": end_time}, "orphans": orphans}
+
+
 # ========== 统计数据端点 ==========
 
 @router.get("/history/stats")

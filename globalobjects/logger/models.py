@@ -10,6 +10,15 @@ from pydantic import BaseModel, Field, field_validator
 import logging
 
 
+def _snapshot_trace_id() -> Optional[str]:
+    """采集时刻快照当前上下文 trace_id（惰性 import 避免循环依赖）。"""
+    try:
+        from globalobjects.trace import current_trace_id
+        return current_trace_id()
+    except Exception:
+        return None
+
+
 class LogRecord(BaseModel):
     """
     日志记录数据模型
@@ -33,7 +42,14 @@ class LogRecord(BaseModel):
     process_id: Optional[int] = None
     thread_id: Optional[int] = None
     thread_name: Optional[str] = None
-    
+
+    # 全链路追踪：构造瞬间（采集时刻）快照当前上下文 trace_id。
+    # logger 是异步队列（采集线程入队 -> 写库线程落库），contextvars 不跨线程传播，
+    # 因此必须在构造时固化进 record，而非在写库时读取（那时上下文已丢失）。
+    trace_id: Optional[str] = Field(
+        default_factory=lambda: _snapshot_trace_id()
+    )
+
     extra: Optional[Dict[str, Any]] = None
     
     @field_validator('level_name', mode='before')

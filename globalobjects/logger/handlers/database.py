@@ -162,6 +162,7 @@ class DatabaseHandler(Handler):
                     message=r.message,
                     details=str(r.extra) if r.extra else None,
                     stack_trace=r.stack_trace,
+                    trace_id=r.trace_id,
                     process_id=os.getpid(),
                     thread_id=threading.get_ident(),
                     thread_name=threading.current_thread().name

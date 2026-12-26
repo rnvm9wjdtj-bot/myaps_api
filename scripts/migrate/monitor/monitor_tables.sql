@@ -11,6 +11,7 @@
 CREATE TABLE IF NOT EXISTS api_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     request_id VARCHAR(36),
+    trace_id VARCHAR(20),
     timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
     method VARCHAR(10) NOT NULL,
     path VARCHAR(512) NOT NULL,
@@ -39,6 +40,7 @@ CREATE INDEX IF NOT EXISTS idx_api_requests_is_slow ON api_requests(is_slow);
 CREATE INDEX IF NOT EXISTS idx_api_requests_is_error ON api_requests(is_error);
 CREATE INDEX IF NOT EXISTS idx_api_requests_is_internal ON api_requests(is_internal);
 CREATE INDEX IF NOT EXISTS idx_api_requests_request_id ON api_requests(request_id);
+CREATE INDEX IF NOT EXISTS idx_api_requests_trace_id ON api_requests(trace_id);
 CREATE INDEX IF NOT EXISTS idx_api_requests_client_ip ON api_requests(client_ip);
 CREATE INDEX IF NOT EXISTS idx_api_requests_method ON api_requests(method);
 CREATE INDEX IF NOT EXISTS idx_api_requests_timestamp_status ON api_requests(timestamp, status_code);
@@ -48,6 +50,7 @@ CREATE INDEX IF NOT EXISTS idx_api_requests_timestamp_status ON api_requests(tim
 -- =====================================================
 CREATE TABLE IF NOT EXISTS outbound_api_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trace_id VARCHAR(20),
     timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
     request_timestamp DATETIME,
     method VARCHAR(10) NOT NULL,
@@ -70,6 +73,7 @@ CREATE TABLE IF NOT EXISTS outbound_api_requests (
 -- 索引（幂等创建）
 CREATE INDEX IF NOT EXISTS idx_outbound_timestamp ON outbound_api_requests(timestamp);
 CREATE INDEX IF NOT EXISTS idx_outbound_request_timestamp ON outbound_api_requests(request_timestamp);
+CREATE INDEX IF NOT EXISTS idx_outbound_trace_id ON outbound_api_requests(trace_id);
 CREATE INDEX IF NOT EXISTS idx_outbound_module ON outbound_api_requests(module);
 CREATE INDEX IF NOT EXISTS idx_outbound_status_code ON outbound_api_requests(status_code);
 CREATE INDEX IF NOT EXISTS idx_outbound_is_error ON outbound_api_requests(is_error);
@@ -83,6 +87,7 @@ CREATE INDEX IF NOT EXISTS idx_outbound_timestamp_status ON outbound_api_request
 -- =====================================================
 CREATE TABLE IF NOT EXISTS system_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trace_id VARCHAR(20),
     timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
     level VARCHAR(10) NOT NULL,
     module VARCHAR(255) NOT NULL,
@@ -98,6 +103,7 @@ CREATE TABLE IF NOT EXISTS system_logs (
 
 -- 索引（幂等创建）
 CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON system_logs(timestamp);
+CREATE INDEX IF NOT EXISTS idx_logs_trace_id ON system_logs(trace_id);
 CREATE INDEX IF NOT EXISTS idx_logs_level ON system_logs(level);
 CREATE INDEX IF NOT EXISTS idx_logs_module ON system_logs(module);
 CREATE INDEX IF NOT EXISTS idx_logs_function ON system_logs(function);

@@ -123,20 +123,23 @@ class HTTPMetricsCollector:
         response_body_full: str = None,
         query_params: str = None,
         request_id: str = None,
+        trace_id: str = None,
         request_size: int = 0,
         response_size: int = 0,
     ):
         """记录请求信息
-        
+
         Args:
             request_body: 截断版本，用于内存队列展示
             response_body: 截断版本，用于内存队列展示
             request_body_full: 完整版本，用于数据库存储
             response_body_full: 完整版本，用于数据库存储
+            trace_id: 全链路追踪ID（入站请求生成，串联出站外呼与日志）
         """
         async with self._get_lock():
             request_info = {
                 "request_id": request_id or str(uuid.uuid4()),
+                "trace_id": trace_id,
                 "timestamp": time.time(),
                 "method": method,
                 "path": path,
@@ -265,6 +268,7 @@ class HTTPMetricsCollector:
 
         request_data: Dict[str, Any] = {
             "request_id": request_info.get("request_id"),
+            "trace_id": request_info.get("trace_id"),
             "timestamp": datetime.fromtimestamp(request_info.get("timestamp"), timezone.utc),
             "method": request_info.get("method"),
             "path": request_info.get("path"),
@@ -390,6 +394,11 @@ class HTTPMonitorMiddleware(BaseHTTPMiddleware):
         response_body_full = None
         query_params = None
 
+        # 全链路追踪：为本次入站请求生成并绑定 trace_id（短ID yyyymmdd-xxxxxxxx）
+        # 后续出站外呼、业务日志通过 contextvars 读取同一 trace_id 串联落库
+        from globalobjects.trace import new_trace_id
+        trace_id = new_trace_id()
+
         # 收集查询参数
         try:
             query_params = dict(request.query_params)
@@ -514,6 +523,7 @@ class HTTPMonitorMiddleware(BaseHTTPMiddleware):
                     response_body_full=response_body_full,
                     query_params=query_params,
                     request_id=request_id,
+                    trace_id=trace_id,
                     request_size=request_bytes,
                     response_size=response_bytes,
                 )

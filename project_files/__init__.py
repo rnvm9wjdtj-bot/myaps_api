@@ -153,7 +153,12 @@ class ApsEvent:
             elif isinstance(obj, (list, tuple)):
                 return [convert_datetime(item) for item in obj]
             return obj
-        
+
+        # 全链路追踪：事件级快照当前 trace_id（攒批不影响归属）
+        # 跨 Redis 边界由消费端逐条 bind 还原，不能依赖跨边界的 contextvars
+        from globalobjects.trace import current_trace_id
+        event_data = {**event_data, "trace_id": current_trace_id()}
+
         cleaned_data = convert_datetime(event_data)
         EVENT_AGGREGATOR.add(event_type=self.event_type, event=cleaned_data)
 
@@ -181,6 +186,8 @@ else:
 @binlog_listener.on_update_for_table("t_supply", database=MYAPS_MAIN_DB)
 def handle_update_supply(database: str, table: str, data: dict, data_diff: dict):
     """处理t_supply表的更新事件"""
+    from globalobjects.trace import new_trace_id
+    new_trace_id()  # 全链路追踪：binlog 事件驱动链路打戳
     try:
         data_before = dict_to_lower_keys(data['old'])
         type_before = data_before['type']
@@ -217,6 +224,8 @@ def handle_update_supply(database: str, table: str, data: dict, data_diff: dict)
 @binlog_listener.on_insert_for_table("t_batchlog", database=MYAPS_MAIN_DB)
 def handle_insert_batchlog(database: str, table: str, data: dict):
     """处理t_batchlog表的插入事件"""
+    from globalobjects.trace import new_trace_id
+    new_trace_id()  # 全链路追踪：binlog 事件驱动链路打戳
     try:
         new_data = dict_to_lower_keys(data['new'])
         task = new_data['task']
@@ -230,6 +239,8 @@ def handle_insert_batchlog(database: str, table: str, data: dict):
 @binlog_listener.on_insert_for_table("t_mat_wc", database=MYAPS_MAIN_DB)
 def handle_insert_mat_wc(database: str, table: str, data: dict):
     """处理t_mat_wc表的插入事件"""
+    from globalobjects.trace import new_trace_id
+    new_trace_id()  # 全链路追踪：binlog 事件驱动链路打戳
     try:
         new_data = dict_to_lower_keys(data['new'])
         aps_mat_wc_insert_event.add_event(new_data)
@@ -240,6 +251,8 @@ def handle_insert_mat_wc(database: str, table: str, data: dict):
 @binlog_listener.on_insert_for_table("t_workcenter", database=MYAPS_MAIN_DB)
 def handle_insert_workcenter(database: str, table: str, data: dict):
     """处理t_workcenter表的插入事件"""
+    from globalobjects.trace import new_trace_id
+    new_trace_id()  # 全链路追踪：binlog 事件驱动链路打戳
     try:
         new_data = dict_to_lower_keys(data['new'])
         aps_workcenter_insert_event.add_event(new_data)

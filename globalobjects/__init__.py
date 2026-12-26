@@ -15,6 +15,8 @@ from .logger import (
 
 from .reminder import Reminder, RemindType, remind_manager, QqEmailReminder
 
+from .trace import new_trace_id, current_trace_id, bind as bind_trace_id, clear as clear_trace_id
+
 current_dir = Path(__file__).resolve().parent
 root_dir = current_dir.parent
 pf_dir = os.getenv("PROJECT_DIR")
@@ -46,6 +48,10 @@ __all__ = [
     "RemindType",
     "remind_manager",
     "QqEmailReminder",
+    "new_trace_id",
+    "current_trace_id",
+    "bind_trace_id",
+    "clear_trace_id",
 ]
 
 if pf_dir is not None:

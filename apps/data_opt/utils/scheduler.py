@@ -335,6 +335,9 @@ class SchedulerManager:
                 start_time = time.time()
                 task_module = inspect.getmodule(func).__name__ if inspect.getmodule(func) else func.__module__
                 task_name = f"{task_module}.{func.__name__}"
+                # 全链路追踪：为本次定时任务执行生成并绑定 trace_id（内部事件链路）
+                from globalobjects.trace import new_trace_id
+                new_trace_id()
                 logger.start(f"异步任务 {task_name}")
                 try:
                     # 获取任务的最大执行时间
@@ -369,6 +372,9 @@ class SchedulerManager:
                 start_time = time.time()
                 task_module = inspect.getmodule(func).__name__ if inspect.getmodule(func) else func.__module__
                 task_name = f"{task_module}.{func.__name__}"
+                # 全链路追踪：为本次定时任务执行生成并绑定 trace_id（内部事件链路）
+                from globalobjects.trace import new_trace_id
+                new_trace_id()
                 logger.start(f"任务 {task_name}")
                 try:
                     # 直接执行函数，确保异常能够传播

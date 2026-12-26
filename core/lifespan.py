@@ -982,13 +982,38 @@ async def lifespan(app):
                 log_config.info(f"找到事件处理器: {event_handler_name}")
                 # 创建独立的线程池，避免阻塞主事件循环
                 loop = asyncio.get_event_loop()
-                with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
-                    if inspect.iscoroutinefunction(event_handler):
-                        # 对于协程函数，在事件循环中执行
-                        await event_handler(event_data)
+
+                # 全链路追踪：消费端按 trace_id 分组 rebind（攒批场景下同批事件可能来自不同 trace_id）
+                # - 不能整批共用一个 context：会串号，审计时查出同一批所有数据
+                # - 也不能逐条拆批调用 handler：batch_handle_* 依赖整批契约（批内去重 / create_batch / 聚合告警）
+                # 因此按 trace_id 分组，同 trace 的事件仍整批传给 handler，组间各自 bind
+                from globalobjects.trace import bind, new_trace_id
+                items = event_data if isinstance(event_data, list) else [event_data]
+
+                groups = []   # [(trace_id 或 None, 同组事件列表)]，保持事件原顺序
+                index = {}    # trace_id -> groups 下标
+                for item in items:
+                    tid = item.get('trace_id') if isinstance(item, dict) else None
+                    if tid:
+                        if tid not in index:
+                            index[tid] = len(groups)
+                            groups.append((tid, []))
+                        groups[index[tid]][1].append(item)
                     else:
-                        # 对于同步函数，在线程池中执行
-                        await loop.run_in_executor(executor, event_handler, event_data)
+                        # 无 trace_id：逐条独立成组并就地 new，保证每条后台链路独立 trace
+                        groups.append((None, [item]))
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+                    for tid, events in groups:
+                        bind(tid or new_trace_id())  # 无 trace_id 就地 new，保证每条链路独立
+                        # 保持 handler 接收 list 的契约不变（event_data 非 list 时传原对象）
+                        payload = events if isinstance(event_data, list) else events[0]
+                        if inspect.iscoroutinefunction(event_handler):
+                            # 对于协程函数，在事件循环中执行
+                            await event_handler(payload)
+                        else:
+                            # 对于同步函数，在线程池中执行
+                            await loop.run_in_executor(executor, event_handler, payload)
                 log_config.info(f"事件处理成功: {event_type}")
             else:
                 log_config.debug(f"⚠️ 未找到事件处理器: {event_handler_name}")

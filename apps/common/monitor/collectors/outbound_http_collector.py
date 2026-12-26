@@ -143,9 +143,14 @@ class OutboundHTTPCollector:
         is_slow = duration >= self._slow_threshold
         is_internal = is_internal_url(url)
 
+        # 全链路追踪：从当前上下文读取 trace_id 落库（外呼发生在已打戳的链路上下文内）
+        from globalobjects.trace import current_trace_id
+        trace_id = current_trace_id()
+
         request_info = {
             "timestamp": timestamp,
             "request_timestamp": request_timestamp,
+            "trace_id": trace_id,
             "method": method,
             "url": url,
             "status_code": status_code,
@@ -303,6 +308,7 @@ class OutboundHTTPCollector:
             module: 发起请求的模块
             request_timestamp: 请求发送时间（time.time() 格式），None 时不记录
         """
+        from globalobjects.trace import current_trace_id
         # 限制请求体和响应体大小
         # 增加大小限制到 5MB，避免频繁截断
         max_size = 1024 * 1024 * 5  # 5MB
@@ -338,6 +344,7 @@ class OutboundHTTPCollector:
         request_info = {
             "timestamp": time.time(),
             "request_timestamp": request_timestamp,
+            "trace_id": current_trace_id(),
             "method": method,
             "url": url,
             "status_code": status_code,

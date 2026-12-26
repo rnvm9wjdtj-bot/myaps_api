@@ -763,6 +763,23 @@ async def ensure_sqlite_monitor_tables() -> bool:
             log_config.info(
                 f"✅ 已回填 outbound_api_requests.response_size（{cursor.rowcount} 行）"
             )
+
+        # 增量列迁移：三表补充 trace_id 链路追踪字段（幂等）
+        # 用于全链路追踪：同一 trace_id 串联入站请求、出站外呼、业务日志
+        # 格式 yyyymmdd-xxxxxxxx（17位短ID），VARCHAR(20) 留前缀余量
+        _ensure_column_exists(cursor, "api_requests", "trace_id", "VARCHAR(20)")
+        _ensure_column_exists(cursor, "outbound_api_requests", "trace_id", "VARCHAR(20)")
+        _ensure_column_exists(cursor, "system_logs", "trace_id", "VARCHAR(20)")
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_api_requests_trace_id ON api_requests(trace_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_outbound_trace_id ON outbound_api_requests(trace_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_logs_trace_id ON system_logs(trace_id)"
+        )
+
         conn.commit()
 
         conn.close()
