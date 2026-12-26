@@ -1362,7 +1362,7 @@
         }
 
         async function restartInPlace() {
-            if (!confirm('确认原地重启服务？\n进程将优雅关闭并由守护机制自动拉起，.env 等配置修改随之生效。\n（不会更新代码与镜像）')) return;
+            if (!confirm('确认原地重启服务？\nDocker 环境将销毁重建容器（使 .env 新配置生效），非 Docker 环境将由守护进程拉起。\n（不会更新代码与镜像）')) return;
 
             openDeployModal();
             try {

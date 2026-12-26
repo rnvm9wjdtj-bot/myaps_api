@@ -2870,7 +2870,54 @@ async def restart_service(request: Request):
         await asyncio.sleep(0.5)
         _os._exit(0)
 
-    asyncio.create_task(_trigger_exit())
+    # Docker 场景：走旁路容器销毁重建（而非单纯进程退出）。
+    # 原因：原地重启（docker restart）是重启同一容器，Docker 不会重新执行
+    # env_file 注入，且 load_dotenv(override=False) 阻止 .env 新值覆盖已注入环境
+    # 变量，导致 .env 修改不生效。销毁重建让 Docker 重新注入 env_file，新配置
+    # 才能生效。旁路容器模式（见 _rebuild_container_via_sibling docstring）
+    # 解决「容器内 compose up 会 stop 自身容器连带杀死 compose 客户端」问题。
+    # 非 Docker 场景（Windows nssm / Linux dev_server.sh）保持进程退出 + 守护
+    # 拉起的现有逻辑——这些环境没有 docker.sock，.env 由 shell 环境变量直读。
+    _self_ref = _resolve_self_container_ref()
+    if _self_ref:
+        _self_info = _docker_inspect(_self_ref)
+        _running_id = (_self_info or {}).get("Image", "")
+        if _running_id:
+            # compose 重建用的镜像引用必须取 Config.Image（创建容器时的 tag
+            # 引用，如 gitea.chaoge.xyz/...:master）而非 Image（sha256 镜像
+            # ID）——compose 会把 sha256:<64hex> 归一化为 docker.io/library/
+            # sha256:<64hex> 并尝试 pull，导致重建失败、重启目标落空
+            _image_ref = ((_self_info or {}).get("Config", {}) or {}).get(
+                "Image", "") or _running_id
+            logger.warning("服务重启", "Docker 场景",
+                           "走旁路容器销毁重建，使 .env 新配置生效")
+
+            async def _docker_restart_bg():
+                # 先让 200 响应发出（与 _trigger_exit 同模式）：后续
+                # _rebuild_container_via_sibling 内含同步 docker 子进程调用
+                # （rm 15s / run 60s 超时上限），不得在响应发出前阻塞事件循环
+                await asyncio.sleep(0.5)
+                try:
+                    # 成功路径：旁路容器的 compose up 会 stop 旧容器 → 本进程
+                    # 连带杀死，观察窗口自然中断，下面的 _os._exit 不会执行
+                    await _rebuild_container_via_sibling(
+                        _running_id, _image_ref, force_recreate=True)
+                except Exception as e:
+                    # 失败路径：旁路容器启动失败或 compose up 秒级报错。
+                    # 旧容器保持运行（fail-safe），杀进程让 Docker restart 拉起
+                    # 同一个旧容器（等价原地重启，.env 未生效但服务不中断）
+                    logger.fail("旁路重建", "失败", str(e))
+                    await asyncio.sleep(0.5)
+                    _os._exit(0)
+
+            asyncio.create_task(_docker_restart_bg())
+        else:
+            # 容器定位成功但 inspect 失败（极端情况），回退进程退出
+            asyncio.create_task(_trigger_exit())
+    else:
+        # 非 Docker 场景：纯进程退出，由 NSSM / dev_server.sh / docker restart 拉起
+        asyncio.create_task(_trigger_exit())
+
     return JSONResponse(
         status_code=200,
         content={"success": True, "cooldown_seconds": _RESTART_COOLDOWN}
@@ -3551,7 +3598,7 @@ def _running_container_image_id() -> str:
     return (info or {}).get("Image", "")
 
 
-async def _rebuild_container_via_sibling(cli_image: str, new_image: str) -> None:
+async def _rebuild_container_via_sibling(cli_image: str, new_image: str, force_recreate: bool = False) -> None:
     """通过旁路容器执行 compose up 重建 app 容器（Docker 链路专用）。
 
     为什么不能用 Popen(compose up)：compose up 的第一步是 stop 旧容器，而旧容器
@@ -3578,6 +3625,10 @@ async def _rebuild_container_via_sibling(cli_image: str, new_image: str) -> None
         cli_image: 旁路容器使用的镜像（取当前运行镜像——部署链路所在镜像必定
                    含 docker CLI 与 compose 插件，Dockerfile 已于 build 阶段安装）
         new_image: 本次要部署的镜像（透传给 compose 进程环境，优先于 .env 插值）
+        force_recreate: 是否强制重建容器（docker compose up --force-recreate）。
+                        原地重启场景需要 True——仅靠 compose up 幂等检测不会
+                        重建已存在容器，导致 Docker 不重新执行 env_file 注入，
+                        .env 修改不生效。
     """
     import subprocess as _sp
 
@@ -3624,7 +3675,10 @@ async def _rebuild_container_via_sibling(cli_image: str, new_image: str) -> None
     cmd += ["-e", f"DOCKER_IMAGE={new_image}",
             "-w", workdir, "--entrypoint", "/usr/bin/docker", cli_image,
             "compose", "-f", f"{workdir}/docker-compose.yml",
-            "up", "-d", "--no-deps", "app"]
+            "up", "-d", "--no-deps"]
+    if force_recreate:
+        cmd.append("--force-recreate")
+    cmd.append("app")
 
     # 3) 启动旁路容器（-d 立即返回；重建由旁路容器异步执行）
     r = _sp.run(cmd, capture_output=True, text=True, timeout=60)
