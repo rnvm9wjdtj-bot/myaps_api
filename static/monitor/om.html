@@ -418,7 +418,10 @@
             display: block; margin-bottom: 8px; font-size: 12px; color: #d19a66; font-family: monospace;
         }
         /* 「如何获取镜像tar包」按钮在 disabled 块内仍可点击（用户可能在非 docker 机器上远程获取镜像） */
-        .deploy-block.disabled #tar-help-btn { pointer-events: auto; opacity: 1; filter: none; }
+        .deploy-block.disabled #tar-help-btn,
+        .deploy-block.disabled #bundle-help-btn { pointer-events: auto; opacity: 1; filter: none; }
+        /* 两个「💡 如何获取...」辅助按钮固定等宽对齐 */
+        #tar-help-btn, #bundle-help-btn { min-width: 200px; }
         .deploy-block h3 { margin: 0 0 12px; font-size: 18px; color: #abb2bf; cursor: help; }
         .deploy-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
         .deploy-row label { color: #5c6370; font-size: 13px; white-space: nowrap; }
@@ -430,7 +433,7 @@
         .deploy-btn {
             padding: 6px 14px; border: none; border-radius: 4px; cursor: pointer;
             background: #61afef; color: #282c34; font-size: 13px; font-weight: 600;
-            min-width: 140px; white-space: nowrap;
+            min-width: 200px; white-space: nowrap;
         }
         .deploy-btn:hover { background: #82c8ff; }
         .deploy-btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -589,6 +592,9 @@
                             <input type="file" id="bundle-file-input" accept=".bundle" class="deploy-input">
                             <button onclick="deployBundle()" class="deploy-btn">📦 上传并重启</button>
                         </div>
+                        <div class="deploy-row" style="margin-top:16px;">
+                            <button id="bundle-help-btn" onclick="openBundleHelpModal()" class="deploy-btn" style="background:#abb2bf;">💡 如何制作 git bundle 包</button>
+                        </div>
                     </section>
 
                     <!-- 原地重启：不更新代码/镜像，仅重启进程使 .env 等配置生效（所有环境可用，独立卡片） -->
@@ -636,6 +642,21 @@
             </div>
             <pre class="deploy-code" id="docker-save-cmd">--</pre>
             <button class="deploy-modal-close" onclick="closeTarHelpModal()">关闭</button>
+        </div>
+    </div>
+
+    <!-- git bundle 包制作指引模态框：分支输入框 + git bundle 命令示例 -->
+    <div class="deploy-modal-overlay" id="bundle-help-modal" style="display:none;">
+        <div class="deploy-modal-box" style="width: 960px;">
+            <div class="deploy-modal-title">💡 如何制作 git bundle 包</div>
+            <div class="deploy-hint" style="margin: 0 0 12px;">在有完整 git 仓库的机器上执行 git bundle create，导出指定分支的提交包。分支名已按当前环境自动填充，可在下方输入框自定义：</div>
+            <!-- 分支输入框：实时替换命令示例中的 <branch> 占位符 -->
+            <div class="deploy-row">
+                <label for="bundle-branch-input">分支名：</label>
+                <input type="text" id="bundle-branch-input" placeholder="输入分支名（如 master），实时替换下方命令示例" class="deploy-input" oninput="renderBundleCreateCmd()">
+            </div>
+            <pre class="deploy-code" id="bundle-create-cmd">--</pre>
+            <button class="deploy-modal-close" onclick="closeBundleHelpModal()">关闭</button>
         </div>
     </div>
 
@@ -1137,6 +1158,39 @@
         }
         function closeTarHelpModal() {
             document.getElementById('tar-help-modal').style.display = 'none';
+        }
+
+        // git bundle 包制作指引模态框
+        let _bundleBranch = 'master';  // 默认分支，可被 loadDeployInfo 覆盖
+
+        function renderBundleCreateCmd() {
+            const rawBranch = document.getElementById('bundle-branch-input').value.trim();
+            const branch = rawBranch || '&lt;branch&gt;';
+            // 用户输入做 HTML 实体转义防注入
+            const safeBranch = rawBranch
+                ? rawBranch.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                : '&lt;branch&gt;';
+            document.getElementById('bundle-create-cmd').innerHTML =
+                `<span class="code-comment"># 在有完整 git 仓库的机器上执行</span>\n` +
+                `<span class="code-comment"># 导出指定分支的所有提交为 bundle 文件</span>\n` +
+                `git bundle create myaps-api-${safeBranch}.bundle ${safeBranch}\n` +
+                `<span class="code-comment"># 验证 bundle 包完整性</span>\n` +
+                `git bundle verify myaps-api-${safeBranch}.bundle\n` +
+                `<span class="code-comment"># 可选：查看 bundle 包含的提交列表</span>\n` +
+                `git bundle list-heads myaps-api-${safeBranch}.bundle`;
+        }
+
+        function openBundleHelpModal() {
+            // 打开时把当前已知分支回填到输入框（若用户未手动改过）
+            const input = document.getElementById('bundle-branch-input');
+            if (!input.value.trim() && _bundleBranch) {
+                input.value = _bundleBranch;
+            }
+            renderBundleCreateCmd();
+            document.getElementById('bundle-help-modal').style.display = 'flex';
+        }
+        function closeBundleHelpModal() {
+            document.getElementById('bundle-help-modal').style.display = 'none';
         }
 
         // 与后端 _DOCKER_TAR_STEPS 对齐：用于当前步骤内的时间缓动爬升，
