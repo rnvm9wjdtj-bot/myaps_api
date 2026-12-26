@@ -3465,6 +3465,10 @@ async def deploy_bundle(request: Request):
 
         new_version = _git(["rev-parse", "--short", "HEAD"]).stdout.strip()
         _set_deploy_step("restart", _BUNDLE_STEPS, f"新版本 {new_version}")
+        # 标记部署完成：前端轮询到 done=True 后才推到 100% 并切到 pollHealth。
+        # 漏调会导致前端永远卡在 restart 步（95%），直到 nssm restart 杀进程
+        # 轮询中断，走网络中断探活逻辑，此时服务还没起来 → 误报失败
+        _finish_deploy(True)
     finally:
         # 清理临时文件
         try:
