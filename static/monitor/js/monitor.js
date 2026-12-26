@@ -855,15 +855,14 @@ let _previousHealthOffline = false;
 let _offlineModalDismissed = false;
 
 // 需要统一置为 "后端离线" 文案的卡片徽章 ID（非 nav-badge，非 #alerts-badge / #resource-badge-text 这种子元素）
-// 注意：resource-badge 有子元素结构（#resource-badge-text + #header-uptime），不能被一刀切 textContent，
-// 因此从列表中移除，在离线态/恢复态函数里单独处理。
+// 注意：resource-badge / db-server-badge 有子元素结构（text 装配置文本 + uptime 装运行时长），
+// 不能被一刀切 textContent，因此从列表中移除，在离线态/恢复态函数里单独处理。
 const _OFFLINE_BADGE_IDS = [
     'db-server-mini-badge',
     'http-io-badge',
     'scheduler-badge',
     'event-overview-badge',
     'db-detail-badge',
-    'db-server-badge',
     'redis-badge',
     'scheduler-detail-badge',
     'callback-badge',
@@ -922,6 +921,21 @@ function _applyOfflineStateIfChanged() {
         }
     }
 
+    // 2b. db-server-badge 单独处理：同 resource-badge 的子元素结构（#db-server-badge-text 装版本号
+    // + #db-server-uptime 装 MySQL 实例运行时长），离线时只替换版本号文本，uptime 由 CSS 隐藏
+    {
+        const db = document.getElementById('db-server-badge');
+        if (db) {
+            db.classList.remove('healthy', 'warning', 'error', 'disabled');
+            db.classList.add('offline');
+            const dbText = document.getElementById('db-server-badge-text');
+            if (dbText) {
+                if (!dbText.dataset.offlineOrig) dbText.dataset.offlineOrig = dbText.textContent;
+                dbText.textContent = badgeText;
+            }
+        }
+    }
+
     // 3. nav-badge / alerts-badge → 隐藏（没有未读内容）
     _OFFLINE_NAV_BADGE_IDS.forEach((id) => {
         const el = document.getElementById(id);
@@ -976,6 +990,21 @@ function _clearOfflineStateIfChanged() {
             if (rbText && rbText.dataset.offlineOrig) {
                 rbText.textContent = rbText.dataset.offlineOrig;
                 delete rbText.dataset.offlineOrig;
+            }
+        }
+    }
+
+    // db-server-badge 单独还原：移除 offline 类、恢复 #db-server-badge-text 原版本号文本；
+    // uptime 子元素无需手动还原——下一轮 fetchDbServerMetrics → updateDbServerBadge 会用真实数据重写。
+    {
+        const db = document.getElementById('db-server-badge');
+        if (db) {
+            db.classList.remove('offline');
+            db.classList.add('healthy');
+            const dbText = document.getElementById('db-server-badge-text');
+            if (dbText && dbText.dataset.offlineOrig) {
+                dbText.textContent = dbText.dataset.offlineOrig;
+                delete dbText.dataset.offlineOrig;
             }
         }
     }
@@ -1954,10 +1983,20 @@ function updateAlertsButtonState(alertCount) {
 let uptimeBaseSeconds = 0;
 let uptimeBaseTs = 0;
 
+// MySQL 实例运行时长基准（与进程 uptime 同模式）：
+// 后端每 10s 轮询返回 uptime_seconds 时校准基准，中间 9s 前端本地累加，平滑跳秒
+let dbUptimeBaseSeconds = 0;
+let dbUptimeBaseTs = 0;
+
 function renderUptime() {
     const el = getElement('uptime-usage');
     if (el && uptimeBaseTs) {
         el.textContent = formatUptime(uptimeBaseSeconds + (Date.now() - uptimeBaseTs) / 1000, true);
+    }
+    // MySQL 实例运行时长同步跳秒（基准由 updateDbServerBadge 在拿到最新快照时校准）
+    const dbEl = getElement('db-server-uptime-usage');
+    if (dbEl && dbUptimeBaseTs) {
+        dbEl.textContent = formatUptime(dbUptimeBaseSeconds + (Date.now() - dbUptimeBaseTs) / 1000, true);
     }
     // 数据库连接表格「最后检查」相对时间跳秒（复用同一每秒 ticker，避免多开 timer）
     document.querySelectorAll('.last-check-cell[data-last-check]').forEach(td => {
@@ -7884,14 +7923,23 @@ function updateDbServerCards(data) {
     updateDbServerBadge(data);
 }
 
-// 数据库页头部实例徽标（版本 + 连接质量着色，详情放 title）
+// 数据库页头部实例徽标（MySQL 宿主机 OS·架构 + 连接质量着色，详情放 title）
+// 结构：#db-server-badge-text（宿主机 OS·架构） · 🕐 #db-server-uptime-usage（MySQL 实例运行时长）
+// 注意：MySQL 是独立远程宿主机（非应用宿主机），纯 MySQL 协议只能拿到编译目标 OS/架构，
+//       真实 CPU 核数/内存/开机时间拿不到；版本号挪入 tooltip 避免徽章过宽。
 function updateDbServerBadge(data) {
     const badge = document.getElementById('db-server-badge');
     if (!badge) return;
+    const textEl = document.getElementById('db-server-badge-text');
     const s = data ? data.status : null;
     if (!s) {
         badge.className = 'badge warning';
-        badge.textContent = dbSrvT('monitor.status.unavailable', '不可用');
+        if (textEl) textEl.textContent = dbSrvT('monitor.status.unavailable', '不可用');
+        // 无快照：重置运行时长基准，停止按旧数据跳秒
+        dbUptimeBaseSeconds = 0;
+        dbUptimeBaseTs = 0;
+        const dbUEl = document.getElementById('db-server-uptime-usage');
+        if (dbUEl) dbUEl.textContent = '--';
         badge.title = (data && data.error) ? String(data.error) : '';
         return;
     }
@@ -7900,9 +7948,33 @@ function updateDbServerBadge(data) {
     if (pct !== null && pct >= 5) cls = 'error';
     else if (pct !== null && pct >= 1) cls = 'warning';
     badge.className = `badge ${cls}`;
-    badge.textContent = s.db_version || 'MySQL';
+
+    // 宿主机编译目标 OS·架构（纯 MySQL 协议可得，静态元数据不落库，后端从采集器内存缓存附带）：
+    // 形如 "Win64 · x86_64"。host_meta 缺失时回退到 status 旧字段（向后兼容）。
+    const meta = data.host_meta || {};
+    const osPart = meta.version_compile_os || s.version_compile_os || '';
+    const machPart = meta.version_compile_machine || s.version_compile_machine || '';
+    const hostInfo = [osPart, machPart].filter(Boolean).join(' · ');
+    if (textEl) textEl.textContent = hostInfo || (s.db_version || 'MySQL');
+
+    // MySQL 实例运行时长：校准基准（真正的每秒跳秒由 renderUptime 的 1s ticker 接管）
+    // 这样后端 10s 轮询返回一次基准，中间 9s 前端本地累加，秒数平滑增长不跳变
+    if (s.uptime_seconds != null) {
+        dbUptimeBaseSeconds = s.uptime_seconds;
+        dbUptimeBaseTs = Date.now();
+        // 立即渲染一次（不等下一秒 tick），避免首次加载时徽章短暂显示 --
+        const dbUEl = document.getElementById('db-server-uptime-usage');
+        if (dbUEl) dbUEl.textContent = formatUptime(dbUptimeBaseSeconds, true);
+    } else {
+        // 后端无数据：重置基准，停止按旧数据跳秒
+        dbUptimeBaseSeconds = 0;
+        dbUptimeBaseTs = 0;
+        const dbUEl = document.getElementById('db-server-uptime-usage');
+        if (dbUEl) dbUEl.textContent = '--';
+    }
     badge.title = [
-        // 不在 tooltip 展示实例 host:port（内网连接坐标不应随悬停/截图外泄）；版本号已直接显示在徽章文本中
+        // 版本号移入 tooltip（徽章空间有限）；不在 tooltip 展示实例 host:port（内网连接坐标不外泄）
+        s.db_version ? `MySQL ${s.db_version}` : '',
         `${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null
             ? dbSrvT('monitor.status.insufficient_sample_hint_with_conn', '样本不足（窗口新建 {n} / 阈值 20）').replace('{n}', dbSrvNum(s.connections_delta))
             : pct.toFixed(2) + '%'}`,

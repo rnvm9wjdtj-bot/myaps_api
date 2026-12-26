@@ -764,10 +764,20 @@ async def get_db_server_metrics_latest(
         status_obj = await get_latest_status()
         snapshot_id, digests = await list_latest_digests(safe_digest_limit)
         recent_slow = filter_recent_slow(digests, active_hours=safe_active_hours)
+        # 宿主机编译目标 OS/架构（静态元数据，不落库）：从采集器内存缓存附带，供前端徽章渲染
+        host_meta = {}
+        try:
+            from .background_checker import db_health_checker
+            collector = getattr(db_health_checker, "_server_metrics_collector", None)
+            if collector is not None:
+                host_meta = dict(collector._host_meta)
+        except Exception:
+            host_meta = {}
         return {
             "timestamp": time.time(),
             "active_hours": safe_active_hours,
             "status": status_to_dict(status_obj),
+            "host_meta": host_meta,
             "digest_snapshot_id": snapshot_id,
             "digests": digests,
             "recent_slow": recent_slow,

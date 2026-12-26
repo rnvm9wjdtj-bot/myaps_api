@@ -309,6 +309,36 @@ body {
     font-size: 12px;
 }
 
+/* MySQL 服务端实例徽标：与 resource-badge 同款的「版本文本 · 🕐 运行时长」结构 */
+#db-server-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+}
+
+#db-server-badge-text {
+    font-family: var(--mono-font);
+    font-size: 12px;
+}
+
+#db-server-badge .db-server-uptime {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 12px;
+    font-family: var(--mono-font);
+    color: inherit;
+}
+
+#db-server-badge .db-server-uptime-icon {
+    font-size: 12px;
+}
+
+/* 离线态隐藏 MySQL 实例运行时长 —— 该数据依赖后端实时采集，断连时已过时 */
+body.is-offline #db-server-badge #db-server-uptime {
+    display: none;
+}
+
 /* 指标网格 */
 .metrics-grid {
     display: grid;

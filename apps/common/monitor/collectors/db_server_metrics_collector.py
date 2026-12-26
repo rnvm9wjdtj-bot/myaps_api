@@ -260,6 +260,14 @@ class DbServerMetricsCollector:
 
         self.managed_schemas = frozenset(s.strip() for s in MYAPS_DBSET_LIST if s and s.strip())
 
+        # 实例静态元数据缓存（不落库）：@@version_compile_os / @@version_compile_machine
+        # 纯 MySQL 协议能拿到的宿主机编译目标 OS 与架构，值在实例生命周期内不变。
+        # 不进时序快照表（避免每 60s 冗余同一值），仅在 API 响应时附带给前端徽章渲染。
+        self._host_meta: Dict[str, Optional[str]] = {
+            "version_compile_os": None,
+            "version_compile_machine": None,
+        }
+
     # ---------- 连接 ----------
 
     def _get_manager(self):
@@ -289,8 +297,11 @@ class DbServerMetricsCollector:
 
     async def _fetch_variables(self, manager) -> Dict[str, Any]:
         # 注意：Uptime 不是系统变量（无 @@Uptime），它从 SHOW GLOBAL STATUS 的 Uptime 取值
+        # version_compile_os / version_compile_machine 用于徽章展示 MySQL 宿主机编译目标 OS 与架构
+        # （这是纯 MySQL 协议能拿到的宿主机信息，真实 CPU 核数/内存/开机时间需另开通道）
         sql = (
             "SELECT VERSION() AS db_version, @@hostname AS instance_host, @@port AS instance_port, "
+            "@@version_compile_os AS version_compile_os, @@version_compile_machine AS version_compile_machine, "
             "@@innodb_buffer_pool_size AS bp_size, @@innodb_page_size AS page_size, "
             "@@max_connections AS max_connections, @@long_query_time AS long_query_time"
         )
@@ -439,6 +450,11 @@ class DbServerMetricsCollector:
         bp_size = _to_int(variables.get("bp_size"))
         # 页大小取实例实际配置（innodb_page_size 可为 4K/8K/16K/32K/64K），不得硬编码 16K
         page_size = _to_int(variables.get("page_size"))
+        # 静态元数据（编译目标 OS/架构）：只更新内存缓存，不落库。
+        # 这些值实例生命周期内不变，塞时序快照表会导致每 60s 冗余同一行。
+        self._host_meta["version_compile_os"] = variables.get("version_compile_os")
+        self._host_meta["version_compile_machine"] = variables.get("version_compile_machine")
+
         snapshot_fields: Dict[str, Any] = {
             "timestamp": sample_dt,
             "instance_host": variables.get("instance_host"),

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n-page-title="page.title">MyAPI 系统监控面板</title>
     <link rel="icon" type="image/svg+xml" href="/static/monitor/favicon.svg">
-    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261225-trigger17">
+    <link rel="stylesheet" href="/static/monitor/css/monitor.css?v=20261226-dbsrvmono1">
     <link rel="stylesheet" href="/static/monitor/lib/prism.min.css">
     <script src="/static/monitor/lib/chart.min.js"></script>
     <script src="/static/monitor/lib/prism.min.js"></script>
@@ -442,7 +442,13 @@
             <section class="card full-width" id="db-server-metrics-card">
                 <div class="card-header">
                     <h2 data-i18n="monitor.card.db_server_metrics">MySQL 服务端指标（实例级）</h2>
-                    <span class="badge" id="db-server-badge" data-i18n="monitor.status.checking">检查中</span>
+                    <span class="badge" id="db-server-badge">
+                        <span id="db-server-badge-text" data-i18n="monitor.status.checking">检查中</span>
+                        <span id="db-server-uptime" class="db-server-uptime" data-i18n-title="monitor.metric.uptime" title="运行时长">
+                            <span class="db-server-uptime-icon">🕐</span>
+                            <span id="db-server-uptime-usage">--</span>
+                        </span>
+                    </span>
                     <div class="db-server-tools">
                         <select id="db-server-hours" class="db-server-hours-select" title="趋势时间范围">
                             <option value="1" data-i18n="monitor.range.1h">近1小时</option>
@@ -1043,6 +1049,6 @@
     </div>
 
     <script src="/static/monitor/js/om-auth.js?v=20261225-trigger1"></script>
-    <script src="/static/monitor/js/monitor.js?v=20261225-trigger19"></script>
+    <script src="/static/monitor/js/monitor.js?v=20261226-hostmeta1"></script>
 </body>
 </html>
