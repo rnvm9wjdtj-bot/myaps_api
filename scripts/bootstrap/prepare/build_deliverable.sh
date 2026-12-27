@@ -31,6 +31,8 @@ VER="${VER:-${GIT_REF}}"                     # 交付包版本号，默认跟 gi
 DRY_RUN="${DRY_RUN:-0}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 WITH_KUMA="${WITH_KUMA:-1}"                  # 0 则不投递监控面板（客户不装则省 ~200MB）
+# 追加给 docker build 的参数（准备机在墙内时 apt/PyPI 走官方源会卡死，见 README「准备机产包」）
+DOCKER_BUILD_ARGS="${DOCKER_BUILD_ARGS:-}"
 
 # 镜像名必须与 compose 里的写法完全一致，改这里要同步改 docker-compose.yml
 APP_IMAGE_REPO="${APP_IMAGE_REPO:-gitea.chaoge.xyz/chaoge/myaps-api}"
@@ -109,9 +111,11 @@ step_build_image() {
     fi
     if [ "${ARCH}" = "aarch64" ]; then
         # buildx 交叉构建必须 --load，否则镜像只留在 build cache 里，docker save 拿不到
-        run docker buildx build --platform "${PLATFORM}" --load -t "${APP_IMAGE}" .
+        # shellcheck disable=SC2086  # DOCKER_BUILD_ARGS 是按空格拆分的参数列表，不能整体加引号
+        run docker buildx build --platform "${PLATFORM}" --load ${DOCKER_BUILD_ARGS} -t "${APP_IMAGE}" .
     else
-        run docker build --platform "${PLATFORM}" -t "${APP_IMAGE}" .
+        # shellcheck disable=SC2086
+        run docker build --platform "${PLATFORM}" ${DOCKER_BUILD_ARGS} -t "${APP_IMAGE}" .
     fi
     _assert_platform "${APP_IMAGE}" "${PLATFORM}"
 }

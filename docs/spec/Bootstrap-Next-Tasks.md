@@ -88,7 +88,7 @@ bash scripts/bootstrap/selftest/sandbox_selftest.sh run     # 期望末尾 assem
 
 ### 2.1 环境清单
 
-准备机（需外网与工具链；**本开发机当前无外网**，可行的降级路径见 §2.2.1）：
+准备机（需外网与工具链；**本开发机实测可行**，结论见 §2.2.1）：
 
 - docker（含 compose v2 插件）、git、tar、sha256sum；磁盘余量 ≥ 15GB（真 app 镜像 + 4 个 tar + 交付包会到 GB 级）。
 - 本机已能 `docker build` 本仓 `Dockerfile`（若近期改过 `requirements.txt`，先确认镜像能构建）。
@@ -125,25 +125,29 @@ TENANT=<真实租户>        ARCH=x86_64        bash scripts/bootstrap/prepare/b
 
 #### 2.2.1 本开发机的实测结论（2026-12-27，下次别再重新探一遍）
 
-结论：**能产包，但只能复用已有镜像，不能从零构建**；而且本机**不能当客户机做装配实测**。
+结论：**可以从零真产包**（有 registry mirror，P1 构建可成）；但本机**不能当客户机做装配实测**（缺 compose V2 插件）。
 
 | 探测项 | 结果 |
 | :--- | :--- |
 | `uname -m` / daemon `Architecture` | 均 `x86_64` → 产 amd64 无交叉问题 |
-| Docker Hub | ❌ 不可达（`docker manifest inspect python:3.12-slim` 超时）；而 `Dockerfile` 的 `ARG PYTHON_IMAGE=python:3.12-slim` 本地也没有 → **P1 真构建必败** |
-| 可用内存 | ❌ 约 0.8GB → 即便有网，`pip install -r requirements.txt`（pandas 等）极易 OOM |
+| 外网 | ✅ 但**只能走国内镜像**。`deb.debian.org`/`files.pythonhosted.org` 名义上 443 可达（宿主 `/dev/tcp` 探活通过），实际 apt 拉包会 151 次 `Ign:` 重试后 `Unable to connect ... 退出码 100`，pip 则 `Read timed out`。Docker Hub 走 daemon 配置的 registry mirror `https://docker.1panel.live/`，pull 正常。⚠️ **别用 `docker manifest inspect` 判能否联网**——它不走 mirror，超时不等于拉不下来 |
+| 构建可行姿势 | ✅ 已验证：`DOCKER_BUILD_ARGS='--build-arg USE_ALIYUN_MIRROR=true --build-arg PIP_EXTRA_ARGS=-ihttps://mirrors.aliyun.com/pypi/simple/'`。aliyun apt 装 55 个包只用 55s（官方源 25min 未完成），aliyun PyPI 可用。不开关时 P1 在墙内必定失败 |
+| 可用内存 | ✅ 实测约 1.6~1.8GB available（不是早期记的 0.8GB），pip install 已真跑过一轮未 OOM |
 | 磁盘 | ✅ 约 21GB 可用（包约 1.2GB） |
 | `docker compose` V2 插件 | ❌ 未装（只有 standalone `/usr/local/bin/docker-compose`）→ 按 §2.1 的硬前提，**本机跑 `assemble.sh` 会在 S0 中止** |
-| 本地镜像 | ✅ app `gitea.chaoge.xyz/chaoge/myaps-api:b29af42`（757MB，`linux/amd64`，即 `origin/master`）、`redis:7-alpine`、`postgres:16-alpine`；❌ 无 uptime-kuma |
+| 本地镜像 | ✅ app `gitea.chaoge.xyz/chaoge/myaps-api:183118b`（833MB）、`:b29af42`（757MB，即 `origin/master`）、`redis:7-alpine`、`postgres:16-alpine`、`python:3.12-slim`、`uptime-kuma:1.23.13`，均 `linux/amd64` |
 
-因此本机可用的只有一条路（已跑过 DRY_RUN 编排验证）：
+**已知的本机产包坑（真跑一次才暴露）**：仓库根下的 `volumes/postgres/` 是 postgres initdb 后的 `drwx------ uid=70`，而 **docker build 的 context 由 CLI 客户端进程（当前普通用户）打包**，`.dockerignore` 若没排除 `volumes/`，`docker build` 会在 `checking context` 阶段直接 `can't stat '/data/opt/myaps_api/volumes/postgres'` 失败。这跟 rootless 无关（本机 `Docker Root Dir=/var/lib/docker`）。已修：`.dockerignore` 现排除 `volumes/`、`dist/`、`/pkg/`、`storage/dead_letter/`、`storage/event_buffer/`。**以后新增宿主侧运行期目录都要同步登记 `.dockerignore`**，否则准备机换个租户/换台机器就产不出包。
+
+产包命令（本机已验证可用，不 SKIP_BUILD）：
 
 ```bash
-TENANT=ZEST ARCH=x86_64 SKIP_BUILD=1 WITH_KUMA=0 \
-    bash scripts/bootstrap/prepare/build_deliverable.sh b29af42
+TENANT=ZEST ARCH=x86_64 OUT_DIR=<项目根> \
+DOCKER_BUILD_ARGS='--build-arg USE_ALIYUN_MIRROR=true --build-arg PIP_EXTRA_ARGS=-ihttps://mirrors.aliyun.com/pypi/simple/' \
+    bash scripts/bootstrap/prepare/build_deliverable.sh <git-ref>
 ```
 
-- **ref 只能写 `b29af42`**：写一个没构建过的 sha 会让 SKIP_BUILD 分支的 `docker image inspect` 不命中，回落到 `docker build` → 无网失败。
+- `SKIP_BUILD=1 WITH_KUMA=0` 那条降级路径仍然合法（换租户/改 boot.env 时复用镜像，秒级出包），但**它只会产出 `b29af42` 那个旧镜像**——`git diff b29af42 HEAD` 里有 `static/lib/i18n/*.js`、`static/monitor/history-logs.html` 这类进镜像的文件，要测最新代码就必须真构建。
 - `WITH_KUMA=0` 合法：compose 里 `app` 的 `depends_on` 只有 `redis postgres`，所以 S0 `_pf_image_names` 对集合外的 uptime-kuma 只告警，S4 按 manifest 有无决定起不起。
 - 真正的装配（T1）必须在**装了 compose V2 插件**的目标机/客户机上进行，本机只能负责产包与取证。
 

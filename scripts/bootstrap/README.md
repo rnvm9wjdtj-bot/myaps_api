@@ -36,10 +36,22 @@ TENANT=ZEST ARCH=x86_64        bash scripts/bootstrap/prepare/build_deliverable.
 | `ARCH` | `x86_64` | `x86_64`→`linux/amd64`；`aarch64`→`linux/arm64`（走 `buildx --load`） |
 | 位置参数 / `GIT_REF` | `git rev-parse --short HEAD` | **仅作镜像 tag 与 manifest 的 `git_head`，不会 checkout**；构建内容 = 当前工作目录。位置参数优先 |
 | `VER` | =`GIT_REF` | 交付包版本号（进 manifest `[package].ver` 与包名） |
+| `OUT_DIR` | `<项目根>/dist` | 产出目录；`inbox/` 与最终 tar.gz 都落在它下面 |
 | `SKIP_BUILD` | `0` | `1`=复用本机已构建镜像，只重出 tar（换租户/改 boot.env 时用） |
 | `WITH_KUMA` | `1` | `0`=不投 uptime-kuma 镜像（省 ~200MB），装配器据此跳过该服务 |
 | `DRY_RUN` | `0` | `1`=只打印命令、不写任何文件 |
 | `APP_IMAGE_REPO` / `REDIS_IMAGE` / `POSTGRES_IMAGE` / `KUMA_IMAGE` / `HOST_OS` | 见脚本头 | **改动必须同步 `docker-compose.yml`**，否则 S0 `_pf_image_names` 直接中止 |
+| `DOCKER_BUILD_ARGS` | 空 | 追加给 `docker build` 的参数，用于切换国内源（见下） |
+
+**墙内准备机必读**：`Dockerfile` 的 `USE_ALIYUN_MIRROR` 和 `PIP_EXTRA_ARGS` 默认关（保持官方源行为），而实测直连 `deb.debian.org` 会大量 `Ign:` 重试直到 `Unable to connect` 退出码 100，`files.pythonhosted.org` 则直接读超时。所以国内准备机要显式传：
+
+```bash
+TENANT=ZEST ARCH=x86_64 \
+DOCKER_BUILD_ARGS='--build-arg USE_ALIYUN_MIRROR=true --build-arg PIP_EXTRA_ARGS=-ihttps://mirrors.aliyun.com/pypi/simple/' \
+    bash scripts/bootstrap/prepare/build_deliverable.sh
+```
+
+（`PIP_EXTRA_ARGS` 含空格时写成 `-i<url>` 一整串，避开未加引号变量的拆分问题。两个 build-arg 在 builder 与运行阶段都生效；`USE_ALIYUN_MIRROR` 需要在每个阶段各自声明一次 `ARG`，因为 ARG 不跨阶段继承。）
 
 依赖：准备机需要 `docker`、`git`、`tar`、`sha256sum`。客户机不需要 Python/jq/yq/nc/lsof/ss，但**不是零外部命令**：装配器在宿主侧会用到 `tar`、`sha256sum`、`base64`、`df`、`awk`（Ubuntu Server 均自带）；若客户机是极简/国产化最小镜像，缺 `sha256sum` 或 `base64` 会让 S0 校验与 S6 生成口令直接失败。
 

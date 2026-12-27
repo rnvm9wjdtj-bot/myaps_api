@@ -36,6 +36,16 @@ logs/
 # Local storage (运行时生成)
 storage/*.sqlite3
 storage/binlog_position.json
+storage/dead_letter/
+storage/event_buffer/
+
+# 中间件数据卷（宿主机运行期生成；postgres 目录是 0700/uid70，
+# 非 root 的 docker CLI 在本地打包 build context 时会 can't stat 而直接使 build 失败）
+volumes/
+
+# 产包暂存与产物（GB 级 tar，绝不能进构建上下文）
+dist/
+/pkg/
 
 # Project files with sensitive data
 project_files/**/dev.json

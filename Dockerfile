@@ -8,6 +8,7 @@ ARG PYTHON_IMAGE=python:3.12-slim
 FROM ${PYTHON_IMAGE} AS builder
 
 ARG USE_ALIYUN_MIRROR=false
+ARG PIP_EXTRA_ARGS=""          # 传给 pip 的额外参数，如 -i https://mirrors.aliyun.com/pypi/simple/
 RUN if [ "$USE_ALIYUN_MIRROR" = "true" ]; then \
     sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
     sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list 2>/dev/null || true; \
@@ -24,15 +25,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 
 # 按 requirements.txt 安装依赖（版本 pin 在 requirements.txt 中统一管理）
-RUN pip install --no-cache-dir --user -r requirements.txt
+# PIP_EXTRA_ARGS 默认空，不改变原有行为；准备机无外网/PyPI 慢时用它切国内源
+RUN pip install --no-cache-dir --user -r requirements.txt ${PIP_EXTRA_ARGS}
 
 # 运行阶段
 FROM ${PYTHON_IMAGE}
 
+# ARG 不跨阶段继承，第二个阶段必须重新声明，否则下面的 apt 依旧走官方源
+ARG USE_ALIYUN_MIRROR=false
+
 WORKDIR /app
 
 # === 改动 1: apt 链补 gnupg（docker GPG key 导入需要）===
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN if [ "$USE_ALIYUN_MIRROR" = "true" ]; then \
+    sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
+    sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list 2>/dev/null || true; \
+fi \
+&& apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
     libmariadb3 \
     curl \
