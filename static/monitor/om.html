@@ -1213,6 +1213,9 @@
             { step: 'finished',      label: '完成',                   from: 85, to: 100},
         ];
         let _deployStepCtx = null;  // { step, from, to, startedAt, basePercent }
+        // 部署启动前记录的旧进程启动时间戳。pollHealth 探到 /health 200 后校验：
+        // 跨宽限期（20 次轮询 ≈40s）仍读到同时间戳 = 旧进程/旧容器还活着 = 重建失败。
+        let _deployExpectedProcessStart = null;
 
         function _stepRangeFor(label) {
             for (const s of _DEPLOY_STEPS_PROFILE) {
@@ -1294,7 +1297,8 @@
                         showDeployResult(d.success, d.success
                             ? (warns ? `✅ 部署完成（${warns}）` : '✅ 部署完成')
                             : `❌ ${d.error}`);
-                        if (d.success) pollHealth(d.restarted !== false);
+                        if (d.success) pollHealth(d.restarted !== false,
+                            d.restarted !== false ? _deployExpectedProcessStart : null);
                     }
                 } catch (e) {
                     // 轮询失败（服务重启中），继续等
@@ -1311,6 +1315,14 @@
             if (!confirm(`确认拉取镜像 "${tag}" 并重建容器？`)) return;
 
             openDeployModal();
+            // 拉取前记录旧进程时间戳：与其他部署入口统一（否则全局残留上次部署的
+            // 陈旧基线，本次重建失败时探到的时间戳 ≠ 陈旧基线 → 误判新进程）
+            _deployExpectedProcessStart = null;
+            try {
+                const curResp = await omFetch(`${API_BASE}/deploy/current`);
+                const curData = await curResp.json();
+                if (curData.success && curData.data) _deployExpectedProcessStart = curData.data.process_started_at;
+            } catch (e) { /* 读取失败不阻断部署，校验退化为不校验 */ }
             try {
                 const resp = await omFetch(`${API_BASE}/deploy/docker`, {
                     method: 'POST',
@@ -1350,6 +1362,16 @@
             if (!confirm(`确认上传镜像包 "${file.name}" 并重建容器？`)) return;
 
             openDeployModal();
+            // 上传前先记录旧进程的 process_started_at（响应可能发不回来，
+            // 不能依赖响应体里的 process_started_at_before）。两条路径都复用此值：
+            //   - 进度轮询读 done=True → pollHealth(d.restarted !== false, expected)
+            //   - 网络中断（旧容器被 stop）→ handleDeployNetworkError → pollHealth(false, expected)
+            _deployExpectedProcessStart = null;
+            try {
+                const curResp = await omFetch(`${API_BASE}/deploy/current`);
+                const curData = await curResp.json();
+                if (curData.success && curData.data) _deployExpectedProcessStart = curData.data.process_started_at;
+            } catch (e) { /* 读取失败不阻断部署，校验退化为不校验 */ }
             try {
                 const resp = await omFetch(url, {
                     method: 'POST',
@@ -1433,6 +1455,14 @@
             if (!confirm('确认原地重启服务？\nDocker 环境将销毁重建容器（使 .env 新配置生效），非 Docker 环境将由守护进程拉起。\n（不会更新代码与镜像）')) return;
 
             openDeployModal();
+            // 重启前记录旧进程时间戳：Docker 场景走旁路容器重建，若重建失败旧容器
+            // 会一直应答 /health，pollHealth 跨宽限期仍探到旧时间戳时报真失败
+            _deployExpectedProcessStart = null;
+            try {
+                const curResp = await omFetch(`${API_BASE}/deploy/current`);
+                const curData = await curResp.json();
+                if (curData.success && curData.data) _deployExpectedProcessStart = curData.data.process_started_at;
+            } catch (e) { /* 读取失败不阻断重启，校验退化为不校验 */ }
             try {
                 const resp = await omFetch(`${API_BASE}/restart`, {
                     method: 'POST',
@@ -1452,8 +1482,9 @@
                     showDeployResult(false, `❌ ${msg}`);
                     return;
                 }
-                // 200 已返回：进程将在 0.5s 后退出，由 pollHealth 等待服务恢复并推进模态框终态
-                pollHealth();
+                // 200 已返回：进程将在 0.5s 后退出（非 Docker）或被旁路容器 stop（Docker），
+                // 由 pollHealth 等待服务恢复并推进模态框终态；expected 用于校验重启真的发生了
+                pollHealth(true, _deployExpectedProcessStart);
             } catch (e) {
                 // omFetch 对 401 会弹出登录遮罩并抛出 unauthorized，此处翻译为可读文案
                 // 网络中断（进程退出时响应流未发回）走兜底探活，不直接判死
@@ -1468,14 +1499,16 @@
 
         // 轮询健康检查，确认服务重启完成
         // 注意：重启后后端内存进度状态已丢失（进程重启），模态框终态由本函数主动推送
-        // expectedProcessStart：bundle 上传前的进程启动时间戳。传入时，探到 /health 200 后
+        // expectedProcessStart：部署启动前记录的旧进程启动时间戳。传入时，探到 /health 200 后
         //   会调 /deploy/current 校验进程是否真的重启了：
-        //   - 401（旧 token 失效）= 新进程 = nssm restart 成功
-        //   - 200 + process_started_at == expected = 旧进程还活着 = nssm restart 失败 → 报真失败
-        //     注意：必须跨过宽限期（20 次轮询 ≈40s）才能下此结论——nssm restart 的 STOP
-        //     阶段含 10-30s 优雅退出，此窗口内旧进程可能仍在应答 /health，探到同时间戳
-        //     ≠ restart 失败（见 maxAttempts 上方注释）。restart 真失败时旧进程会一直
-        //     应答，40s 后照样报真失败；正常重启则探测要么连接失败要么命中新进程。
+        //   - 401（旧 token 失效）= 新进程 = 重启成功（bundle 的 nssm restart / tar 的容器重建）
+        //   - 200 + process_started_at == expected = 旧进程/旧容器还活着：
+        //     宽限期内 = 优雅退出/重建进行中，继续轮询等待（不推 100% 成功）；
+        //     跨宽限期（20 次轮询 ≈40s）仍如此 = 重启失败 → 报真失败
+        //     注意：优雅退出阶段旧进程可能仍在应答 /health（nssm STOP 含 10-30s
+        //     优雅退出、docker 重建时旁路容器启动 + compose up 需数秒），探到同
+        //     时间戳 ≠ 重启失败。重启真失败时旧进程会一直应答，40s 后照样报
+        //     真失败；正常重启则探测要么连接失败要么命中新进程。
         const _RESTART_CHECK_GRACE = 20;
         async function pollHealth(processRestarted = true, expectedProcessStart = null) {
             showDeployResult(true, '⏳ 等待服务恢复…', 'pending');
@@ -1492,29 +1525,38 @@
                 try {
                     const resp = await fetch(`${API_BASE}/health`, { method: 'GET' });
                     if (resp.ok) {
-                        // 校验进程是否真的重启了（仅 bundle 场景传 expectedProcessStart）
+                        // 校验进程是否真的重启了（部署/重启场景传 expectedProcessStart）
                         if (expectedProcessStart !== null) {
+                            let oldProcessAlive = false;
                             try {
                                 const curResp = await omFetch(`${API_BASE}/deploy/current`);
                                 const curData = await curResp.json();
-                                // 200 + 进程启动时间没变：跨过宽限期仍探到旧进程才判定
-                                // nssm restart 失败（宽限期内探到 = STOP 优雅退出中，继续等）
-                                if (attempts >= _RESTART_CHECK_GRACE &&
-                                    curData.success && curData.data &&
-                                    Math.abs(curData.data.process_started_at - expectedProcessStart) < 1) {
+                                // 200 + 进程启动时间没变 = 旧进程/旧容器仍在应答
+                                oldProcessAlive = !!(curData.success && curData.data &&
+                                    Math.abs(curData.data.process_started_at - expectedProcessStart) < 1);
+                            } catch (e) {
+                                // 401 = 旧 token 失效 = 新进程刚起来 = 重启成功，放行
+                            }
+                            if (oldProcessAlive) {
+                                if (attempts >= _RESTART_CHECK_GRACE) {
+                                    // 跨过宽限期仍探到旧进程：优雅退出最长 30s 已过，
+                                    // 重启/重建确实没执行 → 报真失败
                                     clearInterval(interval);
                                     const bar = document.getElementById('deploy-modal-bar');
                                     bar.classList.add('error');
                                     document.getElementById('deploy-modal-step').textContent = '❌ 服务未重启';
                                     document.getElementById('deploy-modal-percent').textContent = '95%';
                                     document.getElementById('deploy-modal-close').style.display = '';
-                                    showDeployResult(false, '❌ 代码已对齐但服务未重启（nssm restart 失败），请手动重启');
+                                    showDeployResult(false, '❌ 代码/镜像已更新但服务未重启（nssm restart 或容器重建失败），请手动重启');
                                     return;
                                 }
-                                // 200 + process_started_at 变了 = 新进程（少见，token 还没失效）
-                            } catch (e) {
-                                // 401 = 旧 token 失效 = 新进程刚起来 = nssm restart 成功，继续推 100%
+                                // 宽限期内探到旧进程：优雅退出/容器重建进行中，
+                                // 本轮放行继续轮询——绝不能推 100% 成功，否则校验形同虚设
+                                // （docker 重建时旁路容器启动 + compose up 需数秒，旧容器
+                                // 在此期间持续应答 /health；nssm STOP 优雅退出同理）
+                                return;
                             }
+                            // 200 + process_started_at 变了 = 新进程 → 放行推 100%
                         }
                         clearInterval(interval);
                         // 服务已恢复：主动把模态框推到 100% 完成
@@ -1570,7 +1612,7 @@
             }
             // 网络中断：保留模态框，走探活逻辑（pending 中性样式，非成功态）
             showDeployResult(true, '⏳ 部署请求中断，正在确认服务状态…', 'pending');
-            pollHealth();
+            pollHealth(false, _deployExpectedProcessStart);
         }
 
         // 启动：有有效 token 直接进入，否则弹登录遮罩

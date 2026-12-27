@@ -4171,6 +4171,9 @@ async def deploy_docker_tar(request: Request):
         "success": True,
         "auto_available": True,
         "message": f"镜像已加载 ({image})，容器正在重建...",
-        "data": {"new_image": image},
+        "data": {
+            "new_image": image,
+            "process_started_at_before": _PROCESS_STARTED_AT,
+        },
     }
 
