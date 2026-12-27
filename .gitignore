@@ -14,7 +14,8 @@ dist/
 *.egg-info/
 
 # IDE directories and files
-.trae/
+.trae/*
+!.trae/skills/
 .vscode/
 .idea/
 .arts/
