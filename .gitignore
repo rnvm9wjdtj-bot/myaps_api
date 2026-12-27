@@ -105,6 +105,8 @@ storage/
 # S10 交接后 inbox 改名，以及沙箱自检的项目根副本
 /inbox.done-*/
 /.bs_sandbox/
+# 交付包产物（OUT_DIR 指到项目根时落在仓库根，GB 级，绝不入库）
+/myaps-bootstrap-*.tar.gz
 
 
 # 只忽略根目录下的 migrations（通常是 Alembic/Tortoise 自动生成的迁移文件）

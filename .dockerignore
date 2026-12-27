@@ -46,6 +46,7 @@ volumes/
 # 产包暂存与产物（GB 级 tar，绝不能进构建上下文）
 dist/
 /pkg/
+/myaps-bootstrap-*.tar.gz
 
 # Project files with sensitive data
 project_files/**/dev.json
