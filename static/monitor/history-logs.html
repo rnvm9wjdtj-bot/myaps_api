@@ -618,7 +618,7 @@
             text-align: center;
         }
         
-        /* 接收请求表格列宽 - 8列：序号、时间、方法、端点、状态码、响应时间、客户端IP、操作 */
+        /* 接收请求表格列宽 - 8列：序号、入站时间、方法、端点、状态码、响应时间、客户端IP、操作 */
         #http-results-table th:nth-child(1),
         #http-results-table td:nth-child(1) {
             width: 45px;
@@ -626,7 +626,7 @@
         }
         #http-results-table th:nth-child(2),
         #http-results-table td:nth-child(2) {
-            width: 80px;
+            width: 90px;
         }
         #http-results-table th:nth-child(3),
         #http-results-table td:nth-child(3) {
@@ -646,22 +646,23 @@
         }
         #http-results-table th:nth-child(6),
         #http-results-table td:nth-child(6) {
-            width: 80px;
+            width: 60px;
             text-align: right;
             font-family: var(--font-mono);
         }
         #http-results-table th:nth-child(7),
         #http-results-table td:nth-child(7) {
             width: 110px;
+            text-align: right;
             font-family: var(--font-mono);
         }
         #http-results-table th:nth-child(8),
         #http-results-table td:nth-child(8) {
-            width: 200px;
+            width: 100px;
             text-align: center;
         }
         
-        /* 发送请求表格列宽 - 9列：序号、时间、发送时间、方法、URL、状态码、响应时间、模块、操作 */
+        /* 发送请求表格列宽 - 9列：序号、记录时间、入站时间、方法、URL、状态码、响应时间、模块、操作 */
         #outbound-results-table th:nth-child(1),
         #outbound-results-table td:nth-child(1) {
             width: 45px;
@@ -669,11 +670,11 @@
         }
         #outbound-results-table th:nth-child(2),
         #outbound-results-table td:nth-child(2) {
-            width: 80px;
+            width: 100px;
         }
         #outbound-results-table th:nth-child(3),
         #outbound-results-table td:nth-child(3) {
-            width: 80px;
+            width: 100px;
             font-family: var(--font-mono);
         }
         #outbound-results-table th:nth-child(4),
@@ -695,7 +696,7 @@
         #outbound-results-table th:nth-child(7),
         #outbound-results-table td:nth-child(7) {
             width: 60px;
-            text-align: center;
+            text-align: right;
             font-family: var(--font-mono);
         }
         #outbound-results-table th:nth-child(8),
@@ -705,8 +706,13 @@
         }
         #outbound-results-table th:nth-child(9),
         #outbound-results-table td:nth-child(9) {
-            width: 200px;
+            width: 120px;
             text-align: center;
+        }
+        /* 慢请求（>=1000ms）响应时间标红 */
+        .duration-slow {
+            color: #f5222d;
+            font-weight: 600;
         }
          .no-data {
             text-align: center;
@@ -1026,7 +1032,7 @@
                     <thead>
                         <tr>
                             <th data-i18n="monitor.col.index">序号</th>
-                            <th data-i18n="monitor.col.time">时间</th>
+                            <th data-i18n="monitor.col.inbound_time">入站时间</th>
                             <th data-i18n="monitor.col.method">方法</th>
                             <th data-i18n="monitor.col.path">端点</th>
                             <th data-i18n="monitor.col.status_code">状态码</th>
@@ -1079,8 +1085,8 @@
                     <thead>
                         <tr>
                             <th data-i18n="monitor.col.index">序号</th>
-                            <th data-i18n="monitor.col.time">时间</th>
-                            <th data-i18n="monitor.col.request_time">发送时间</th>
+                            <th data-i18n="monitor.col.record_time">记录时间</th>
+                            <th data-i18n="monitor.col.inbound_time">入站时间</th>
                             <th data-i18n="monitor.col.method">方法</th>
                             <th data-i18n="monitor.col.URL">URL</th>
                             <th data-i18n="monitor.col.status_code">状态码</th>
@@ -1130,7 +1136,7 @@
                            style="width:300px;"
                            placeholder="yyyyMMdd-xxxxxxxx" data-i18n-ph="monitor.trace.input_placeholder">
                     <button class="btn btn-primary btn-sm" onclick="loadTraceTimeline()" data-i18n="monitor.trace.view">🔗 查看此链路</button>
-                    <button class="btn btn-outline-secondary btn-sm" id="trace-back-btn" style="display:none;" onclick="backToGlobalTimeline()" data-i18n="monitor.trace.back">← 返回全局时间线</button>
+                    <button class="btn btn-outline-secondary btn-sm" id="trace-back-btn" style="display:none;" onclick="backToGlobalTimeline()" data-i18n="monitor.trace.back">← 返回全局链路</button>
                     <span id="trace-current-label" class="text-muted" style="font-size:12px;font-family:monospace;"></span>
                 </div>
                 <div class="timeline-container" id="timeline-container">
@@ -1733,9 +1739,9 @@
         // 渲染操作列里的「时间线」按钮：有 trace_id 可点击，无则置灰
         function renderTraceButton(traceId) {
             if (!traceId) {
-                return `<button class="action-btn" disabled title="该记录无链路ID" style="opacity:0.4;cursor:not-allowed;">时间线</button>`;
+                return `<button class="action-btn" disabled title="该记录无链路ID" style="opacity:0.4;cursor:not-allowed;">链路</button>`;
             }
-            return `<button class="action-btn" onclick="jumpToTrace('${traceId}')" title="${traceId}">时间线</button>`;
+            return `<button class="action-btn" onclick="jumpToTrace('${traceId}')" title="${traceId}">链路</button>`;
         }
 
         // 从任意表格行点击 trace_id 跳转到链路时间线
@@ -2508,8 +2514,9 @@
                 const statusClass = req.status_code >= 400 ? 'error' : (req.status_code >= 300 ? 'warning' : 'success');
                 const time = formatDateTime(req.timestamp);
                 const duration = req.duration ? req.duration.toFixed(2) + 'ms' : '-';
+                const durationClass = req.duration && req.duration >= 1000 ? 'duration-slow' : '';
                 const timestamp = new Date(req.timestamp).getTime();
-                
+
                 return `
                     <tr data-timestamp="${timestamp}">
                         <td>${index + 1}</td>
@@ -2517,7 +2524,7 @@
                         <td><span class="api-method ${methodClass}">${req.method}</span></td>
                         <td class="font-mono" style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${req.path || '-'}</td>
                         <td class="font-mono"><span class="api-status ${statusClass}">${req.status_code || '-'}</span></td>
-                        <td class="font-mono">${duration}</td>
+                        <td class="font-mono ${durationClass}">${duration}</td>
                         <td class="font-mono">${req.client_ip || '-'}</td>
                         <td>
                             <button class="action-btn" onclick="showHistoryHttpDetail(${index}, this)">详情</button>
@@ -2547,8 +2554,9 @@
                 const time = formatDateTime(req.timestamp);
                 const requestTime = formatDateTime(req.request_timestamp);
                 const duration = req.duration ? req.duration.toFixed(2) + 'ms' : '-';
+                const durationClass = req.duration && req.duration >= 1000 ? 'duration-slow' : '';
                 const timestamp = new Date(req.timestamp).getTime();
-                
+
                 return `
                     <tr data-timestamp="${timestamp}">
                         <td>${index + 1}</td>
@@ -2557,7 +2565,7 @@
                         <td><span class="api-method ${methodClass}">${req.method}</span></td>
                         <td class="font-mono" style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${req.url || '-'}</td>
                         <td class="font-mono"><span class="api-status ${statusClass}">${req.status_code || '-'}</span></td>
-                        <td class="font-mono">${duration}</td>
+                        <td class="font-mono ${durationClass}">${duration}</td>
                         <td class="font-mono">${req.module || '-'}</td>
                         <td>
                             <button class="action-btn" onclick="showHistoryOutboundDetail(${index}, this)">详情</button>
@@ -2701,7 +2709,7 @@
     <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; width: 120px; color: #8c8c8c;">请求ID</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.id || '-')}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">时间戳</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${formatDateTime(detailData.timestamp)}</td></tr>
-        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">发送时间</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${formatDateTime(detailData.request_timestamp)}</td></tr>
+        <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">入站时间</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${formatDateTime(detailData.request_timestamp)}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求方法</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;"><span class="api-method ${(detailData.method || '').toLowerCase()}">${escapeCodeText(detailData.method || '-')}</span></td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">请求URL</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono">${escapeCodeText(detailData.url || '-')}</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e8e8e8; color: #8c8c8c;">状态码</td><td style="padding: 8px; border-bottom: 1px solid #e8e8e8;" class="font-mono api-status ${(detailData.status_code || 0) >= 400 ? 'error' : ((detailData.status_code || 0) >= 300 ? 'warning' : 'success')}">${detailData.status_code || '-'}</td></tr>
@@ -3019,7 +3027,7 @@ ${codeCss}
                 infoRows: `
                 <tr><td class="detail-label">请求ID</td><td class="detail-value">${escapeCodeText(d.id || '-')}</td></tr>
                 <tr><td class="detail-label">时间戳</td><td class="detail-value">${timestampDisplay}</td></tr>
-                <tr><td class="detail-label">发送时间</td><td class="detail-value">${requestTimeDisplay}</td></tr>
+                <tr><td class="detail-label">入站时间</td><td class="detail-value">${requestTimeDisplay}</td></tr>
                 <tr><td class="detail-label">请求方法</td><td class="detail-value">${escapeCodeText(d.method || '-')}</td></tr>
                 <tr><td class="detail-label">请求URL</td><td class="detail-value">${escapeCodeText(d.url || '-')}</td></tr>
                 <tr><td class="detail-label">状态码</td><td class="detail-value ${statusValueClass(d.status_code)}">${d.status_code || '-'}</td></tr>

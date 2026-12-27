@@ -228,7 +228,9 @@ window.__i18n_en_US__ = {
     // ============ Table Columns ============
     'monitor.col.index': '#',
     'monitor.col.time': 'Time',
-    'monitor.col.request_time': 'Send Time',
+    'monitor.col.inbound_time': 'Inbound Time',
+    'monitor.col.record_time': 'Record Time',
+
     'monitor.col.level': 'Level',
     'monitor.col.module': 'Module',
     'monitor.col.message': 'Message',
