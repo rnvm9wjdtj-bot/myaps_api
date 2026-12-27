@@ -100,6 +100,12 @@ project_files/**/remind.py
 storage/**
 storage/
 
+# 首次部署交付包解包目录（装配器运行时使用，不入库；模板文件在 scripts/bootstrap/inbox.example/）
+/inbox/
+# S10 交接后 inbox 改名，以及沙箱自检的项目根副本
+/inbox.done-*/
+/.bs_sandbox/
+
 
 # 只忽略根目录下的 migrations（通常是 Alembic/Tortoise 自动生成的迁移文件）
 /migrations/

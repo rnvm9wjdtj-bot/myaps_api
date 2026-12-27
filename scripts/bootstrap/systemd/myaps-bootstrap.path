@@ -1,0 +1,17 @@
+# systemd path unit —— Linux 无人值守触发器（spec §9）
+# 监听 inbox/manifest.in 出现，自动启动装配服务。
+# 安装（由 prepare 脚本或运维执行一次）：
+#   cp scripts/bootstrap/systemd/myaps-bootstrap.{path,service} /etc/systemd/system/
+#   sed -i 's#/opt/myaps_api#<实际部署目录>#' /etc/systemd/system/myaps-bootstrap.*
+#   systemctl daemon-reload && systemctl enable --now myaps-bootstrap.path
+# 未安装也可用现有 crond 兜底：DirectoryReady=1 时执行同一条装配命令。
+
+[Unit]
+Description=MyAPS API first-deploy bootstrap trigger
+
+[Path]
+PathExists=/opt/myaps_api/inbox/manifest.in
+Unit=myaps-bootstrap.service
+
+[Install]
+WantedBy=multi-user.target

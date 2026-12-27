@@ -1,0 +1,23 @@
+# systemd service unit —— 由 myaps-bootstrap.path 触发的一次性装配执行体（spec §9）
+# 失败重试：如需“每 10 分钟重试直到成功”，另建 myaps-bootstrap.timer 指向本 unit
+
+[Unit]
+Description=MyAPS API first-deploy assembler (one-shot)
+# 若客户机已用 myaps_app.service 托管 app 容器，需保证装配先于它，避免互相抢占
+# 处理方式：装配成功后写 storage/deploy_manifest.json，再由运维 enable myaps_app.service
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/myaps_api
+ExecStart=/opt/myaps_api/scripts/bootstrap/assemble.sh --unattended
+# 全部产出落既有目录，远程可见、无需新建日志体系
+StandardOutput=append:/opt/myaps_api/logs/first_boot.log
+StandardError=append:/opt/myaps_api/logs/first_boot.log
+TimeoutStartSec=1800
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

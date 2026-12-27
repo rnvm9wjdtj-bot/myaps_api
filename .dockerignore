@@ -25,6 +25,10 @@ Dockerfile
 docker-compose.yml
 .dockerignore
 
+# 首次部署自举（只在宿主机/准备机运行，容器内不需要装配器；inbox/ 是交付包解包目录）
+inbox/
+scripts/bootstrap/
+
 # Logs (运行时生成)
 logs/
 *.log

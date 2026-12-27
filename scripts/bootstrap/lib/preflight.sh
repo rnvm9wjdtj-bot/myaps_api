@@ -1,0 +1,872 @@
+#!/usr/bin/env bash
+# ============================================================
+# 首次部署前置自检（S0）
+# 判据表：docs/spec/First-Deploy-Bootstrap-Spec.md §7
+# 原则：S0 全程只读，任一断言不过即中止，不留任何副作用
+#
+# 被 assemble.sh 以 source 方式引入，勿直接执行。
+# 返回约定：0 = 通过；2 = 断言失败（中止）；3 = 该项尚未实现
+# 调用约定：上层必须写 `f || rc=$?` 接单——`set -e` 下裸调时，失败分支里的 _pf_fail 会直接终止脚本而非返回 2
+# ============================================================
+
+_pf_ok()   { printf '  \033[0;32m✓\033[0m %s\n' "$*"; }
+_pf_warn() { printf '  \033[0;33m!\033[0m %s\n' "$*"; }   # 告警不中止
+_pf_fail() { printf '  \033[0;31m✗\033[0m %s\n' "$*" >&2; return 2; }
+_pf_todo() { printf '  \033[0;36m…\033[0m %s（未实现）\n' "$*"; return 3; }
+
+# ------------------------------------------------------------
+# 解析助手（纯只读）。被 assemble.sh source，故路径变量从调用方继承
+# ------------------------------------------------------------
+: "${APP_ROOT:?preflight.sh 需在 assemble.sh 之后 source}"
+: "${INBOX_DIR:=${APP_ROOT}/inbox}"
+: "${MANIFEST_IN:=${INBOX_DIR}/manifest.in}"
+: "${ENV_FILE:=${APP_ROOT}/.env}"
+BOOT_ENV="${BOOT_ENV:-${INBOX_DIR}/boot.env}"
+COMPOSE_FILE="${COMPOSE_FILE:-${APP_ROOT}/docker-compose.yml}"
+
+# manifest.in 指定 section → "key<TAB>value"
+_manifest_section() {
+    local sec="${1:-image}"
+    [ -f "${MANIFEST_IN}" ] || return 1
+    awk -v want="${sec}" '
+        /\r/ { gsub(/\r/, "") }
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*\[/ {
+            h = $0; gsub(/[[:space:]]|\[|\]/, "", h); inseg = (h == want) ? 1 : 0; next
+        }
+        # 键允许路径形式（[files] 段是 images/xxx.tar），不能只限标识符
+        inseg && /^[[:space:]]*[A-Za-z0-9_./-]+[[:space:]]*=/ {
+            k = $0; gsub(/^[[:space:]]+/, "", k); sub(/[[:space:]]*=.*$/, "", k)
+            v = $0; sub(/^[^=]*=/, "", v); sub(/[[:space:]]*#.*$/, "", v)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+            printf "%s\t%s\n", k, v
+        }
+    ' "${MANIFEST_IN}"
+}
+# 取单值：_manifest_get <section> <key>
+_manifest_get() {
+    _manifest_section "${1:-image}" | awk -F'\t' -v k="${2:-}" '$1 == k { print $2; exit }'
+}
+_manifest_images() { _manifest_section image; }
+
+# 载入 manifest [image] 段到并行数组（不用关联数组，便于按 key 保序与空值判断）
+_MANIFEST_KEYS=(); _MANIFEST_VALUES=()
+_load_manifest_images() {
+    _MANIFEST_KEYS=(); _MANIFEST_VALUES=()
+    local k v
+    while IFS=$'\t' read -r k v; do
+        [ -n "${k:-}" ] || continue
+        _MANIFEST_KEYS+=("${k}"); _MANIFEST_VALUES+=("${v:-}")
+    done < <(_manifest_images || true)
+}
+_manifest_val() {
+    local want="$1" i
+    for i in "${!_MANIFEST_KEYS[@]}"; do
+        [ "${_MANIFEST_KEYS[$i]}" = "${want}" ] && { printf '%s' "${_MANIFEST_VALUES[$i]}"; return 0; }
+    done
+    return 1
+}
+_manifest_has() {
+    local want="$1" i
+    [ -n "${want}" ] || return 1
+    for i in "${!_MANIFEST_VALUES[@]}"; do
+        [ "${_MANIFEST_VALUES[$i]}" = "${want}" ] && return 0
+    done
+    return 1
+}
+
+# docker-compose.yml → "service<TAB>image_ref"；服务名按 2 空格缩进识别，忽略注释与空值
+_compose_image_refs() {
+    local file="${1:-${COMPOSE_FILE}}"
+    [ -f "${file}" ] || return 1
+    awk '
+        /\r/ { gsub(/\r/, "") }
+        /^[[:space:]]*#/ { next }
+        /^services[[:space:]]*:[[:space:]]*$/ { insvc = 1; next }
+        /^[^[:space:]#]/ { insvc = 0 }
+        insvc && /^  [A-Za-z0-9_.-]+[[:space:]]*:[[:space:]]*$/ {
+            svc = $0; gsub(/^[[:space:]]+/, "", svc); sub(/[[:space:]]*:.*$/, "", svc); next
+        }
+        insvc && /^[[:space:]]+image[[:space:]]*:/ {
+            ref = $0; sub(/^[[:space:]]*image[[:space:]]*:[[:space:]]*/, "", ref)
+            sub(/[[:space:]]*#.*$/, "", ref); gsub(/^[[:space:]]+|[[:space:]]+$/, "", ref)
+            if (ref != "") printf "%s\t%s\n", svc, ref
+        }
+    ' "${file}"
+}
+
+_ref_var()     { [[ "$1" =~ ^\$\{([A-Za-z_][A-Za-z0-9_]*)(:-.*)?\}$ ]] && printf '%s' "${BASH_REMATCH[1]}"; }
+
+# 某服务的 depends_on 列表（兼容 map 与 list 两种写法，按缩进判定条目边界）
+_compose_deps() {
+    awk -v tgt="${2:-app}" '
+        /\r/ { gsub(/\r/, "") }
+        /^[[:space:]]*#/ { next }
+        {
+            line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+            if (line == "") next
+            ind = match($0, /[^[:space:]]/) - 1
+            if (ind == 2 && line ~ /^[A-Za-z0-9_.-]+:[[:space:]]*$/) {
+                svc = line; sub(/:.*$/, "", svc); indep = 0; depind = -1; next
+            }
+            if (svc != tgt) next
+            if (indep == 0 && line == "depends_on:") { indep = 1; depind = ind; depind2 = -1; next }
+            if (indep == 1) {
+                if (ind <= depind) { indep = 0; next }
+                if (depind2 < 0) depind2 = ind
+                if (ind == depind2) {
+                    if (line ~ /^-[[:space:]]*/) { gsub(/^-[[:space:]]*/, "", line); print line }
+                    else { sub(/:.*$/, "", line); print line }
+                }
+            }
+        }
+    ' "${1:-${COMPOSE_FILE}}"
+}
+
+# 某服务的顶层标量配置值：_compose_svc_value <服务名> <键>
+# 必须限定在服务块内取，`grep -m1 container_name` 会命中 redis 的 myaps_redis
+_compose_svc_value() {
+    awk -v tgt="${1:-app}" -v want="${2:-}" '
+        /\r/ { gsub(/\r/, "") }
+        /^[[:space:]]*#/ { next }
+        {
+            line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+            if (line == "") next
+            ind = match($0, /[^[:space:]]/) - 1
+            if (ind == 2 && line ~ /^[A-Za-z0-9_.-]+:[[:space:]]*$/) {
+                svc = line; sub(/:.*$/, "", svc); next
+            }
+            if (svc == tgt && ind == 4) {
+                k = line; sub(/:.*$/, "", k)
+                if (k == want) { sub(/^[^:]*:[[:space:]]*/, "", line); print line; exit }
+            }
+        }
+    ' "${COMPOSE_FILE:-${APP_ROOT}/docker-compose.yml}"
+}
+
+_ref_default() { [[ "$1" =~ ^\$\{[A-Za-z_][A-Za-z0-9_]*:-(.*)\}$ ]]  && printf '%s' "${BASH_REMATCH[1]}"; }
+
+# boot.env 取值：仅用于不含空格/特殊字符的配置项（host/port/name）；口令不解析值
+_boot_get() {
+    local key="$1" line val
+    [ -f "${BOOT_ENV}" ] || return 1
+    line="$(grep -E "^[[:space:]]*${key}[[:space:]]*=" "${BOOT_ENV}" | tail -1 || true)"
+    [ -n "${line}" ] || return 1
+    val="${line#*=}"
+    val="${val%%#*}"
+    val="$(printf '%s' "${val}" | tr -d '[:space:]')"
+    [ -n "${val}" ] || return 1
+    printf '%s' "${val}"
+}
+
+# boot.env 里出现过的键（S6 透传未显式映射的对接项用，保留文件原有顺序）
+_boot_keys() {
+    [ -f "${BOOT_ENV}" ] || return 1
+    grep -E "^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=" "${BOOT_ENV}" \
+        | sed 's/[[:space:]]*=.*//' | awk '!seen[$0]++'
+}
+
+# 主机视角 TCP 探测：纯 bash /dev/tcp，不依赖 nc/telnet（客户机没这些）
+_tcp_probe() {
+    local host="$1" port="$2" limit="${3:-3}"
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "${limit}" bash -c "exec 3<>\"/dev/tcp/${host}/${port}\"" >/dev/null 2>&1
+        return $?
+    fi
+    bash -c "exec 3<>\"/dev/tcp/${host}/${port}\"" >/dev/null 2>&1 &
+    local pid=$! i=0
+    while [ "${i}" -lt "${limit}" ]; do
+        if ! kill -0 "${pid}" 2>/dev/null; then
+            wait "${pid}" 2>/dev/null; return $?
+        fi
+        sleep 1; i=$((i + 1))
+    done
+    kill "${pid}" 2>/dev/null || true
+    wait "${pid}" 2>/dev/null || true
+    return 124
+}
+
+_server_os() { docker info --format '{{.Server.Os}}' 2>/dev/null | tr -d '[:space:]' || true; }
+
+# 架构名归一：docker 用 amd64/arm64，uname 与 docker info 用 x86_64/aarch64
+_norm_arch() {
+    case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+        x86_64|amd64)           printf 'amd64' ;;
+        aarch64|arm64)          printf 'arm64' ;;
+        armv7l|arm32v7)         printf 'arm' ;;
+        "")                     printf 'unknown' ;;
+        *)                      printf '%s' "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" ;;
+    esac
+}
+# 真正决定容器能否跑的是 daemon 报告的架构；uname 用于交叉验证（不等价即存在模拟层）
+_host_arch()    { _norm_arch "$(docker info --format '{{.Architecture}}' 2>/dev/null | tr -d '[:space:]')"; }
+_machine_arch() { _norm_arch "$(uname -m 2>/dev/null | tr -d '[:space:]')"; }
+
+# 不 load 就取出 docker-save tar 内镜像的 os/arch（manifest.json → <config>.json）。
+# 代价是把 tar 流读两遍（交付包共 ~200MB，秒级），换掉“装完才发现架构错”。
+_tar_osarch() {
+    local t="$1" cfg json os arch
+    [ -f "${t}" ] || return 1
+    command -v tar >/dev/null 2>&1 || return 1
+    cfg="$(tar -xOf "${t}" manifest.json 2>/dev/null \
+          | grep -o '"Config"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/' || true)"
+    [ -n "${cfg}" ] || return 1
+    json="$(tar -xOf "${t}" "${cfg}" 2>/dev/null)"
+    [ -n "${json}" ] || return 1
+    os="$(printf '%s' "${json}"   | grep -o '"os"[[:space:]]*:[[:space:]]*"[^"]*"'                  | head -1 | sed 's/.*"\([^"]*\)"$/\1/' || true)"
+    arch="$(printf '%s' "${json}" | grep -o '"architecture"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/' || true)"
+    [ -n "${os}" ] && [ -n "${arch}" ] || return 1
+    printf '%s/%s' "${os}" "${arch}"
+}
+
+# 宿主机 LISTEN 端口集合：纯 /proc 实现（客户机不保证有 ss/netstat）。
+# /proc/net/tcp 的 local_address 尾段是十六进制端口，状态 0A = LISTEN；strtonum 为 gawk 专有，故手写换算。
+_listening_ports() {
+    if [ -r /proc/net/tcp ] || [ -r /proc/net/tcp6 ]; then
+        awk '
+            function hex2dec(s,  i, n, c) {
+                n = 0; s = toupper(s)
+                for (i = 1; i <= length(s); i++) {
+                    # index() 是 1 基，十六进制位值 = 位置 - 1（漏减会使 0016 算成 4391 而非 22）
+                    c = substr(s, i, 1); n = n * 16 + index("0123456789ABCDEF", c) - 1
+                }
+                return n
+            }
+            FNR > 1 && $4 == "0A" { split($2, a, ":"); print hex2dec(a[2]) }
+        ' /proc/net/tcp /proc/net/tcp6 2>/dev/null | sort -n -u
+        return 0
+    fi
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltnH 2>/dev/null | sed 's/.*[[:space:]]//; s/.*://' | grep -E '^[0-9]+$' | sort -n -u
+        return 0
+    fi
+    command -v netstat >/dev/null 2>&1 || return 1
+    netstat -ltn 2>/dev/null | awk '$6 == "LISTEN" { print $4 }' | sed 's/.*://' | grep -E '^[0-9]+$' | sort -n -u
+}
+
+# ---- 已实现 ----
+#   docker 可用性 / 架构匹配 / sha256 完整性 / 镜像名一致性 / 端口占用 / MySQL 可达 /
+#   资源余量 / 权限可写性 / Windows 专项 / om 交接前提
+#   辅助入口：pf_mysql_container_probe（S3 后的认证级复检）、om_handoff_probe（S9/S10 后端视角对账）
+
+# 容器名从 compose 的 app 服务块 container_name 取（默认 myaps_api，下划线）
+_container_name() {
+    local raw
+    raw="$(_compose_svc_value app container_name || true)"
+    [[ "${raw}" =~ ^\$\{[A-Za-z_][A-Za-z0-9_]*:-(.*)\}$ ]] && raw="${BASH_REMATCH[1]}"
+    printf '%s' "${raw:-myaps_api}"
+}
+
+# 阈值可环境变量覆盖（开发机内存常年不足 2GB，需要能跑通完整链路）；默认值即 spec §7 的生产口径
+PF_MIN_DISK_GB="${PF_MIN_DISK_GB:-6}"
+PF_MIN_MEM_MB="${PF_MIN_MEM_MB:-2048}"
+
+_pf_docker_available() {
+    command -v docker >/dev/null 2>&1 || { _pf_fail "docker CLI 不存在"; return $?; }
+    docker info >/dev/null 2>&1 || { _pf_fail "docker daemon 无应答（Engine 未启动/权限不足）"; return $?; }
+    docker compose version >/dev/null 2>&1 \
+        || { _pf_fail "缺少 Compose V2 插件（docker compose）；国产化 OS 需按 spec §12 降级 docker-compose"; return $?; }
+    _pf_ok "docker + compose V2 可用：server=$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo unknown)"
+}
+
+# ---- 以下断言已实现 ----
+
+# ---- 断言：架构匹配（spec §7：容器化后唯一剩下的产物绑定项）----
+# 三个来源交叉：manifest [target].arch / manifest [image].platform / tar 内实际 architecture
+_pf_arch_match() {
+    local want_arch host_arch machine_arch want_platform
+    want_arch="$( _norm_arch "$(_manifest_get target arch || true)" )"
+    host_arch="$(_host_arch)"
+    machine_arch="$(_machine_arch)"
+
+    [ "${host_arch}" != "unknown" ] || { _pf_fail "取不到 Docker daemon 架构（docker info Architecture 为空）"; return $?; }
+    if [ "${host_arch}" != "${machine_arch}" ]; then
+        _pf_warn "daemon=${host_arch} 与 uname -m=${machine_arch} 不一致——存在模拟层（QEMU/Rosetta），镜像能 load 但性能与稳定性不可靠"
+    fi
+
+    if [ "${want_arch}" = "unknown" ]; then
+        _pf_fail "manifest.in 缺 [target].arch，无法判断这个包是给哪种机器的"
+        return $?
+    fi
+    if [ "${want_arch}" != "${host_arch}" ]; then
+        _pf_fail "架构不匹配：交付包 target.arch=${want_arch}，本机 Docker daemon=${host_arch}"
+        return $?
+    fi
+    _pf_ok "包目标架构 ${want_arch} 与本机一致（daemon=${host_arch}, uname=${machine_arch}）"
+
+    want_platform="$(_manifest_get image platform || true)"
+    if [ -n "${want_platform}" ]; then
+        case "${want_platform}" in
+            */"${host_arch}") _pf_ok "manifest platform=${want_platform} 与本机匹配" ;;
+            *) _pf_fail "manifest.in [image].platform=${want_platform} 与本机 linux/${host_arch} 不符（产包参数写错）"; return $? ;;
+        esac
+    else
+        _pf_warn "manifest.in 未声明 [image].platform，跳过该交叉项"
+    fi
+
+    # 逐包读 tar 内元数据（不依赖 load，S0 就能拦下错架构包）
+    local f got n=0
+    for f in "${INBOX_DIR}"/images/*.tar; do
+        [ -f "${f}" ] || continue
+        n=$((n + 1))
+        got="$( _tar_osarch "${f}" || true )"
+        if [ -z "${got}" ]; then
+            _pf_warn "$(basename "${f}")：读不到 tar 内 config 的 os/arch（非 docker-save 布局或 OCI index）→ 推迟到 S3 load 后 docker image inspect 校验"
+        elif [ "${got}" = "linux/${host_arch}" ]; then
+            _pf_ok "$(basename "${f}")：${got}"
+        else
+            _pf_fail "$(basename "${f}") 内实际是 ${got}，本机只能跑 linux/${host_arch}"
+            return $?
+        fi
+    done
+    [ "${n}" -gt 0 ] || _pf_warn "${INBOX_DIR}/images/ 下没有 .tar——首次部署应当有 app + 中间件镜像包"
+    _pf_ok "架构检查完成（共 ${n} 个镜像包）"
+}
+
+# ---- 断言：交付包完整性（sha256，避免 docker load 装到一半才爆）----
+_pf_checksums() {
+    command -v sha256sum >/dev/null 2>&1 || { _pf_fail "客户机缺少 sha256sum（coreutils）"; return $?; }
+    local rows; rows="$(_manifest_section files || true)"
+    if [ -z "${rows}" ]; then
+        if grep -Eq '^[[:space:]]*\[files\]' "${MANIFEST_IN}" 2>/dev/null; then
+            _pf_fail "manifest.in 有 [files] 段但一行都解析不出来——检查键值写法或解析器"
+        else
+            _pf_fail "manifest.in 缺 [files] 段，交付包无法做完整性校验"
+        fi
+        return $?
+    fi
+
+    local rel want got n_ok=0 n_warn=0
+    while IFS=$'\t' read -r rel want; do
+        [ -n "${rel:-}" ] || continue
+        want="${want#sha256:}"
+        if ! [[ "${want}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            _pf_warn "${rel}：manifest 里的 sha256 为空或格式非法（${want:-未登记}），不经完整性校验"; n_warn=$((n_warn + 1)); continue
+        fi
+        if [ "${want}" = "0000000000000000000000000000000000000000000000000000000000000000" ]; then
+            _pf_warn "${rel}：sha256 为占位值，准备机未回填真实摘要"; n_warn=$((n_warn + 1)); continue
+        fi
+        [ -f "${INBOX_DIR}/${rel}" ] || { _pf_fail "${rel}：manifest 登记了但 inbox 里不存在"; return $?; }
+        got="$(sha256sum "${INBOX_DIR}/${rel}" | cut -d' ' -f1)"
+        if [ "${got}" = "${want}" ]; then
+            _pf_ok "${rel}：sha256 相符"; n_ok=$((n_ok + 1))
+        else
+            _pf_fail "${rel}：sha256 不符（传输损坏或被替换） want=${want:0:12}… got=${got:0:12}…"
+            return $?
+        fi
+    done <<< "${rows}"
+
+    # 反向：inbox 里出现但未登记的 tar（准备机漏写 manifest，或手工拷入的野包）
+    local f base found
+    for f in "${INBOX_DIR}"/images/*.tar; do
+        [ -f "${f}" ] || continue
+        base="images/$(basename "${f}")"
+        found="$(printf '%s\n' "${rows}" | cut -f1 | grep -Fxc "${base}" || true)"; found="${found:-0}"
+        [ "${found}" -gt 0 ] || { _pf_warn "${base} 未登记在 manifest [files]，不受完整性校验覆盖"; n_warn=$((n_warn + 1)); }
+    done
+    _pf_ok "完整性校验完成（${n_ok} 个通过，${n_warn} 条告警）"
+}
+
+# ---- 断言：compose image 引用 与 交付包镜像名 一致性（spec §7）----
+# 失败方向：compose 写死了交付包里没有的 tag → docker compose up 会联网 pull，离线机直接卡死
+_pf_image_names() {
+    _load_manifest_images
+    [ "${#_MANIFEST_KEYS[@]}" -gt 0 ] || { _pf_fail "${MANIFEST_IN} 里没有 [image] 段，无法校验镜像名"; return $?; }
+
+    local refs
+    refs="$(_compose_image_refs "${COMPOSE_FILE}" || true)"
+    [ -n "${refs}" ] || { _pf_fail "未从 $(basename "${COMPOSE_FILE}") 解析到 image: 引用——compose 结构已变，先修解析器再部署"; return $?; }
+
+    local svc ref var def expect n_warn=0 req
+    # S7 启动集合 = app + 其 depends_on 闭包。集合外的服务（如 uptime-kuma）未交付镜像只告警
+    req="app $( _compose_deps "${COMPOSE_FILE}" app | tr '\n' ' ' || true)"
+    while IFS=$'\t' read -r svc ref; do
+        [ -n "${ref:-}" ] || continue
+        var="$(_ref_var "${ref}" || true)"
+        def="$(_ref_default "${ref}" || true)"
+
+        if [ -z "${var}" ]; then
+            # 字面量：必须与交付包某个镜像名完全一致，否则就是要求联网
+            if _manifest_has "${ref}"; then
+                _pf_ok "${svc}: ${ref}（交付包已含）"
+            elif case " ${req} " in *" ${svc} "*) true ;; *) false ;; esac; then
+                _pf_fail "${svc}: compose 写死 ${ref}，但 manifest.in 未交付该镜像 → 离线机会 docker pull 卡死。要么改 compose，要么重出交付包"
+                return $?
+            else
+                _pf_warn "${svc}: 未交付 ${ref}，但该服务不在 S7 启动集合（${req}）内 → 不部署，不会触发 pull"
+                n_warn=$((n_warn + 1))
+            fi
+            continue
+        fi
+
+        # 变量引用：只有 S6 会写入的变量才能依赖它
+        case "${var}" in
+            DOCKER_IMAGE) expect="$(_manifest_val app || true)" ;;
+            *) expect="" ;;
+        esac
+        if [ -z "${expect}" ]; then
+            _pf_warn "${svc}: image 引用 \${${var}}，装配器不会为该变量供值，需人工确认镜像来源"; n_warn=$((n_warn + 1)); continue
+        fi
+        if [ "${expect}" = "${def:-}" ]; then
+            _pf_ok "${svc}: \${${var}:-${def}} 与交付包一致（无 .env 也能起）"
+        elif [ -f "${ENV_FILE}" ] && [ "$(grep -E "^${var}=" "${ENV_FILE}" | tail -1 | cut -d= -f2- | tr -d '[:space:]')" = "${expect}" ]; then
+            _pf_ok "${svc}: 现有 .env 已将 ${var} 指向交付镜像 ${expect}"
+        else
+            _pf_warn "${svc}: compose 默认值 ${def:-<空>} 不在交付包内，依赖 S6 写入 ${var}=${expect}；.env 缺失或残留旧值会触发 pull"; n_warn=$((n_warn + 1))
+        fi
+    done <<< "${refs}"
+
+    # 反向：交付包里的中间件镜像必须被 compose 真正引用，否则白加载（或服务已被改名）
+    local i
+    for i in "${!_MANIFEST_KEYS[@]}"; do
+        case "${_MANIFEST_KEYS[$i]}" in
+            app|platform) continue ;;                   # app 经 DOCKER_IMAGE 间接引用，已在上轮校验
+            uptime_kuma)  continue ;;                   # 允许缺省，未交付的情形由正向检查告警
+        esac
+        [ -n "${_MANIFEST_VALUES[$i]}" ] || { _pf_fail "manifest 的 ${_MANIFEST_KEYS[$i]} 值为空"; return $?; }
+        printf '%s\n' "${refs}" | awk -F'\t' -v w="${_MANIFEST_VALUES[$i]}" '$2 == w { f = 1 } END { exit !f }' \
+            || { _pf_fail "交付包含 ${_MANIFEST_VALUES[$i]}，但 compose 未引用它（多余 tar 或服务名变更）"; return $?; }
+    done
+
+    _pf_ok "镜像名一致性通过（${n_warn} 条告警）"
+}
+
+# ---- 断言：外部业务库 MySQL（MYAPS_DB_*）可达，从容器网络视角而非宿主视角（spec §7）----
+# 注意区分：MYAPS_DB_* = 客户侧外部业务库（多账套），预检必预；
+#           THIS_DB_* = 本项目自起的 PostgreSQL 容器，S4 前根本不存在，不得在此探测。
+# Linux host 网络：容器与宿主同一 netns，主机探测即容器视角，有效
+# Windows 容器：host 网络不生效，主机探测会假通过 → 必须转容器内复检
+_pf_mysql_reach() {
+    if [ ! -f "${BOOT_ENV}" ]; then
+        _pf_warn "未找到 ${BOOT_ENV}：无法预检业务库连接（S6 渲染 .env 时会再验）"; return 0
+    fi
+
+    local host port dbset maindb server_os
+    host="$(    _boot_get MYAPS_DB_HOST || true)"
+    port="$(    _boot_get MYAPS_DB_PORT || true)"
+    dbset="$(   _boot_get MYAPS_DB_SET  || true)"
+    maindb="$(  _boot_get MYAPS_MAIN_DB || true)"
+
+    if [ -z "${host}" ] || [ -z "${port}" ]; then
+        _pf_fail "boot.env 缺 MYAPS_DB_HOST / MYAPS_DB_PORT（.env.example 默认 localhost:3333 几乎不会是真实业务库）"
+        return $?
+    fi
+    [[ "${host}" =~ ^[A-Za-z0-9._-]+$ ]]   || { _pf_fail "MYAPS_DB_HOST 含非法字符：${host}"; return $?; }
+    [[ "${port}" =~ ^[0-9]{1,5}$ ]]        || { _pf_fail "MYAPS_DB_PORT 不是数字：${port}"; return $?; }
+    [[ "${dbset}" =~ ^[A-Za-z0-9_,-]*$ ]]  || { _pf_fail "MYAPS_DB_SET 含非法字符：${dbset}"; return $?; }
+
+    # 口令本身不解析值（不进日志也不回显），但示例占位字面量必须拦：
+    # 从示例直拷忘改是现场最高频的错法，而它能一路活到 S9 健康等待才报鉴权失败
+    case "$( _boot_get MYAPS_DB_PASSWORD || true )" in
+        ""|CHANGEME|changeme|CHANGE_ME|change_me|your_password) _pf_fail "boot.env 的 MYAPS_DB_PASSWORD 为空或仍是示例占位值（不回显口令）"; return $? ;;
+    esac
+
+    # 账套配置自洽：主账套必须在账套列表内（应用启动到数据推送才报错，现场难查）
+    if [ -n "${dbset}" ] && [ -n "${maindb}" ]; then
+        printf '%s' ",${dbset}," | grep -q ",${maindb}," \
+            || { _pf_fail "MYAPS_MAIN_DB=${maindb} 不在 MYAPS_DB_SET=${dbset} 内"; return $?; }
+        _pf_ok "账套配置自洽：main=${maindb} ∈ set(${dbset})"
+    elif [ -z "${dbset}" ]; then
+        _pf_warn "MYAPS_DB_SET 未填写，无法预检账套存在性"
+    fi
+
+    server_os="$(_server_os)"
+    if ! _tcp_probe "${host}" "${port}" 3; then
+        local hint=""
+        case "${host}" in
+            localhost|127.*|::1) hint="—— host 网络下 localhost 指部署机本机；业务库在另一台机器时必须写它的 IP/域名" ;;
+        esac
+        _pf_fail "业务库 TCP 不通：${host}:${port}${hint}（账套=${dbset:-?}）"
+        return $?
+    fi
+    _pf_ok "业务库端口可达：${host}:${port}"
+
+    if [ "${server_os}" = "windows" ]; then
+        _pf_warn "Windows 容器下 host 网络不生效，上述结果只代表宿主视角——必须在 S3 后用 pf_mysql_container_probe 复检（spec §6.1 #1/#2）"
+        return 0
+    fi
+    _pf_warn "口令与账套库存在性尚未验证（需 app 镜像，S3 后由 pf_mysql_container_probe 做认证级复检）"
+}
+
+# S3/S6 之后调用：用 app 镜像从容器视角对 MYAPS_DB_* 做真正的 “TCP + 认证 + 账套库存在” 三级检查。
+# 仅靠端口探测拦不住 §2 的“密码写错”与“库不存在”两类故障。
+# 用法：pf_mysql_container_probe "<已 load 的 app 镜像名>"
+# 返回：0 通过 / 2 失败 / 3 条件不足（镜像未 load 或 Windows 下不适用）
+pf_mysql_container_probe() {
+    local img="${1:-}"
+    [ -n "${img}" ] || return 3
+    command -v docker >/dev/null 2>&1 || return 3
+    docker image inspect "${img}" >/dev/null 2>&1 || { _pf_warn "镜像 ${img} 尚未 load，跳过容器级复检"; return 3; }
+    [ -f "${BOOT_ENV}" ] || return 3
+
+    # 口令不走命令行（会进 docker CLI 进程 argv 与 shell 历史），用 0600 临时 env-file 传递
+    local envf rc=0
+    envf="$(mktemp "${STORAGE_DIR:-/tmp}/.probe.XXXXXX")" || return 3
+    ( umask 077; : > "${envf}" ) || { rm -f "${envf}" 2>/dev/null || true; return 3; }
+    local k line
+    for k in MYAPS_DB_HOST MYAPS_DB_PORT MYAPS_DB_USER MYAPS_DB_PASSWORD MYAPS_DB_SET MYAPS_MAIN_DB; do
+        line="$(grep -E "^[[:space:]]*${k}[[:space:]]*=" "${BOOT_ENV}" | tail -1 || true)"
+        [ -n "${line}" ] && printf '%s\n' "${line}" >> "${envf}"
+    done
+
+    if [ "$(_server_os)" = "windows" ]; then
+        # TODO §6.1：Windows 需 --network nat + host.docker.internal，且验证 File sharing
+        _pf_warn "Windows 容器级复检未实现（P0.5）：此项不得当作已检"
+        rm -f "${envf}" 2>/dev/null || true
+        return 3
+    fi
+
+    docker run --rm -i --network host --env-file "${envf}" --entrypoint python "${img}" - <<'PY'
+import asyncio, os, sys
+
+
+async def main():
+    import aiomysql
+
+    host = os.environ["MYAPS_DB_HOST"]
+    port = int(os.environ.get("MYAPS_DB_PORT") or 3306)
+    dbs = [d.strip() for d in (os.environ.get("MYAPS_DB_SET") or "").split(",") if d.strip()]
+    main_db = (os.environ.get("MYAPS_MAIN_DB") or "").strip()
+    if main_db and main_db not in dbs:
+        dbs.append(main_db)
+    try:
+        conn = await aiomysql.connect(
+            host=host, port=port,
+            user=os.environ.get("MYAPS_DB_USER", ""),
+            password=os.environ.get("MYAPS_DB_PASSWORD", ""),
+            connect_timeout=5,
+        )
+    except Exception as exc:                      # noqa: BLE001 —— 探测失败原因要原样上报
+        print("AUTH_FAIL %s:%s %s" % (host, port, type(exc).__name__), file=sys.stderr)
+        return 2
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute("SHOW DATABASES")
+            exists = {r[0] for r in await cur.fetchall()}
+        missing = [d for d in dbs if d not in exists]
+        if missing:
+            print("DB_MISSING %s" % ",".join(missing), file=sys.stderr)
+            return 2
+        print("OK %s:%s accounts=%s" % (host, port, ",".join(dbs)))
+        return 0
+    finally:
+        conn.close()
+
+
+sys.exit(asyncio.run(main()))
+PY
+    rc=$?
+    rm -f "${envf}" 2>/dev/null || true
+    case "${rc}" in
+        0) _pf_ok "容器视角业务库检查通过（含认证与库存在性）"; return 0 ;;
+        # _pf_fail 只负责打印与返回码，不能指望它后面还有代码——这里显式结账，否则失败会被后续 return 0 吞掉
+        2) _pf_fail "容器视角业务库检查未通过（见上方 AUTH_FAIL / DB_MISSING）"; return 2 ;;
+        *) _pf_warn "容器探测被跳过或异常退出（rc=${rc}）"; return 3 ;;
+    esac
+}
+
+# ---- 断言：端口占用（host 网络下容器直接绑宿主机端口）----
+# 中间件在 host 网络下没有改端口通道：redis 镜像固定 6379，postgres 官方镜像不支持 POSTGRES_PORT（compose L62 已注释说明）
+# 所以 boot.env 的 REDIS_PORT / THIS_DB_PORT 只决定 app 连哪，改了就是把它指向一个没人监听的端口
+# APP_PORT 被占 → 只算备选（PROPOSED_APP_PORT）并告警，由 S6 写 .env（S0 保持只读）
+_PF_REDIS_BIND="${PF_REDIS_BIND:-6379}"
+_PF_PG_BIND="${PF_PG_BIND:-5432}"
+_pf_ports() {
+    if [ "$(_server_os)" = "windows" ]; then
+        _pf_warn "Windows 容器为 bridge 网络，宿主端口与应用监听不等价，本项由 assemble.ps1 处理"; return 0
+    fi
+    local listening; listening="$( _listening_ports || true )"
+    [ -n "${listening}" ] || { _pf_warn "取不到宿主机 LISTEN 端口（/proc/net/tcp 不可读且无 ss/netstat），跳过端口断言"; return 0; }
+
+    local app_port kuma_port redis_decl pg_decl
+    app_port="$( _boot_get APP_PORT          || true)"; app_port="${app_port:-8000}"
+    kuma_port="$( _boot_get UPTIME_KUMA_PORT || true)"; kuma_port="${kuma_port:-3001}"
+    redis_decl="$( _boot_get REDIS_PORT     || true)"; redis_decl="${redis_decl:-${_PF_REDIS_BIND}}"
+    pg_decl="$( _boot_get THIS_DB_PORT      || true)"; pg_decl="${pg_decl:-${_PF_PG_BIND}}"
+
+    # 声明的连接端口必须等于容器实际绑定端口，否则属于配置写错
+    [ "${redis_decl}" = "${_PF_REDIS_BIND}" ] || { _pf_fail "boot.env 的 REDIS_PORT=${redis_decl} 与容器实际绑定 ${_PF_REDIS_BIND} 不符（host 网络无改端口通道，删掉该行或改回 ${_PF_REDIS_BIND}）"; return $?; }
+    [ "${pg_decl}" = "${_PF_PG_BIND}" ]      || { _pf_fail "boot.env 的 THIS_DB_PORT=${pg_decl} 与容器实际绑定 ${_PF_PG_BIND} 不符（postgres 镜像不支持改监听端口）"; return $?; }
+
+    # 仅在 _pf_ports 内使用：依赖外层动态作用域的 listening 变量，勿当全局函数调
+    _port_taken() { printf '%s\n' "${listening}" | grep -qx "${1}"; }
+
+    local p
+    for p in "${_PF_REDIS_BIND}" "${_PF_PG_BIND}"; do
+        if _port_taken "${p}"; then
+            _pf_fail "中间件端口 ${p} 已被占用（host 网络下 compose 无法改绑，redis/postgres 端口写死在交付物里）"
+            return $?
+        fi
+    done
+    _pf_ok "中间件端口空闲且与声明一致：${_PF_REDIS_BIND}/${_PF_PG_BIND}"
+
+    if ! _port_taken "${app_port}"; then
+        _pf_ok "APP_PORT=${app_port} 空闲"
+    else
+        local alt=""
+        for p in 8010 8020 8030 8040 8050 8060 8070 8080 8090; do
+            if ! _port_taken "${p}"; then alt="${p}"; break; fi
+        done
+        if [ -z "${alt}" ]; then
+            _pf_fail "APP_PORT=${app_port} 及备选 8010~8090 全部被占用"
+            return $?
+        fi
+        PROPOSED_APP_PORT="${alt}"
+        _pf_warn "APP_PORT=${app_port} 已被占用，S6 将改写为 ${alt}（需记入部署报告）"
+    fi
+
+    if _port_taken "${kuma_port}"; then
+        _pf_warn "UPTIME_KUMA_PORT=${kuma_port} 被占用——监控面板属可选服务，不阻断部署"
+    else
+        _pf_ok "UPTIME_KUMA_PORT=${kuma_port} 空闲"
+    fi
+    _pf_ok "端口探测完成（监听中共有 $(printf '%s\n' "${listening}" | grep -c . ) 个端口）"
+}
+
+# ---- 断言：资源余量（磁盘 / 可用内存，默认 ≥6GB 与 ≥2GB，可由 PF_MIN_* 覆盖）----
+_pf_resources() {
+    # kB 计（df -k 与 /proc/meminfo 同单位）；阈值来自 PF_MIN_DISK_GB / PF_MIN_MEM_MB
+    local need_disk=$((PF_MIN_DISK_GB * 1024 * 1024)) need_mem=$((PF_MIN_MEM_MB * 1024))
+    local avail_kb; avail_kb="$(df -P -k "${APP_ROOT}" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+    if [[ "${avail_kb}" =~ ^[0-9]+$ ]]; then
+        if [ "${avail_kb}" -lt "${need_disk}" ]; then
+            _pf_fail "部署目录可用空间不足：$((avail_kb / 1048576))GB < ${PF_MIN_DISK_GB}GB（镜像解包 + PG 数据卷 + 日志）"
+            return $?
+        fi
+        _pf_ok "磁盘可用 $((avail_kb / 1048576))GB（≥${PF_MIN_DISK_GB}GB）"
+    else
+        _pf_warn "df 输出异常，跳过磁盘断言"
+    fi
+
+    local mem_kb; mem_kb="$(awk '/^MemAvailable:/ { print $2; exit }' /proc/meminfo 2>/dev/null)"
+    if [[ "${mem_kb}" =~ ^[0-9]+$ ]]; then
+        if [ "${mem_kb}" -lt "${need_mem}" ]; then
+            _pf_fail "可用内存不足：$((mem_kb / 1024))MB < ${PF_MIN_MEM_MB}MB"
+            return $?
+        fi
+        _pf_ok "可用内存 $((mem_kb / 1024))MB（≥${PF_MIN_MEM_MB}MB）"
+    else
+        _pf_warn "读不到 /proc/meminfo 的 MemAvailable，跳过内存断言"
+    fi
+
+    # 包体积粗校验：过小的 tar 基本等于传输被截断，能比 sha256 更早一步给出直观现象
+    local bytes; bytes="$(du -sk "${INBOX_DIR}/images" 2>/dev/null | awk '{ print $1 }')"
+    if [[ "${bytes}" =~ ^[0-9]+$ ]] && [ "${bytes}" -gt 0 ] && [ "${bytes}" -lt 102400 ]; then
+        _pf_warn "images/ 合计仅 $((bytes / 1024))MB，远小于四个镜像的常见体积——确认包是否传完"
+    fi
+}
+
+# ---- 断言：权限与可写性 ----
+_pf_permission() {
+    local who; who="$(id -un 2>/dev/null || echo unknown)"
+    [ -w "${APP_ROOT}" ] || { _pf_fail "部署目录不可写：${APP_ROOT}（当前用户 ${who}）"; return $?; }
+    _pf_ok "部署目录可写：${APP_ROOT}（user=${who}）"
+
+    # 已存在的运行时目录（重跑场景）
+    local d
+    for d in logs storage; do
+        [ -d "${APP_ROOT}/${d}" ] || continue
+        [ -w "${APP_ROOT}/${d}" ] || { _pf_fail "${d}/ 已存在但不可写（容器内将以同样路径写入）"; return $?; }
+    done
+
+    # S6 要覆盖 .env，因此已存时必须可写
+    if [ -f "${ENV_FILE}" ] && [ ! -w "${ENV_FILE}" ]; then
+        _pf_fail ".env 已存在但不可写，S6 无法渲染：${ENV_FILE}"
+        return $?
+    fi
+    [ -r "${COMPOSE_FILE}" ] || { _pf_fail "compose 文件不可读：${COMPOSE_FILE}"; return $?; }
+
+    # docker 组成员关系仅影响“能否访问 sock”，daemon 已在 S0 开头验过；rootless 下路径不同，故只告警
+    if [ "$(id -u 2>/dev/null || echo -1)" != "0" ] && ! id -nG 2>/dev/null | grep -qw docker; then
+        _pf_warn "用户 ${who} 不在 docker 组且非 root：容器内 om 链路（挂载 sock 执行 docker CLI）可能无权访问 daemon"
+    fi
+    _pf_ok "权限检查完成"
+}
+
+# ---- 断言：Windows 专项（仅当 daemon 跑的是 Windows 容器；Linux 上直接跳过）----
+_pf_windows() {
+    if [ "$(_server_os)" != "windows" ]; then
+        _pf_ok "非 Windows 容器环境，跳过 §6.1 专项（由 assemble.ps1 承担）"
+        return 0
+    fi
+
+    local override="${APP_ROOT}/docker-compose.windows.yml"
+    [ -f "${override}" ] || { _pf_fail "Server.Os=windows 但缺少 ${override}（不补 override 的话 host 网络不生效，端口不通）"; return $?; }
+
+    local cfg err=""
+    cfg="$(docker compose -f "${COMPOSE_FILE}" -f "${override}" config 2>"${STORAGE_DIR:-/tmp}/.composecfg.err")" || err="present"
+    if [ -n "${err}" ]; then
+        _pf_fail "compose 合并校验失败：$(head -3 "${STORAGE_DIR:-/tmp}/.composecfg.err" | tr '\n' ' ')"
+        rm -f "${STORAGE_DIR:-/tmp}/.composecfg.err" 2>/dev/null || true
+        return $?
+    fi
+    rm -f "${STORAGE_DIR:-/tmp}/.composecfg.err" 2>/dev/null || true
+    _pf_ok "override 合并后 compose config 有效"
+
+    # override 的目的就是去掉 host 网络 + 显式发布端口，这里验证它真的做到了
+    if printf '%s' "${cfg}" | awk '/^  app:/{f=1;next} f && /^  [A-Za-z0-9_.-]+:/{f=0} f && /network_mode: host/{found=1} END{exit !found}'; then
+        _pf_fail "合并结果里 app 仍是 network_mode: host——Windows 下该写法不生效，必须改自定义 bridge"
+        return $?
+    fi
+    if ! printf '%s' "${cfg}" | awk '/^  app:/{f=1;next} f && /^  [A-Za-z0-9_.-]+:/{f=0} f && /published: "8000"/{found=1} END{exit !found}'; then
+        _pf_warn "app 服务未看到 8000 的 published 端口——Windows 侧浏览器很可能连不上"
+    fi
+    # Windows 上 /var/run/docker.sock 不保证可用，后端有 auto_available:false 兜底，故不阻断
+    _pf_warn "Windows 下 docker.sock 挂载与 File sharing 授权无法在 bash 侧断言，需 assemble.ps1 实测（spec §6.1 #3/#4）"
+    _pf_ok "Windows 专项完成"
+}
+
+# ---- 断言：om 交接前提（S0 只能查静态挂载，全部只告警不中止）----
+# 这三条挂载缺任何一条，后续升级链路不是报错而是静默失效，最难查
+# 判定必须看 volumes 的挂载目标，不能 grep 全文——compose 的注释里就写着 /app/.env，grep 会假通过
+_pf_has_mount() {
+    printf '%s\n' "$1" | awk -v want="$2" '
+        /^[[:space:]]*-([[:space:]]|$)/ {
+            line = $0; gsub(/^[[:space:]]*-?[[:space:]]*/, "", line); gsub(/[[:space:]]$/, "", line)
+            if (line ~ /=/) next                       # environment 项，不是挂载
+            n = split(line, a, ":")
+            if (n >= 2) { gsub(/[[:space:]]/, "", a[2]); if (a[2] == want) found = 1 }
+        }
+        END { exit !found }'
+}
+
+_pf_om_handoff() {
+    local miss=0 key vols
+    vols="$(awk '!/^[[:space:]]*#/ { sub(/#.*/, ""); print }' "${COMPOSE_FILE}" 2>/dev/null)"
+    for key in '/app/.env' '/app/docker-compose.yml' '/var/run/docker.sock'; do
+        if _pf_has_mount "${vols}" "${key}"; then
+            _pf_ok "compose 已声明挂载：${key}"
+        else
+            _pf_warn "compose 未挂载 ${key} → om 远程升级/环境变量页签会失效"
+            miss=$((miss + 1))
+        fi
+    done
+
+    # 宿主机绝对路径写死会使 S1 推导的 HOST_DEPLOY_DIR 失效（换机器就挂错目录）
+    local hard
+    hard="$(awk '/^[[:space:]]*-[[:space:]]/ { if ($0 ~ /(^|[[:space:]])\/(opt|data|home|mnt|srv)\// && $0 !~ /docker\.sock/) print }' "${COMPOSE_FILE}")"
+    if [ -n "${hard}" ]; then
+        _pf_warn "compose 存在写死的宿主路径（应改用 \${HOST_DEPLOY_DIR}）：$(printf '%s' "${hard}" | tr '\n' ' ' | cut -c1-120)"
+    fi
+
+    if [ -S /var/run/docker.sock ]; then
+        [ -r /var/run/docker.sock ] && [ -w /var/run/docker.sock ] \
+            && _pf_ok "docker.sock 可访问" \
+            || _pf_warn "docker.sock 存在但当前用户不可读写 → 容器内 om 会降级为手动升级"
+    else
+        _pf_warn "/var/run/docker.sock 不存在（rootless 或 Windows）→ 容器内 om 降级为手动，后端会返回 auto_available:false"
+    fi
+
+    # 部署时才能完成的对账，提供函数入口给 S9/S10（详见 om_handoff_probe）
+    if [ ! -f "${ENV_FILE}" ]; then
+        _pf_warn ".env 尚未生成（首次部署正常，S6 写入后 om 页才能回写 DOCKER_IMAGE）"
+    fi
+    _pf_ok "om 交接前提检查完成（${miss} 条挂载缺失）"
+}
+
+# S9/S10 调用：进容器用标准库跑完 challenge→login→current，把后端视角的判定拉回部署报告。
+# 不往命令行传口令：ADMIN_PASSWORD 本就由 compose 的 env_file 注入容器，脚本在容器内读自己的 env。
+# 返回：0 一致 / 2 不一致或不可达（不中止部署，写告警）
+om_handoff_probe() {
+    local cname; cname="${1:-$(_container_name)}"
+    docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null | grep -qx true \
+        || { _pf_warn "容器 ${cname} 未运行，跳过 om 交接对账"; return 2; }
+
+    local out rc=0
+    out="$(docker exec -i "${cname}" python - <<'PY'
+import hashlib, hmac, json, os, sys, urllib.request
+
+base = "http://127.0.0.1:%s" % (os.environ.get("PORT") or "8000")
+
+
+def req(path, payload=None, token=None):
+    r = urllib.request.Request(base + path)
+    if payload is not None:
+        r.data = json.dumps(payload).encode()
+        r.add_header("Content-Type", "application/json")
+    if token:
+        r.add_header("X-Om-Token", token)
+    with urllib.request.urlopen(r, timeout=8) as resp:
+        return json.loads(resp.read().decode())
+
+
+try:
+    st = req("/monitor/api/om/auth/status")
+    if not st.get("enabled"):
+        print("OM_AUTH_DISABLED=1")          # 运维页无口令，本身就是需要上报的风险项
+        sys.exit(0)
+    nonce = req("/monitor/api/om/auth/challenge")["nonce"]
+    pwd = os.environ.get("ADMIN_PASSWORD") or ""
+    sig = hmac.new(pwd.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+    token = req("/monitor/api/om/auth/login", {"nonce": nonce, "hmac": sig}).get("token", "")
+    cur = req("/monitor/api/deploy/current", token=token)
+    print("mode=%s" % cur.get("mode"))
+    print("docker_image=%s" % (cur.get("docker_image") or ""))
+    print("permission_ok=%s" % str(bool(cur.get("permission_ok"))).lower())
+    print("permission_errors=%s" % ";".join(cur.get("permission_errors") or []))
+    print("registry_reachable=%s" % str(bool(cur.get("registry_reachable"))).lower())
+except SystemExit:
+    raise
+except Exception as exc:                       # noqa: BLE001
+    print("PROBE_FAIL %s" % type(exc).__name__)
+    sys.exit(2)
+PY
+)" 2>/dev/null; rc=$?
+
+    if [ "${rc}" -ne 0 ] || printf '%s' "${out}" | grep -q '^PROBE_FAIL'; then
+        _pf_warn "om 交接对账不可达：$(printf '%s' "${out}" | head -1)"
+        return 2
+    fi
+    if printf '%s' "${out}" | grep -q '^OM_AUTH_DISABLED'; then
+        _pf_warn "后端报告 om 未启用口令——运维页裸奔，写入部署报告"
+        return 2
+    fi
+
+    local want got
+    want="$(_manifest_get image app || true)"
+    got="$(printf '%s\n' "${out}" | sed -n 's/^docker_image=//p' | head -1 || true)"
+    _pf_ok "后端视角运行环境：$(printf '%s' "${out}" | tr '\n' ' ')"
+    if [ -n "${want}" ] && [ "${want}" != "${got}" ]; then
+        _pf_warn "后端报告的 DOCKER_IMAGE=${got} 与交付包 ${want} 不一致——.env 残留旧值会让 om 页误判已对齐"
+        return 2
+    fi
+    printf '%s\n' "${out}" | grep -q '^permission_ok=true' \
+        || { _pf_warn "后端权限预检未通过，远程升级入口会被置灰"; return 2; }
+    _pf_ok "om 交接对账通过（三真相已对齐）"
+    return 0
+}
+
+preflight_all() {
+    # 顺序即优先级：先环境，再产物，再网络与资源
+    local checks=(
+        _pf_docker_available
+        _pf_arch_match
+        _pf_checksums
+        _pf_image_names
+        _pf_ports
+        _pf_mysql_reach
+        _pf_resources
+        _pf_permission
+        _pf_windows
+        _pf_om_handoff
+    )
+    local rc todo=0 done_=0 c
+    printf 'S0 preflight —— 自检开始（只读）\n'
+    for c in "${checks[@]}"; do
+        rc=0
+        "${c}" || rc=$?
+        case "${rc}" in
+            0) done_=$((done_ + 1)) ;;
+            # 硬失败：环境不对时后续断言只会产生噪声，直接中止
+            2) printf 'S0 中止于 %s（前面 %d 项已通过）\n' "${c}" "${done_}" >&2; return 1 ;;
+            # 桩：记录并继续，让已实现项本轮就能跑出结果，但绝不进入写操作阶段
+            3) todo=$((todo + 1)) ;;
+            *) printf 'S0 中止：%s 返回了未约定的退出码 %s\n' "${c}" "${rc}" >&2; return 1 ;;
+        esac
+    done
+    if [ "${todo}" -gt 0 ]; then
+        printf '\033[0;33mS0 未完备：已实现 %d 项，尚有 %d 项为桩，为安全起见不进入写操作阶段\033[0m\n' "${done_}" "${todo}" >&2
+        return 1
+    fi
+    _pf_ok "preflight 全部通过"
+}

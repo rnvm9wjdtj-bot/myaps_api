@@ -1,0 +1,31 @@
+# MyAPS API bootstrap 交付包元数据（示例，由准备机生成，现场只读）
+# 契约定义：docs/spec/First-Deploy-Bootstrap-Spec.md §4.4
+# 装配器用途：装配前完整性/架构断言（S0），装配后溯源（S10 写 deploy_manifest.json）
+
+[package]
+ver=1.0.0
+built_at=20261227T1030
+builder=prepare/build_deliverable.sh
+# git_head：本次镜像对应的源码版本（S10 写进 deploy_manifest.json 供事后溯源）
+git_head=74f52b6
+
+[target]
+# arch: x86_64 | aarch64 —— 容器化后唯一的强绑定项
+# host_os: linux | windows —— 决定是否叠加 docker-compose.windows.yml
+arch=x86_64
+host_os=linux
+
+[image]
+app=gitea.chaoge.xyz/chaoge/myaps-api:74f52b6
+platform=linux/amd64
+redis=redis:7-alpine
+postgres=postgres:16-alpine
+uptime_kuma=louislam/uptime-kuma:1.23.13
+
+[files]
+# 路径相对 inbox/，值为 sha256:<摘要>；uptime-kuma tar 可不投递（装配器据此跳过该服务）
+# boot.env 不登记摘要：现场必须修改它，登记了反而会被 S0 当作篡改而中止
+images/myaps-api-74f52b6.tar=sha256:0000000000000000000000000000000000000000000000000000000000000000
+images/redis-7-alpine.tar=sha256:0000000000000000000000000000000000000000000000000000000000000000
+images/postgres-16-alpine.tar=sha256:0000000000000000000000000000000000000000000000000000000000000000
+tenant.tar.gz=sha256:0000000000000000000000000000000000000000000000000000000000000000

@@ -1,0 +1,328 @@
+# bootstrap 剩余任务交接（截至 2026-12-27）
+
+> 读者：换到新环境继续做这件事的人/Agent。
+> 契约文档是 [`First-Deploy-Bootstrap-Spec.md`](./First-Deploy-Bootstrap-Spec.md)（下称 spec），本文只写**接下来做什么、怎么判定做完**，不重复契约定义。
+> 操作手册见 [`scripts/bootstrap/README.md`](../../scripts/bootstrap/README.md)。
+> 范围：**只验 x86_64**，arm64 相关一律不在本批任务内（见 §7）。
+
+---
+
+## 0. 接手第一步：确认代码到位（重要）
+
+约定：Agent 不擅自 commit。截至本文写下之时，bootstrap 的全部改动**已进 git index（暂存）但未 commit**：
+
+```
+M  .dockerignore                     # 排除 scripts/bootstrap/ 不进镜像
+M  .gitignore                        # 追加 /inbox.done-*/ /.bs_sandbox/ /dist/
+A  scripts/bootstrap/…（全部新文件）
+AM docs/spec/First-Deploy-Bootstrap-Spec.md   # ← 暂存后又改过
+AM scripts/bootstrap/README.md                # ← 暂存后又改过（使用方法章节是后加的）
+?? docs/spec/Bootstrap-Next-Tasks.md          # ← 本文，尚未暂存
+```
+
+⚠　**换环境前必看**：`AM` 意味着 index 里的是**旧版本**（README 没有「使用方法」章节、spec 的 §13 还是旧进度表）。如果靠 `git stash` / `git commit` 同步，会丢这批后续修改；新环境若靠拷贝工作区文件则无此问题。请确保把**工作区当前内容**带走，并补 `git add`（本文 + 两个 `AM` 文件）。
+
+预期涉及的文件清单（共 13 个）：
+
+```
+.dockerignore  .gitignore
+docs/spec/First-Deploy-Bootstrap-Spec.md
+docs/spec/Bootstrap-Next-Tasks.md
+scripts/bootstrap/README.md
+scripts/bootstrap/assemble.sh
+scripts/bootstrap/assemble.ps1             # 仍是桩，故意保留
+scripts/bootstrap/inbox.example/boot.env
+scripts/bootstrap/inbox.example/manifest.in
+scripts/bootstrap/lib/preflight.sh
+scripts/bootstrap/prepare/build_deliverable.sh
+scripts/bootstrap/selftest/sandbox_selftest.sh
+scripts/bootstrap/systemd/myaps-bootstrap.path
+scripts/bootstrap/systemd/myaps-bootstrap.service
+```
+
+### 0.1 ⚠ 租配文件不在仓库里（必须手工带走）
+
+`.gitignore` 有意排除租户配置（第 92–94 行）：`project_files/**/dev.json`、`project_files/**/prod.json`、`project_files/**/remind.py`。以 ZEST 为例，git 里**只有 `client.py`**：
+
+| 文件 | 在仓库？ | 缺失后果 |
+| :--- | :--- | :--- |
+| `project_files/<TENANT>/client.py` | ✅ | — |
+| `project_files/<TENANT>/<PROJECT_JSON>.json`（如 `dev.json`） | ❌ 被忽略 | 产出的 `tenant.tar.gz` 里没有它 → S5 解包后缺租户配置，app 启动失败或行为错；compose 又是把宿主 `project_files/${PROJECT_DIR}` 直挂进容器的，没有镜像内置兜底 |
+| `project_files/<TENANT>/remind.py` | ❌ 被忽略 | 告警配置缺失（S5 的 `compileall` 也扫不到东西，校验形同虚设） |
+
+→ 新环境靠 `git clone` **拿不到这两份文件**：要么 `scp` 过来，要么选一个你确定能拿到完整租户目录的租户做实测。
+→ **不要为了交接把 `dev.json` 移出 gitignore 入库**：那是项目既有纪律（可能含客户连接信息），改用手工同步。
+
+### 0.2 基线自检
+
+到新环境后先跑一次自检，证明代码完整且逻辑未变（**这条命令是本文所有后续结论的基线**）：
+
+```bash
+cd <项目根>
+bash -n scripts/bootstrap/assemble.sh scripts/bootstrap/lib/preflight.sh \
+        scripts/bootstrap/prepare/build_deliverable.sh scripts/bootstrap/selftest/sandbox_selftest.sh
+bash scripts/bootstrap/selftest/sandbox_selftest.sh run     # 期望末尾 assemble rc=0
+```
+
+沙箱首行还会打印 `容器名解析: myaps_api ✓`（解析层回归，见 §3 的由来）。跑完产物在 `.bs_sandbox/`，可直接 `rm -rf`（KB～MB 级，无删除风险）。
+
+---
+
+## 1. 现状一句话
+
+| 期 | 内容 | 状态 |
+| :--- | :--- | :--- |
+| B1 | `prepare/build_deliverable.sh` 产包 | 代码完成。**x86_64 真产包未跑过**（只用 KB 级假镜像跑通了 P0–P6 与 S0 对接） |
+| B2/B3 | `assemble.sh` S0–S10 | 代码完成。**只在桩 docker 下跑绿**，真 daemon 一次没跑 |
+| B4 | om 页 `first_deploy` 识别 + 进度上报 | **未写代码**（`grep -rn "first_deploy\|_BOOTSTRAP_STEPS" static/monitor/ apps/` 零命中）。镜像排除项已完成 |
+| B5 | systemd path/timer 实机安装 | 单元文件已提供，**未装过** |
+| T2 | 沙箱桩保真度 | 存在 11 处"桩比现实宽松"，见 §3 |
+
+一句话结论：**主体实施完成，但"能用"这件事目前只有桩级证据。** 优先级严格是 T1 > T2 > T3 > T4 > T5。
+
+---
+
+## 2. T1：真机首跑（最高优先）
+
+目的不是"部署成功"，而是**把桩掩护掉的分支第一次真跑**。允许失败，失败信息比成功更有价值。
+
+### 2.1 环境清单
+
+准备机（需外网与工具链；**本开发机当前无外网**，可行的降级路径见 §2.2.1）：
+
+- docker（含 compose v2 插件）、git、tar、sha256sum；磁盘余量 ≥ 15GB（真 app 镜像 + 4 个 tar + 交付包会到 GB 级）。
+- 本机已能 `docker build` 本仓 `Dockerfile`（若近期改过 `requirements.txt`，先确认镜像能构建）。
+
+目标机（模拟客户机）：
+
+- 干净 Ubuntu 22.04 或 24.04，**只装 Docker + git**。刻意不要装 `jq` / `yq` / `nc` / `lsof` / `ss` / `curl`——装配器全都不依赖，装了会掩盖真实故障面。
+- 但“只装 Docker + git”**不等于零外部命令**：装配器在宿主侧实际会调 `tar`、`sha256sum`、`base64`、`df`、`awk`、`dd`。真机首跑前先确认：`command -v tar sha256sum base64 df awk`。若客户机是极简/国产化最小镜像，缺 `sha256sum` 会让 S0 `_pf_checksums` 失败、缺 `base64` 会让 S6 `_gen_secret` 失败（这两处都不在沙箱里验证过，见 §3 第 11 条）。
+- 本仓工作副本（`git clone`，或离线机用 `git bundle`）：`docker-compose.yml`、`.env.example`、`scripts/migrate/staging/` 都必须在。
+- **硬前提：`docker compose version` 能跑通（V2 插件形态）**。独立二进制 `docker-compose`（哪怕版本号是 v2.x）**不被接受**：`_pf_docker_available` 断言的就是 `docker compose version`，缺它 S0 直接中止。降级到 `docker-compose` 是 spec §12 的待做项，尚未实现。开工前先验：`docker compose version`。
+- 一个**真实可达的业务 MySQL**：需要真实账号、真实账套库（至少 2 个，如 `a01,a02`）、字符集 utf8mb4。S0 的 `_pf_mysql_reach` 与 S3 的 `pf_mysql_container_probe` 是两种强度（端口级 vs 认证级），必须真库才能触发。
+- 已知占用情况：`docker ps` / `docker compose ls` 先看 6379、5432、8000、3001 有没有被别的服务占——这是最可能第一次中止的点（`_pf_ports` 的"声明≠绑定"分支）。
+
+### 2.2 产真包（第一次真产）
+
+```bash
+cd <项目根>
+# 0) 让工作区 == 目标 ref（脚本不会替你 checkout）
+git checkout <git-ref> && git status --short      # 必须是干净的
+
+TENANT=<真实租户，如 ZEST> ARCH=x86_64 DRY_RUN=1 bash scripts/bootstrap/prepare/build_deliverable.sh <git-ref>   # 先看
+TENANT=<真实租户>        ARCH=x86_64        bash scripts/bootstrap/prepare/build_deliverable.sh <git-ref>
+```
+
+判据（全在脚本日志里）：
+
+- **先校 `git rev-parse --short HEAD` 等于你传的 ref，且工作区干净**。`build_deliverable.sh` 只把 ref 当标签用（镜像 tag + manifest `[package].git_head`），`step_build_image` 里的 `docker build .` 取的是**当前工作目录**，不会 checkout。两者不符 → `deploy_manifest.json` 的 `git_head` 就是骗人的，而镜像内没有 `.git`（`.dockerignore` 已排除），**事后无法反查**。这条只能在产包前守，产完就再也发现不了。
+- 先看租户目录内容完整：`ls project_files/<TENANT>/` 必须有 `<PROJECT_JSON>.json`（boot.env 里 `PROJECT_JSON` 指向它）与 `remind.py`。缺了它**P4 依然能打出一个“看起来正常”的 `tenant.tar.gz`**（打包命令不报错），到客户机 S5/S7 才暴露——这是最坑人的失败形态（成因见 §0.1）。
+- `P3` 每个 tar 的 `_tarname` 与 manifest `[files]` 键一一对应（形如 `images/myaps-api-<ref>.tar=sha256:...`）。
+- `P5 校验和样例：images/xxx.tar=sha256:<真值>`——若显示"未写出（images/ 为空？）"说明 P3 没产成。
+- 产出 `dist/myaps-bootstrap-<ver>-<TENANT>-x86_64.tar.gz`。
+
+📌 **DRY_RUN 的打印不能用来判断离线可行性**：`step_pull_deps` 里“本地已有则跳过”的条件带 `[ "${DRY_RUN}" != "1" ]`，所以演练时无条件列出 `docker pull redis:7-alpine`；真跑时若本地已有，会打印 `P2 redis:7-alpine 已在本地，跳过 pull`。别把演练输出当成“这次会失败”。
+
+#### 2.2.1 本开发机的实测结论（2026-12-27，下次别再重新探一遍）
+
+结论：**能产包，但只能复用已有镜像，不能从零构建**；而且本机**不能当客户机做装配实测**。
+
+| 探测项 | 结果 |
+| :--- | :--- |
+| `uname -m` / daemon `Architecture` | 均 `x86_64` → 产 amd64 无交叉问题 |
+| Docker Hub | ❌ 不可达（`docker manifest inspect python:3.12-slim` 超时）；而 `Dockerfile` 的 `ARG PYTHON_IMAGE=python:3.12-slim` 本地也没有 → **P1 真构建必败** |
+| 可用内存 | ❌ 约 0.8GB → 即便有网，`pip install -r requirements.txt`（pandas 等）极易 OOM |
+| 磁盘 | ✅ 约 21GB 可用（包约 1.2GB） |
+| `docker compose` V2 插件 | ❌ 未装（只有 standalone `/usr/local/bin/docker-compose`）→ 按 §2.1 的硬前提，**本机跑 `assemble.sh` 会在 S0 中止** |
+| 本地镜像 | ✅ app `gitea.chaoge.xyz/chaoge/myaps-api:b29af42`（757MB，`linux/amd64`，即 `origin/master`）、`redis:7-alpine`、`postgres:16-alpine`；❌ 无 uptime-kuma |
+
+因此本机可用的只有一条路（已跑过 DRY_RUN 编排验证）：
+
+```bash
+TENANT=ZEST ARCH=x86_64 SKIP_BUILD=1 WITH_KUMA=0 \
+    bash scripts/bootstrap/prepare/build_deliverable.sh b29af42
+```
+
+- **ref 只能写 `b29af42`**：写一个没构建过的 sha 会让 SKIP_BUILD 分支的 `docker image inspect` 不命中，回落到 `docker build` → 无网失败。
+- `WITH_KUMA=0` 合法：compose 里 `app` 的 `depends_on` 只有 `redis postgres`，所以 S0 `_pf_image_names` 对集合外的 uptime-kuma 只告警，S4 按 manifest 有无决定起不起。
+- 真正的装配（T1）必须在**装了 compose V2 插件**的目标机/客户机上进行，本机只能负责产包与取证。
+
+⚠️ **不要在这台机器上生成你删不掉的东西**：文件工具无法删除 >10MiB 的文件，`dist/` 下的真包是 GB 级，一旦产错只能人工清理。产完请立刻记录 tar 的完整路径。
+
+### 2.3 装配
+
+```bash
+tar -xzf myaps-bootstrap-<ver>-<TENANT>-x86_64.tar.gz -C /opt/myaps_api
+vi /opt/myaps_api/inbox/boot.env                          # 必填 5~8 项，见 README
+/opt/myaps_api/scripts/bootstrap/assemble.sh --plan       # 干跑，确认计划无异常再进下一步
+/opt/myaps_api/scripts/bootstrap/assemble.sh              # 真实装配，守看全程输出
+```
+
+逐步的真实判据（桩里全部被跳过，这里是第一次真验）：
+
+| 步 | 第一次真跑什么 | 看到什么算过 | 失败要留什么 |
+| :--- | :--- | :--- | :--- |
+| S0 | `/proc/net/tcp` 真端口、真 sha256、真 tar 内 platform | 全 ✓；端口被占时**明确中止且零副作用** | 完整 stdout；`inbox/` 未被改名 |
+| S3 | `docker load` 真镜像 + 镜像内 python 连真 MySQL | `Loaded image:` 后接认证级 `OK host accounts=a01,a02` | MySQL 报错原文（认证失败/库不存在/超时是三种类） |
+| S4 | 真 healthcheck：redis `ping`、postgres `pg_isready`；postgres **首次 initdb** | `redis healthy`、`postgres healthy` | `docker compose logs postgres`；**特别注意** `THIS_DB_PASSWORD` 只在首次 initdb 生效，若 initdb 失败过又改了值，数据卷里的口令不可补救 |
+| S5 | 镜像内 `compile()` 扫租户脚本 | 无语法错、`.tenant_checksum` 落盘 | 出错文件名与行 |
+| S6 | 真写 `.env` | `.env` 600、有 `.env.bak-<ts>`、口令已生成 | 不要贴出明文口令，只贴键名 |
+| S7 | `compose up -d app` 真起容器 | 容器起来且没 restart-loop | `docker logs` 尾部（装配器失败时已自动打印） |
+| S8 | 真跑 `scripts/migrate/staging/setup_staging_tables.sh` | 建表数与 `staging_tables.sql` 里 `CREATE TABLE` 条数一致 | 该脚本的原始输出（它自己会打印库名与表名） |
+| S9 | 容器内标准库打 `/monitor/api/health` + `/docs` | `S9 health 200` | `storage/s9_app_logs.txt`（装配器已存） |
+| S10 | om `challenge → login(HMAC) → /deploy/current` 真链路 | `checks.om_handoff=pass`；`deploy_manifest.json` 里 image 与 `.env` 的 `DOCKER_IMAGE` 一致 | 若 `warn`，贴 `PROBE_FAIL` 后面的原因（`401` / `URLError` / 镜像名不等 是三类） |
+
+### 2.4 收尾
+
+```bash
+cat /opt/myaps_api/storage/deploy_manifest.json           # 三真相：镜像名/image_id/git_head
+cat /opt/myaps_api/storage/first_deploy_report.md
+ls -d /opt/myaps_api/inbox.done-*                          # 已改名=不可重复触发
+# 口令取完即删：
+cat /opt/myaps_api/storage/.first_boot && rm -f /opt/myaps_api/storage/.first_boot
+```
+
+结果请写进本文 §9 的「实测记录」表，**不要只写"成功"**——失败分支的原文才是下批任务的输入。
+
+---
+
+## 3. T2：沙箱桩的不忠实点（决定"绿"的可信度）
+
+沙箱的桩 `docker` 比现实宽松，以下逐条**要么改桩收紧、要么在真机覆盖**。第 1 条已经造成过一次真实 bug。
+
+1. **`inspect` 不看容器是否存在**，任何名字一律返回 `running`/`healthy`/`true`。
+   → 后果：`_wait_healthy`、`om_handoff_probe` 的容器存在性判定从未被测。已发现的真实 bug：`_container_name()` 用 `grep -m1 container_name docker-compose.yml`，命中的是 redis 的 `myaps_redis`（app 的在第 76 行），于是 S10 一直在探错容器，桩恒真把它掩护住了。已修成按服务块取（新增 `_compose_svc_value`）并加了回归断言。
+   → 待办：让桩只对 `CSTATE` 里登记过的服务名返回 running，其余 `exit 1`（模拟 "No such object"）。
+2. **`compose up` 基本不失败**（除非 `BS_DOWN=<svc>`），也不产生真容器；`compose ps -q` 回吐自造 ID。
+   → 待办：桩应能模拟"镜像不在本地 → 尝试联网拉取 → 离线失败"这一**最真实的客户故障形态**（对应验收断言 2）。
+3. **`compose logs` 返回假文本**（或 `BS_LOG` 文件），关键字分类逻辑只按预设字符串命中。
+4. **`docker exec psql/createdb` 一律成功**，且不校验口令、不解析 SQL、表名清单写死。
+   → S8 的真实结果（权限、库名、SQL 语法、`-tAc` 输出格式）**完全未验证**，这是 S8 最大的未知。
+5. **`docker exec python` 探针按 heredoc 内容分派**，只认两条；真实返回体的 JSON 结构没有模拟（S10 对账靠解析 `mode=docker` 之类的行，真机是 JSON）。
+   → 待办：桩改成吐真 JSON，验证探针里的解析代码。
+6. **`docker run --entrypoint` 的 MySQL 探针**默认返回 `OK ... accounts=a01,a02`，除 `authfail` 模式外没有别的失败形态（超时、库不存在、字符集不符都未覆盖）。
+7. **S5 的 `compileall` 用宿主 `python3` 代替镜像内 python**，版本可能与镜像不一致 → 租户脚本的语法校验结果不可信。
+8. **`docker image inspect` 的 `{{.Id}}` 写死**假 sha256，`deploy_manifest.json` 里的 `image_id` 从未验证过真值格式（128 位 hex）。
+9. **端口可被 `PF_REDIS_BIND` / `PF_PG_BIND` 覆盖**（沙箱必需），真机上必须走默认 6379/5432，此时"boot.env 声明端口 ≠ 容器实际绑定"才第一次有机会触发（`portmismatch` 模式只测了 S0 判定，没测真绑定）。
+10. **`docker info` 恒返回 `Server.Os=linux` / `Architecture=x86_64`**，S2 的分支与 Windows override 路径在沙箱里不可达（与 §7 的 B6 后置一致，暂不处理）。
+11. **沙箱跑在完整开发机上，所以宿主侧的 `tar` / `sha256sum` / `base64` / `df` / `awk` / `dd` 仍是被依赖的**——它们的存在性从未在纯净系统上验证过。→ 待办：真机首跑前按 §2.1 的命令先校一遍（S0 本身不会告诉你“缺 sha256sum”，而是在 `_pf_checksums` 里报一个看起来像摘要不符的错）。
+
+> 改桩纪律：任何新桩分支都必须**只用 KB 级数据**，别在仓库里留下删不掉的大文件。
+
+---
+
+## 4. T3：B4 —— om 页识别"未经首次部署"（唯一还欠的 P0 代码）
+
+目标验收用例（spec §13 B4）：**未首次部署的机器，打开 om 页有明确提示**，而不是一个静默可用的页面。
+
+### 4.1 后端落点
+
+文件：`apps/common/monitor/routers.py`
+
+- 在 `deploy_current()`（约 L3267）的返回 `data` 里增加一段 `bootstrap` 信息。数据源：`BASE_DIR / "storage" / "deploy_manifest.json"`
+  （容器内路径 `/app/storage` **已由 compose 挂载**，见 `docker-compose.yml` 的 app volumes，因此无需新增挂载）。
+- 判定：
+  - 文件不存在 → `bootstrap: {"first_deploy_via_assembler": false}`，并给出 `reason`（区分「从未装配」与「装配器版本过旧未写 manifest」——后者看 `storage/.bootstrap.lock` 或 `.first_boot` 是否存在）。
+  - 存在 → 解析出 `tenant`、`image`、`git_head`、`deployed_at`、`bootstrap_ver` 直接回给前端（Pydantic 不强约束，缺键给 `null`）。
+- **纪律**：解析失败绝不能 500。这个接口是 om 页主链路，读不到就退化成 `first_deploy_via_assembler: false` + 一句 `error`。用 `try/except Exception` 包住，内部 `logger.fail` 一次即可，不要重复记录。
+- 若要新增路径参数路由，必须接 `_reject_if_invalid_business_key`（见 AGENTS.md）；本任务预计不涉及。
+
+### 4.2 进度上报（`_BOOTSTRAP_STEPS`）
+
+当前**装配器完全不写进度文件**（`grep -n "progress" scripts/bootstrap/assemble.sh` 零命中），所以这是一条需要双边约定新契约的活：
+
+1. 装配器侧：`assemble.sh` 每步开始/结束时把状态追加写 `storage/.bootstrap_progress`（建议 `key=value` 行式：`step=S4`、`state=running|done|failed`、`ts=`、`msg=`）。写入必须 `umask 077`，且**失败不阻断装配**（照 S10 写报告的写法：`|| { log "S? 告警：写进度失败（不影响部署）"; }`）。
+2. 后端侧：读该文件，返回 `steps: [{step,state,ts,msg}]`，缺文件返回空数组。
+3. 前端侧：`static/monitor/om.html` 的 `loadDeployInfo()`（约 L1019）消费，未首次部署时提示"请投递 bootstrap 交付包并执行 `scripts/bootstrap/assemble.sh`"，装配进行中时展示步骤进度。
+
+> 决策点（做之前先定，别中途改）：进度文件用**行式 key=value** 还是 JSON。建议行式——装配器侧已有纯 bash 写 JSON 的负担（`deploy_manifest.json` 是唯一一处），再加一份会让 S10 的转义风险翻倍；且行式在"装配中途被 kill"时仍可读。
+
+### 4.3 安全边界（别顺手做）
+
+- **不要**在 om 页新增"远程触发首次部署"的入口。首次部署是宿主侧行为（systemd path / ssh），前端只做展示。
+- om 页的 `permission_ok` 语义不要改动，它服务的是既有升级链路。
+
+---
+
+## 5. T4：B5 —— systemd 无人值守实机安装
+
+```bash
+cp scripts/bootstrap/systemd/myaps-bootstrap.{path,service} /etc/systemd/system/
+sed -i 's#/opt/myaps_api#<实际部署目录>#' /etc/systemd/system/myaps-bootstrap.*
+systemctl daemon-reload && systemctl enable --now myaps-bootstrap.path
+journalctl -u myaps-bootstrap.service -f
+```
+
+判据与注意：
+
+- 只 `scp` 交付包（解包出 `inbox/manifest.in`），**不手工执行任何命令**，服务应在 `TimeoutStartSec=1800` 内自动可用（spec B5 验收）。
+- 输出落 `logs/first_boot.log`（unit 里是 `append:`，确认目录已存在，否则 `StandardOutput=append:` 会静默丢弃）。
+- 与客户机已有的 `myaps_app.service`（若用 systemd 托管 app 容器）互斥：unit 注释已写明处理方式——装配成功写 `deploy_manifest.json` 后再由运维 enable `myaps_app.service`。**实测时要确认没有两个 unit 抢 `compose up`**（会撞 `.bootstrap.lock` 之外还撞端口）。
+- 失败重试：需要"每 10 分钟重试直到成功"就另建 `.timer` 指向 `myaps-bootstrap.service`（本批只提供文件，未包含 timer，按需补）。
+- 未装 systemd 的机器：用现有 crond 跑同一条 `assemble.sh --unattended`。
+
+> `--unattended` 只是语义标记，装配器本身全程无交互提示（`set -euo pipefail`，失败即退出）。别指望它有什么额外行为，也别为了"配得上这个名字"去加交互。
+
+---
+
+## 6. T5：三条只能在真机过的验收断言
+
+spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmismatch` 覆盖，剩下三条：
+
+2. **拔网线**：`assemble.sh` 全程零外部网络。重点看 compose 会不会试图联网拉镜像（镜像名与 manifest 不一致时它**会** pull，这正是要抓的故障）。取证：`docker events` 或 S0 的 `✓` 序列里没有任何 pull 尝试。
+3. **om 升级闭环（G4）**：首次部署完成后，立刻在 om 页用镜像 tar 执行一次升级并成功回到 healthy。这条同时验证 S10 的挂载前提检查（`/app/.env`、`/app/docker-compose.yml`、`/var/run/docker.sock` 三条按**挂载目标**判定）是否真的成立。
+5. （若将来做 B6 才有）Windows 侧浏览器能打 `http://<ip>:8000/docs`，不止 `compose ps` 为 Up。
+
+补充人工验收三步（README「三、产物与验收」）：浏览器开 `http://<本机IP>:8000/monitor/om.html` → om 页"当前镜像"与 `deploy_manifest.json` 一致 → 校对监控表数量与 `TRUNON_SCHEDULER`（默认关，验收后再开）。
+
+---
+
+## 7. 本批明确不做
+
+| 项 | 处理 |
+| :--- | :--- |
+| **arm64 / aarch64 实机产包与部署** | 按本批指示排除。代码里的 `ARCH=aarch64` → `linux/arm64` 分支（buildx + `_assert_platform`）**保留不删**，它不产生维护成本，删了反而要重写；只是不列入待办，也**不要向客户交付 arm 包** |
+| **B6 Windows**（`docker-compose.windows.yml` + `assemble.ps1`） | 后置。现状：`docker-compose.windows.yml` **文件不存在**，`assemble.ps1` 64 行仅 S0 只读探测，S1–S10 全是注释 + `Stop-Step` 抛出。**spec §13 排序理由 2 的禁令仍然有效**：未做 B6 不得把 Linux 装配器卖给 Windows 客户（故障形态"容器全 Up 但页面打不开"最难自查） |
+| B7 激活码（P1） | 需另立项目，见 spec §15 |
+| B8/B9（P2） | 触发条件未到（发布频次/hotfix/客户数），见 spec §13 排序理由 3 |
+| `pf_mysql_container_probe` 的 Windows 分支 | 随 B6 一起 |
+
+---
+
+## 8. 现场坑（已踩过，别重复）
+
+**bash 侧**
+
+- `set -euo pipefail` + `... | head -1` → SIGPIPE 让退出码变 141，把上游"成功"变成"失败"。需要截断时先存变量再截。
+- 命令替换失败在 `set -e` 下**静默终止脚本**（看不到错误行）。所有 preflight 断言的调用约定是 `f || rc=$?` 接单；`_pf_fail` 返回 2，若被函数尾部 `return 0` 吞掉就变成通过——新增断言务必检查这条。
+- 桩脚本里 `[ -t 0 ] && cat` 会在 stdin 是终端时**挂死整个自检**；只有 `docker exec -i` 才该消费 stdin。
+- `.env` 渲染的幂等写法固定为：渲染到临时件 → `cmp -s` 一致就不写 → 写前 `cp -p` 备份 → `umask 077` 落盘 → 逐项回读。口令**只沿用不轮换**（`THIS_DB_PASSWORD` 首次 initdb 已写进数据卷，换值即连不上）。
+
+**仓库/工具侧**
+
+- `.gitignore` 里的 `tests/` 无前导斜杠，**匹配任意层级**——所以自检目录叫 `selftest/`（曾经放在 `scripts/bootstrap/tests/` 导致新文件在 `git status` 里根本看不见）。
+- 文件工具无法删除 >10MiB 文件：测试夹具必须 KB 级（镜像 tar 用 `docker save` 形态的元数据壳，见 selftest 的 `mk_image_tar`）。真机产包会产 GB 级文件，动手前先想清楚放哪。
+- Agent 不得自行 `git add` / `git commit`。
+
+**设计侧（改动前必读）**
+
+- **执行序 ≠ spec 表格序**：`S0→S1→S2→S3→S5→S6→S4→S7→S8→S9→S10`。S6 必须先于 S4——postgres 块靠 `env_file` 插值，且 `POSTGRES_PASSWORD`/`THIS_DB_PASSWORD` 只在首次 initdb 生效，晚一步就是不可补救的口令/数据卷错配。
+- host 网络下 redis 固定 6379、postgres 官方镜像不支持改端口：boot.env 的 `REDIS_PORT`/`THIS_DB_PORT` 只决定 app 连哪，**声明与实际绑定不一致必须中止**，不能静默改。
+- `manifest.in` 的 `[files]` 键**相对 inbox/**（`images/xxx.tar`），S0 `_pf_checksums` 用 `${INBOX_DIR}/${rel}` 拼接；写漏前缀表现为"校验和样例：未写出"。
+- **boot.env 不登记 sha256**：现场必须改它，登记了会在 S0 被当篡改而中止。
+- boot.env 的键必须是 `.env.example` 的子集（S6 透传按基线存在性过滤，不在基线的告警忽略）；新增配置项先补 `.env.example`。
+- om 重建纪律：容器内只允许 `docker compose up -d --no-deps app`，禁止全量 `up -d`（会联动重建中间件）。
+- 产包传的 git ref **只是标签，不会 checkout**（细节见 §2.2）：版本溯源一旦写错不可事后发现。
+
+---
+
+## 9. 实测记录（做完就填，别另开文件）
+
+| 任务 | 日期 | 机器/OS | 结果 | 失败原文位置 |
+| :--- | :--- | :--- | :--- | :--- |
+| T1 真机首跑 | | | | |
+| T2 桩收紧（逐条） | | | | |
+| T3 B4 om 识别 | | | | |
+| T4 systemd | | | | |
+| T5-2 拔网线 | | | | |
+| T5-3 om 升级闭环 | | | | |
