@@ -113,6 +113,7 @@ window.__i18n_de_DE__ = {
     'monitor.metric.direction': 'Richtung',
     'monitor.metric.direction_inbound': 'Eingehend',
     'monitor.metric.direction_outbound': 'Ausgehend',
+    'monitor.metric.http_io_rpm': 'Eing. {inbound} / Ausg. {outbound} RPM',
     'monitor.metric.total_received': 'Empfangen gesamt',
     'monitor.metric.total_sent': 'Gesendet gesamt',
     'monitor.metric.request_body': 'Request-Body',

@@ -113,6 +113,7 @@ window.__i18n_zh_CN__ = {
     'monitor.metric.direction': '方向',
     'monitor.metric.direction_inbound': '入站',
     'monitor.metric.direction_outbound': '出站',
+    'monitor.metric.http_io_rpm': '入 {inbound} / 出 {outbound} RPM',
     'monitor.metric.total_received': '总接收',
     'monitor.metric.total_sent': '总发送',
     'monitor.metric.request_body': '请求体',

@@ -112,6 +112,7 @@ window.__i18n_en_US__ = {
     'monitor.metric.direction': 'Direction',
     'monitor.metric.direction_inbound': 'Inbound',
     'monitor.metric.direction_outbound': 'Outbound',
+    'monitor.metric.http_io_rpm': 'In {inbound} / Out {outbound} RPM',
     'monitor.metric.total_received': 'Total Received',
     'monitor.metric.total_sent': 'Total Sent',
     'monitor.metric.request_body': 'Request Body',

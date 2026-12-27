@@ -287,6 +287,26 @@ body {
     gap: 24px;
 }
 
+/* 收发请求卡片 badge：正常态仅显示实时 RPM 小字（绿色底色已表达健康），离线态临时显示「后端离线」主文案 */
+#http-io-badge {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    line-height: 1.25;
+    gap: 2px;
+    /* 仅一行小字时补足视觉高度，与其它卡片 badge 对齐 */
+    min-height: 24px;
+    box-sizing: border-box;
+}
+
+#http-io-badge-rpm {
+    font-size: 11px;
+    font-weight: 500;
+    font-family: monospace;
+    /* 小字与 badge 同色（绿色 healthy / 红色 error / 灰色 offline），靠颜色本身表达状态 */
+}
+
 /* om 页隐藏入口 emoji：悬停保持普通指针，不泄露可交互暗示 */
 #om-entry-emoji {
     cursor: default;

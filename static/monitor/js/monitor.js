@@ -8,6 +8,25 @@ let dbLatencyChart = null;
 let httpIoTrendChart = null;
 let _inboundHourlyCache = null;
 let _outboundHourlyCache = null;
+// 收发请求 badge 小字：实时 RPM（近60秒滑动窗口），入站/出站分别缓存，合并渲染
+let _httpIoInboundRpm = null;
+let _httpIoOutboundRpm = null;
+
+// 渲染 #http-io-badge-rpm 小字：仅当入站/出站任一 RPM 已有真实数据时显示
+function updateHttpIoBadgeRpm() {
+    const el = document.getElementById('http-io-badge-rpm');
+    if (!el) return;
+    if (_httpIoInboundRpm === null && _httpIoOutboundRpm === null) {
+        el.style.display = 'none';
+        return;
+    }
+    const inbound = _httpIoInboundRpm ?? 0;
+    const outbound = _httpIoOutboundRpm ?? 0;
+    el.textContent = (typeof i18n !== 'undefined')
+        ? i18n.t('monitor.metric.http_io_rpm', { inbound, outbound })
+        : `入 ${inbound} / 出 ${outbound} RPM`;
+    el.style.display = 'inline';
+}
 let refreshInterval = null;
 let originalTitle = document.title;
 let titleAlertInterval = null;
@@ -49,6 +68,8 @@ window.addEventListener('langchange', () => {
     updateRedisBadge();
     renderDigestTable();
     refreshStatusIndicatorI18n();
+    // 语言切换时重渲染收发请求 badge 小字（含插值文案）
+    updateHttpIoBadgeRpm();
 });
 
 // 存储实际错误状态
@@ -855,11 +876,11 @@ let _previousHealthOffline = false;
 let _offlineModalDismissed = false;
 
 // 需要统一置为 "后端离线" 文案的卡片徽章 ID（非 nav-badge，非 #alerts-badge / #resource-badge-text 这种子元素）
-// 注意：resource-badge / db-server-badge 有子元素结构（text 装配置文本 + uptime 装运行时长），
-// 不能被一刀切 textContent，因此从列表中移除，在离线态/恢复态函数里单独处理。
+// 注意：resource-badge / db-server-badge / http-io-badge 有子元素结构
+// （text 装配置文本 + rpm 小字），不能被一刀切 textContent，因此从列表中移除，
+// 在离线态/恢复态函数里单独处理。
 const _OFFLINE_BADGE_IDS = [
     'db-server-mini-badge',
-    'http-io-badge',
     'scheduler-badge',
     'event-overview-badge',
     'db-detail-badge',
@@ -936,6 +957,23 @@ function _applyOfflineStateIfChanged() {
         }
     }
 
+    // 2c. http-io-badge 单独处理：正常态只有 RPM 小字，离线时临时显示「后端离线」主文案
+    // 并隐藏 RPM 小字；恢复后由下一轮 fetch 重新切回 healthy + 仅 RPM 小字。
+    {
+        const io = document.getElementById('http-io-badge');
+        if (io) {
+            io.classList.remove('healthy', 'warning', 'error', 'disabled');
+            io.classList.add('offline');
+            const ioText = document.getElementById('http-io-badge-text');
+            if (ioText) {
+                ioText.textContent = badgeText;
+                ioText.style.display = 'inline';
+            }
+            const ioRpm = document.getElementById('http-io-badge-rpm');
+            if (ioRpm) ioRpm.style.display = 'none';
+        }
+    }
+
     // 3. nav-badge / alerts-badge → 隐藏（没有未读内容）
     _OFFLINE_NAV_BADGE_IDS.forEach((id) => {
         const el = document.getElementById(id);
@@ -1006,6 +1044,18 @@ function _clearOfflineStateIfChanged() {
                 dbText.textContent = dbText.dataset.offlineOrig;
                 delete dbText.dataset.offlineOrig;
             }
+        }
+    }
+
+    // http-io-badge 单独还原：移除 offline 类、恢复 healthy；主文案隐藏（正常态只留 RPM 小字），
+    // RPM 小字无需手动还原——下一轮 fetchHTTP/fetchOutboundHTTP → updateHttpIoBadgeRpm 会用真实数据重写。
+    {
+        const io = document.getElementById('http-io-badge');
+        if (io) {
+            io.classList.remove('offline');
+            io.classList.add('healthy');
+            const ioText = document.getElementById('http-io-badge-text');
+            if (ioText) ioText.style.display = 'none';
         }
     }
 
@@ -2562,13 +2612,19 @@ function updateHTTPDisplay(data) {
     getElement('http-total-inbound').textContent = formatBytes(inboundRequestBytes);
     getElement('http-total-outbound').textContent = formatBytes(inboundResponseBytes);
 
-    // 收发请求统一徽章：只要网络组件正常即显示"运行中"，不再按错误率分级
-    // （错误率高低已在表格错误率列直接体现）
+    // 收发请求统一徽章：正常态只保留绿色 + RPM 小字，不再显示「运行中」主文案
+    // （绿色 healthy 已足够指示运行正常；错误率高低在表格错误率列直接体现）
     const badge = getElement('http-io-badge');
     if (badge) {
         badge.className = 'badge healthy';
-        badge.textContent = typeof i18n !== 'undefined' ? i18n.t('monitor.status.running') : '运行中';
+        // 正常态主文案隐藏（仅离线态由 offline 分支临时显示「后端离线」）
+        const badgeText = getElement('http-io-badge-text');
+        if (badgeText) badgeText.style.display = 'none';
     }
+    // 缓存入站实时 RPM，供 badge 小字合并渲染（出站在 fetchOutboundHTTP 中另存）
+    _httpIoInboundRpm = (data.summary && typeof data.summary.requests_per_minute === 'number')
+        ? data.summary.requests_per_minute : 0;
+    updateHttpIoBadgeRpm();
     
     // 更新接收请求页签的红点角标（仅在异常状态发生变化时显示）
     const apiRequestsBadge = getElement('api-requests-badge');
@@ -6556,6 +6612,10 @@ async function fetchOverviewOutboundRequests() {
 
         // 更新overview页面的统计
         updateOverviewOutboundSummary(summary);
+        // 缓存出站实时 RPM，供收发请求 badge 小字合并渲染
+        _httpIoOutboundRpm = (typeof summary.requests_per_minute === 'number')
+            ? summary.requests_per_minute : 0;
+        updateHttpIoBadgeRpm();
         
         // 更新overview页面的请求列表（显示最近5条）
         const recentRequests = filteredRequests.slice(0, 5);
