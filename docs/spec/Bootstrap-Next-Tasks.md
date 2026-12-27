@@ -324,6 +324,8 @@ spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmism
 
 | 任务 | 日期 | 机器/OS | 结果 | 失败原文位置 |
 | :--- | :--- | :--- | :--- | :--- |
+| T0 准备机产包 | 2026-12-27 | 本开发机 Ubuntu 24.04 / docker 29.x（**containerd 镜像存储**） | ✅ 产出 `myaps-bootstrap-a361828-ZEST-x86_64.tar.gz`（448M，4 个 image tar 均 `linux/amd64`，manifest `[files]` 与 tar 名一一对应，校验和为真值）；镜像内 `import main` 通过、含 `static/lib/i18n/*` 与最新 `history-logs.html` | — |
+| ↳ 附带结论 | 同上 | 同上 | ⚠️ **containerd 存储下 `docker save` 出的是 OCI 布局（`blobs/sha256/…`）而非传统 `<id>.json`**，但顶层仍有 `manifest.json`，`_tar_osarch` 取 `Config` 字段拼路径的写法兼容（实测 4 个真 tar 全部正确解出 `linux/amd64`）。而包体积只有 `docker images` 的约 1/4（app 833MB→tar 184M），**别拿 tar 体积反推镜像大小** | — |
 | T1 真机首跑 | | | | |
 | T2 桩收紧（逐条） | | | | |
 | T3 B4 om 识别 | | | | |
