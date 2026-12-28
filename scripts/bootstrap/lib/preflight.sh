@@ -153,10 +153,21 @@ _boot_get() {
     line="$(grep -E "^[[:space:]]*${key}[[:space:]]*=" "${BOOT_ENV}" | tail -1 || true)"
     [ -n "${line}" ] || return 1
     val="${line#*=}"
-    val="${val%%#*}"
+    # 只剥“由空白引出的行尾注释”：无条件 ${val%%#*} 会把 ab#cd 这类口令截成 ab，
+    # 而 S6 正是拿这个返回值写进 .env 的 → 静默写错口令，现场只看到鉴权失败查不到根因
+    val="$(printf '%s' "${val}" | sed 's/[[:space:]]#.*$//')"
     val="$(printf '%s' "${val}" | tr -d '[:space:]')"
     [ -n "${val}" ] || return 1
     printf '%s' "${val}"
+}
+
+# 示例占位值词表：全仓只留这一份（S0 预检与 S6 渲染同源），
+# 分两处写必然漂——一边放行一边拦，现场看到的就是“相矛盾的两条结论”
+_env_is_placeholder() {
+    case "$1" in
+        ""|your_password|your-admin-password|your-api-key-here|YOUR_PROJECT_DIR|CHANGEME|changeme|CHANGE_ME|change_me|your-aps-host) return 0 ;;
+    esac
+    return 1
 }
 
 # boot.env 里出现过的键（S6 透传未显式映射的对接项用，保留文件原有顺序）
@@ -164,6 +175,49 @@ _boot_keys() {
     [ -f "${BOOT_ENV}" ] || return 1
     grep -E "^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=" "${BOOT_ENV}" \
         | sed 's/[[:space:]]*=.*//' | awk '!seen[$0]++'
+}
+
+# ------------------------------------------------------------
+# 租户 json 的 env 段：boot.env 留空时的兜底源（spec §5 配置模型）
+# S0 时租户目录还没解包（S5 才解），所以只从 inbox/tenant.tar.gz 里抽单个 json；
+# 壳侧只判断“键名在不在”，不在 bash 里解析 JSON 值——取值的合并语义交给
+# 容器内 python（与 core/settings.py 的 os.getenv(k) or json["env"][k] 同源）
+# ------------------------------------------------------------
+
+# 从租户包里抽 ${PJ}.json 到 storage/（含明文口令，所以 umask 077）
+_tenant_json_prepare() {
+    local pkg="${INBOX_DIR}/tenant.tar.gz" pdir pj
+    TENANT_JSON_EXTRACT="${TENANT_JSON_EXTRACT:-${STORAGE_DIR:-${APP_ROOT}/storage}/.tenant_json.env}"
+    TENANT_JSON_MEMBER=""
+    [ -f "${pkg}" ] || return 1
+    pdir="$(_boot_get PROJECT_DIR || true)"; [ -n "${pdir}" ] || return 1
+    # 与 build_deliverable.sh 的 TENANT / assemble.sh S5 的 PROJECT_DIR 校验同源；
+    # pdir 要进 grep -E 正则，不限死字符集的话元字符会宽匹配抽错 json
+    [[ "${pdir}" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+    pj="$(_boot_get PROJECT_JSON || true)"; pj="${pj:-dev}"
+    [[ "${pj}" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+    # 兼容两种打包形态（与 assemble.sh S5 一致）：project_files/<T>/<pj>.json 与 <T>/<pj>.json
+    TENANT_JSON_MEMBER="$(tar -tzf "${pkg}" 2>/dev/null | grep -E "(^|/)${pdir}/${pj}\.json$" | head -1 || true)"
+    [ -n "${TENANT_JSON_MEMBER}" ] || \
+        TENANT_JSON_MEMBER="$(tar -tzf "${pkg}" 2>/dev/null | grep -E "^${pj}\.json$" | head -1 || true)"
+    [ -n "${TENANT_JSON_MEMBER}" ] || return 1
+    mkdir -p "${STORAGE_DIR:-${APP_ROOT}/storage}" 2>/dev/null || return 1
+    ( umask 077; tar -xzOf "${pkg}" "${TENANT_JSON_MEMBER}" > "${TENANT_JSON_EXTRACT}" ) 2>/dev/null || return 1
+    # 抽取件只抽一次，S0 与 S3 会各调一次，报声只在首次——否则带明文路径的日志会重复刷屏
+    if [ -z "${TENANT_JSON_PREPARED:-}" ]; then
+        # 这份抽取件带明文口令，且 storage/ 是挂进 app 容器的，所以必须报清权限与寿命（S3 复检完由 assemble.sh 删）
+        _pf_ok "已抽出 ${TENANT_JSON_MEMBER} → ${TENANT_JSON_EXTRACT}（权限 $(stat -c %a "${TENANT_JSON_EXTRACT}" 2>/dev/null || echo '?')，仅供 S0/S3 兜底校验，S3 后删除）"
+        TENANT_JSON_PREPARED=1
+    fi
+    return 0
+}
+
+# 该键在租户 json 的 env 段里是否真有值（null / 空串算没有，与 settings.py 的 or 一致）
+# 注：不卡 env 块边界，因为 MYAPS_DB_* 只会出现在 env 段；真出现在别处属于配置异常
+_tenant_json_has() {
+    local key="$1"
+    [ -f "${TENANT_JSON_EXTRACT:-}" ] || return 1
+    grep -qE "\"${key}\"[[:space:]]*:[[:space:]]*(\"[^\"]+\"|[0-9]+)" "${TENANT_JSON_EXTRACT}"
 }
 
 # 主机视角 TCP 探测：纯 bash /dev/tcp，不依赖 nc/telnet（客户机没这些）
@@ -441,25 +495,51 @@ _pf_mysql_reach() {
         _pf_warn "未找到 ${BOOT_ENV}：无法预检业务库连接（S6 渲染 .env 时会再验）"; return 0
     fi
 
-    local host port dbset maindb server_os
+    local host port dbset maindb server_os dbpw
+    _tenant_json_prepare || true
     host="$(    _boot_get MYAPS_DB_HOST || true)"
     port="$(    _boot_get MYAPS_DB_PORT || true)"
     dbset="$(   _boot_get MYAPS_DB_SET  || true)"
     maindb="$(  _boot_get MYAPS_MAIN_DB || true)"
 
+    # boot.env 留空不再是错：业务库参数允许由租户 json 的 env 段提供。
+    # 但必须确认 json 里真有这个键，否则会一路活到 S7 才报连不上
     if [ -z "${host}" ] || [ -z "${port}" ]; then
-        _pf_fail "boot.env 缺 MYAPS_DB_HOST / MYAPS_DB_PORT（.env.example 默认 localhost:3333 几乎不会是真实业务库）"
-        return $?
+        if ! _tenant_json_has MYAPS_DB_HOST || ! _tenant_json_has MYAPS_DB_PORT; then
+            _pf_fail "boot.env 的 MYAPS_DB_HOST/PORT 留空，且租户 json（${TENANT_JSON_MEMBER:-未抽到}）的 env 段里也没有——业务库地址得有一个来源"
+            return 2
+        fi
+        _pf_warn "业务库地址取自租户 json（boot.env 留空）：S0 无法做端口探测，交由 S3 认证级复检兜底"
     fi
-    [[ "${host}" =~ ^[A-Za-z0-9._-]+$ ]]   || { _pf_fail "MYAPS_DB_HOST 含非法字符：${host}"; return $?; }
-    [[ "${port}" =~ ^[0-9]{1,5}$ ]]        || { _pf_fail "MYAPS_DB_PORT 不是数字：${port}"; return $?; }
-    [[ "${dbset}" =~ ^[A-Za-z0-9_,-]*$ ]]  || { _pf_fail "MYAPS_DB_SET 含非法字符：${dbset}"; return $?; }
+    if [ -n "${host}" ]; then
+        [[ "${host}" =~ ^[A-Za-z0-9._-]+$ ]] || { _pf_fail "MYAPS_DB_HOST 含非法字符：${host}"; return 2; }
+    fi
+    if [ -n "${port}" ]; then
+        [[ "${port}" =~ ^[0-9]{1,5}$ ]] || { _pf_fail "MYAPS_DB_PORT 不是数字：${port}"; return 2; }
+    fi
+    [[ "${dbset}" =~ ^[A-Za-z0-9_,-]*$ ]]  || { _pf_fail "MYAPS_DB_SET 含非法字符：${dbset}"; return 2; }
 
-    # 口令本身不解析值（不进日志也不回显），但示例占位字面量必须拦：
+    # 口令不解析值也不回显，但示例占位字面量必须拦：
     # 从示例直拷忘改是现场最高频的错法，而它能一路活到 S9 健康等待才报鉴权失败
-    case "$( _boot_get MYAPS_DB_PASSWORD || true )" in
-        ""|CHANGEME|changeme|CHANGE_ME|change_me|your_password) _pf_fail "boot.env 的 MYAPS_DB_PASSWORD 为空或仍是示例占位值（不回显口令）"; return $? ;;
-    esac
+    dbpw="$( _boot_get MYAPS_DB_PASSWORD || true)"
+    if [ -z "${dbpw}" ]; then
+        # 留空=交给 json，但得确认 json 真有；两个来源都没口令是致命配置
+        _tenant_json_has MYAPS_DB_PASSWORD \
+            || { _pf_fail "boot.env 的 MYAPS_DB_PASSWORD 留空，且租户 json 的 env 段里也没有该键——业务库口令至少得有一个来源"; return 2; }
+        _pf_warn "业务库口令取自租户 json（boot.env 留空）"
+    elif _env_is_placeholder "${dbpw}"; then
+        _pf_fail "boot.env 的 MYAPS_DB_PASSWORD 仍是示例占位值（不回显口令）"; return 2
+    fi
+
+    # USER/SET/MAIN_DB 与 HOST/PORT/PASSWORD 同款双来源断言：留空=交给 json，
+    # 两边都没给就不能放行——空账套集会让 S3 探针静默通过，一路活到业务运行期才炸
+    local acct_key
+    for acct_key in MYAPS_DB_USER MYAPS_DB_SET MYAPS_MAIN_DB; do
+        [ -n "$( _boot_get "${acct_key}" || true )" ] && continue
+        _tenant_json_has "${acct_key}" \
+            || { _pf_fail "boot.env 的 ${acct_key} 留空，且租户 json 的 env 段里也没有该键——业务库账套配置至少得有一个来源"; return 2; }
+        _pf_warn "${acct_key} 取自租户 json（boot.env 留空）"
+    done
 
     # 账套配置自洽：主账套必须在账套列表内（应用启动到数据推送才报错，现场难查）
     if [ -n "${dbset}" ] && [ -n "${maindb}" ]; then
@@ -467,19 +547,24 @@ _pf_mysql_reach() {
             || { _pf_fail "MYAPS_MAIN_DB=${maindb} 不在 MYAPS_DB_SET=${dbset} 内"; return $?; }
         _pf_ok "账套配置自洽：main=${maindb} ∈ set(${dbset})"
     elif [ -z "${dbset}" ]; then
-        _pf_warn "MYAPS_DB_SET 未填写，无法预检账套存在性"
+        # 能走到这里说明 json 里有 SET（否则上面的双来源断言已中止），只是壳侧不解析值，
+        # 所以这条不是“没填”而是“填在 json 里、主账套归属改由 S3 合并后判”
+        _pf_warn "账套配置取自租户 json，壳侧不解析值，故未做“主账套∈账套集”预检"
     fi
 
     server_os="$(_server_os)"
-    if ! _tcp_probe "${host}" "${port}" 3; then
-        local hint=""
-        case "${host}" in
-            localhost|127.*|::1) hint="—— host 网络下 localhost 指部署机本机；业务库在另一台机器时必须写它的 IP/域名" ;;
-        esac
-        _pf_fail "业务库 TCP 不通：${host}:${port}${hint}（账套=${dbset:-?}）"
-        return $?
+    # boot.env 填了地址才探；留空时 host 不在壳侧解析（交给容器内 python 合并），跳过探测
+    if [ -n "${host}" ] && [ -n "${port}" ]; then
+        if ! _tcp_probe "${host}" "${port}" 3; then
+            local hint=""
+            case "${host}" in
+                localhost|127.*|::1) hint="—— host 网络下 localhost 指部署机本机；业务库在另一台机器时必须写它的 IP/域名" ;;
+            esac
+            _pf_fail "业务库 TCP 不通：${host}:${port}${hint}（账套=${dbset:-?}）"
+            return 2
+        fi
+        _pf_ok "业务库端口可达：${host}:${port}"
     fi
-    _pf_ok "业务库端口可达：${host}:${port}"
 
     if [ "${server_os}" = "windows" ]; then
         _pf_warn "Windows 容器下 host 网络不生效，上述结果只代表宿主视角——必须在 S3 后用 pf_mysql_container_probe 复检（spec §6.1 #1/#2）"
@@ -490,6 +575,9 @@ _pf_mysql_reach() {
 
 # S3/S6 之后调用：用 app 镜像从容器视角对 MYAPS_DB_* 做真正的 “TCP + 认证 + 账套库存在” 三级检查。
 # 仅靠端口探测拦不住 §2 的“密码写错”与“库不存在”两类故障。
+# 探针打印的是合并后的生效值，回吐到 _PF_DB_EFF_* 供 S10 报告引用（.env 留空时报告不能是一片空白）
+_PF_DB_EFF_HOST=""; _PF_DB_EFF_PORT=""; _PF_DB_EFF_ACCOUNTS=""; _PF_DB_EFF_MAIN=""
+
 # 用法：pf_mysql_container_probe "<已 load 的 app 镜像名>"
 # 返回：0 通过 / 2 失败 / 3 条件不足（镜像未 load 或 Windows 下不适用）
 pf_mysql_container_probe() {
@@ -497,17 +585,34 @@ pf_mysql_container_probe() {
     [ -n "${img}" ] || return 3
     command -v docker >/dev/null 2>&1 || return 3
     docker image inspect "${img}" >/dev/null 2>&1 || { _pf_warn "镜像 ${img} 尚未 load，跳过容器级复检"; return 3; }
-    [ -f "${BOOT_ENV}" ] || return 3
+    [ -f "${BOOT_ENV}" ] || [ -f "${ENV_FILE}" ] || return 3
 
     # 口令不走命令行（会进 docker CLI 进程 argv 与 shell 历史），用 0600 临时 env-file 传递
     local envf rc=0
     envf="$(mktemp "${STORAGE_DIR:-/tmp}/.probe.XXXXXX")" || return 3
     ( umask 077; : > "${envf}" ) || { rm -f "${envf}" 2>/dev/null || true; return 3; }
     local k line
+    # S0 因 boot.env 不存在而跳过时 TENANT_JSON_EXTRACT 不会被赋值，复检得自己能抽 json
+    _tenant_json_prepare || true
+    # 取值来源：已渲染的 .env 优先（现场可能直接改过 .env，重跑装配不能拿 boot.env 把它盖回去），
+    # 没有 .env 才用 boot.env；两边都没填的键不写进 env-file，交给容器内 python 落租户 json
+    local srcfile="${BOOT_ENV}"
+    [ -f "${ENV_FILE}" ] && srcfile="${ENV_FILE}"
     for k in MYAPS_DB_HOST MYAPS_DB_PORT MYAPS_DB_USER MYAPS_DB_PASSWORD MYAPS_DB_SET MYAPS_MAIN_DB; do
-        line="$(grep -E "^[[:space:]]*${k}[[:space:]]*=" "${BOOT_ENV}" | tail -1 || true)"
+        line="$(grep -E "^[[:space:]]*${k}[[:space:]]*=" "${srcfile}" 2>/dev/null | tail -1 || true)"
+        # 显式置空的键（MYAPS_DB_HOST=，= 后面为空）语义是“由 json 提供”，不能当有效值传下去；
+        # 注意值本身以 = 结尾（如 base64 填充口令 xxx==）不算置空，须判 = 后是否为空而非匹配行尾
+        [ -z "${line#*=}" ] && continue
         [ -n "${line}" ] && printf '%s\n' "${line}" >> "${envf}"
     done
+    # 租户 json 只读挂进容器，合并语义在 python 里做（与 core/settings.py 同源），壳侧不解析 JSON
+    local jmnt=()
+    if [ -n "${TENANT_JSON_EXTRACT:-}" ] && [ -f "${TENANT_JSON_EXTRACT}" ]; then
+        jmnt=(--env "MYAPS_JSON_ENV=/tmp/.tenant_json.env" -v "${TENANT_JSON_EXTRACT}:/tmp/.tenant_json.env:ro")
+    fi
+    # 得说清探的是哪份文件：重跑时 .env 已存在，探的是 .env 现值而不是 boot.env，
+    # 不写这行，S3 的失败会被当成“boot.env 写错”去改，而真因是两边不一致
+    _pf_warn "容器复检取值来源：${srcfile}（该文件里留空/缺失的键由租户 json 兜底）"
 
     if [ "$(_server_os)" = "windows" ]; then
         # TODO §6.1：Windows 需 --network nat + host.docker.internal，且验证 File sharing
@@ -516,24 +621,65 @@ pf_mysql_container_probe() {
         return 3
     fi
 
-    docker run --rm -i --network host --env-file "${envf}" --entrypoint python "${img}" - <<'PY'
-import asyncio, os, sys
+    local probe_out=""
+    probe_out="$(docker run --rm -i --network host --env-file "${envf}" ${jmnt[@]+"${jmnt[@]}"} --entrypoint python "${img}" - <<'PY'
+import asyncio, json, os, sys
+
+JENV = {}
+
+
+def eff(key, fallback=""):
+    """与 core/settings.py 同语义：.env 的非空值优先，否则取租户 json 的 env 段。"""
+    v = (os.environ.get(key) or "").strip()
+    if v:
+        return v
+    raw = JENV.get(key)
+    return fallback if raw is None else str(raw).strip()
 
 
 async def main():
     import aiomysql
 
-    host = os.environ["MYAPS_DB_HOST"]
-    port = int(os.environ.get("MYAPS_DB_PORT") or 3306)
-    dbs = [d.strip() for d in (os.environ.get("MYAPS_DB_SET") or "").split(",") if d.strip()]
-    main_db = (os.environ.get("MYAPS_MAIN_DB") or "").strip()
+    jp = os.environ.get("MYAPS_JSON_ENV") or ""
+    if jp:
+        if not os.path.exists(jp):
+            print("JSON_MISS %s" % jp, file=sys.stderr)
+            return 2
+        try:
+            with open(jp, encoding="utf-8") as fh:
+                JENV.update(json.load(fh).get("env") or {})
+        except Exception as exc:                  # json 坏了不能当“没配”，必须显式报
+            print("JSON_BAD %s (%s)" % (jp, type(exc).__name__), file=sys.stderr)
+            return 2
+
+    host = eff("MYAPS_DB_HOST")
+    if not host:                                  # 原来靠 os.environ[...] 报 KeyError，会被当成“探测异常”而静默跳过
+        print("NO_HOST .env 与租户 json 都没给出 MYAPS_DB_HOST", file=sys.stderr)
+        return 2
+    if not eff("MYAPS_DB_PASSWORD"):
+        print("NO_PASSWORD .env 与租户 json 都没给出业务库口令", file=sys.stderr)
+        return 2
+    # 默认值必须与 core/settings.py 的 "or 3333" 一致：写 3306 的话，两侧都没给 port 时
+    # 探的是一个应用根本不会用的端口（该分支现在由 S0 的双来源断言挡着，但探针对齐更安全）
+    port = int(eff("MYAPS_DB_PORT", "3333") or 3333)
+    dbs = [d.strip() for d in eff("MYAPS_DB_SET").split(",") if d.strip()]
+    main_db = eff("MYAPS_MAIN_DB")
+    if not dbs and not main_db:                   # 空账套集会让“库存在性”检查空转，必须显式报
+        print("NO_ACCOUNTS .env 与租户 json 都没给出业务账套（MYAPS_DB_SET/MYAPS_MAIN_DB）", file=sys.stderr)
+        return 2
+    # 主账套必须落在账套集里（与 S0 壳侧同名断言同源）。壳侧只看 boot.env，
+    # boot.env 留空时那段整块跳过，只有这里拿得到合并后的两个值。
+    # 主账套必然属于账套列表（需求侧 2026-12-28 确认无例外）→ 硬失败，不降级成告警
+    if dbs and main_db and main_db not in dbs:
+        print("MAIN_OUT_OF_SET main=%s 不在 set=%s 内" % (main_db, ",".join(dbs)), file=sys.stderr)
+        return 2
     if main_db and main_db not in dbs:
         dbs.append(main_db)
     try:
         conn = await aiomysql.connect(
             host=host, port=port,
-            user=os.environ.get("MYAPS_DB_USER", ""),
-            password=os.environ.get("MYAPS_DB_PASSWORD", ""),
+            user=eff("MYAPS_DB_USER"),
+            password=eff("MYAPS_DB_PASSWORD"),
             connect_timeout=5,
         )
     except Exception as exc:                      # noqa: BLE001 —— 探测失败原因要原样上报
@@ -547,7 +693,7 @@ async def main():
         if missing:
             print("DB_MISSING %s" % ",".join(missing), file=sys.stderr)
             return 2
-        print("OK %s:%s accounts=%s" % (host, port, ",".join(dbs)))
+        print("OK %s:%s accounts=%s main=%s" % (host, port, ",".join(dbs), main_db))
         return 0
     finally:
         conn.close()
@@ -555,7 +701,20 @@ async def main():
 
 sys.exit(asyncio.run(main()))
 PY
+)"
     rc=$?
+    # 成功行里带的是生效值（.env 优先、json 兜底后的结果），壳侧只拆字段不判对错
+    if [ -n "${probe_out}" ]; then printf '%s\n' "${probe_out}"; fi
+    if [ "${rc}" = 0 ]; then
+        local hp
+        hp="${probe_out#OK }"; hp="${hp%% *}"
+        _PF_DB_EFF_HOST="${hp%%:*}"; _PF_DB_EFF_PORT="${hp##*:}"
+        case "${probe_out}" in
+            *"accounts="*) _PF_DB_EFF_ACCOUNTS="${probe_out##*accounts=}"; _PF_DB_EFF_ACCOUNTS="${_PF_DB_EFF_ACCOUNTS%% *}"
+                # 旧镜像的探针输出可能没有 main=，缺了就算了，报告那边会退回 .env
+                case "${probe_out}" in *"main="*) _PF_DB_EFF_MAIN="${probe_out##*main=}" ;; esac ;;
+        esac
+    fi
     rm -f "${envf}" 2>/dev/null || true
     case "${rc}" in
         0) _pf_ok "容器视角业务库检查通过（含认证与库存在性）"; return 0 ;;

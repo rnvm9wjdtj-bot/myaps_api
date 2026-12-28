@@ -102,6 +102,8 @@ release_lock() {
 on_exit() {
     local rc=$?
     [ -n "${ENV_TMP}" ] && rm -f "${ENV_TMP}" 2>/dev/null || true
+    # 租户 json 抽取件带明文口令：S3 用完会删，但 S0～S3 之间就 die 的话没人删，这里兜底
+    [ -n "${TENANT_JSON_EXTRACT:-}" ] && rm -f "${TENANT_JSON_EXTRACT}" 2>/dev/null || true
     # 锁只在正常走完时释放；异常退出保留现场供人工确认没有第二个装配器在跑
     if [ "${rc}" -eq 0 ]; then release_lock; fi
     return "${rc}"
@@ -172,14 +174,9 @@ s0_preflight() {
 # .env 写入原语（全脚本只允许这一处改 .env，避免多处写相互覆盖）
 # ------------------------------------------------------------
 
-# 值缺失或仍是 .env.example 的占位值 → 视为未填
-_env_is_placeholder() {
-    case "$1" in
-        ""|your_password|your-admin-password|your-api-key-here|YOUR_PROJECT_DIR|CHANGEME|changeme|change_me|your-aps-host) return 0 ;;
-    esac
-    return 1
-}
-
+# 注：判定“值是不是占位值”的 `_env_is_placeholder` 在 lib/preflight.sh（S0 与 S6 共用一份，
+# 分两处写会漂成一边放行一边拦），本脚本直接调用它。
+#
 # 渲染目标固定用临时文件 ENV_TMP，定稿后才一次性替掉真 .env
 _env_set() {
     local k="$1" v="$2" esc
@@ -194,6 +191,31 @@ _env_set() {
         printf '%s=%s\n' "${k}" "${v}" >> "${ENV_TMP}"
     fi
     _RENDER_KEYS+=("${k}"); _RENDER_VALS+=("${v}")
+}
+
+# 业务库配置项的写入策略（spec §5 配置模型）：boot.env 填了才覆盖，留空分两种情况处理
+#   已有 .env 且现值是真值 → 保留（交付后调库配置走的是改 .env，不能被 boot.env 盖回去）
+#   否则（首次渲染，现值还是 .env.example 的 localhost/root/db1,db2,db3）→ 显式置空
+# 置空是让 core/settings.py 落到租户 json 的唯一信号：留着基线值是“配了个错的”，写空串才是“没配”
+_env_boot_write() {
+    local k="$1" v="$2" cur
+    cur="$(grep -E "^[[:space:]]*${k}[[:space:]]*=" "${ENV_TMP}" | tail -1 | cut -d= -f2- | tr -d '[:space:]' || true)"
+    if [ -n "${v}" ]; then
+        # 冲突：两边各有一个不同的真值。静默拿 boot.env 盖掉 .env 会让现场改动消失且无人知晓，
+        # 所以停下来让人对齐（不回显值，口令类键同样适用）
+        if [ "${env_was_existing}" = "1" ] && ! _env_is_placeholder "${cur}" && [ "${cur}" != "${v}" ]; then
+            die "S6 ${k} 冲突：.env 现值与 boot.env 不一致（两边都是真值）——请按现场实际改掉一边再重跑"
+        fi
+        _env_set "${k}" "${v}"
+        return 0
+    fi
+    if [ "${env_was_existing}" = "1" ] && ! _env_is_placeholder "${cur}"; then
+        log "S6 ${k} 保留 .env 现值（boot.env 留空，交付后的现场改动优先）"
+        return 0
+    fi
+    _env_set "${k}" ""
+    log "S6 ${k} 已置空：运行期由租户 json 的 env 段兜底"
+    return 0
 }
 
 # 随机口令：现值可用就保留（THIS_DB_PASSWORD 一旦 initdb 就再也换不掉），缺失或占位才生成
@@ -280,10 +302,16 @@ s3_load_images() {
     # 认证级复检：S0 只做到端口级，“密码写错”与“账套库不存在”必须此刻拦住，否则 S7 起完才报错
     local prc=0
     pf_mysql_container_probe "${APP_IMAGE}" || prc=$?
+    # 租户 json 抽取件只服务于 S0/S3 的兜底校验，运行期用不到（应用读的是挂载的 project_files/），
+    # 留着它就等于把明文业务库口令常驻在挂进容器的 storage/ 目录里
+    if [ -n "${TENANT_JSON_EXTRACT:-}" ] && [ -f "${TENANT_JSON_EXTRACT}" ]; then
+        rm -f "${TENANT_JSON_EXTRACT}" 2>/dev/null || true
+        log "S3 已清理租户配置抽取件 $(basename "${TENANT_JSON_EXTRACT}")（含明文口令，不驻留 storage/）"
+    fi
     case "${prc}" in
         0) log "S3 业务库 TCP+认证+账套 三级复检通过" ;;
-        2) die "S3 业务库复检未通过，已中止（尚未启动任何服务，无残留）" ;;
-        *) log "S3 容器级复检条件不足（镜像不可用或 Windows），由 S9 健康失败分类兼底" ;;
+        2) die "S3 业务库复检未通过，已中止（尚未启动任何服务，无残留）——按上方探针的取值来源与错误行定位，MAIN_OUT_OF_SET/AUTH_FAIL/DB_MISSING 各有不同成因" ;;
+        *) log "S3 容器级复检条件不足（镜像不可用或 Windows），由 S9 健康失败分类兜底" ;;
     esac
 }
 
@@ -366,17 +394,22 @@ s6_render_env() {
     local pdir; pdir="$(_boot_get PROJECT_DIR || true)"
     [ -n "${pdir}" ] || die "S6 boot.env 缺 PROJECT_DIR"
 
-    # 业务库口令无法生成，占位值必须此刻拦住（等 S7 起来才报连不上就晚了）
+    # 口令：示例占位值必须此刻拦住（等 S7 起来才报连不上就晚了），但留空是合法的——
+    # 留空的语义是“由租户 json 的 env 段提供”，S0 已断言 boot.env 与 json 至少有一处给了口令
     local dbpw; dbpw="$(_boot_get MYAPS_DB_PASSWORD || true)"
-    _env_is_placeholder "${dbpw}" && die "S6 boot.env 的 MYAPS_DB_PASSWORD 仍是占位值/空——业务库口令只能人工提供"
+    if [ -n "${dbpw}" ] && _env_is_placeholder "${dbpw}"; then
+        die "S6 boot.env 的 MYAPS_DB_PASSWORD 仍是示例占位值——口令只能人工提供（想交给租户 json 就整行留空）"
+    fi
     local dbhost dbport dbuser
     dbhost="$( _boot_get MYAPS_DB_HOST || true)"; dbport="$( _boot_get MYAPS_DB_PORT || true)"
     dbuser="$( _boot_get MYAPS_DB_USER || true)"
-    [[ "${dbuser}" =~ ^[A-Za-z0-9_$-]+$ ]] || die "S6 MYAPS_DB_USER 含非法字符：${dbuser}"
+    [ -z "${dbuser}" ] || [[ "${dbuser}" =~ ^[A-Za-z0-9_$-]+$ ]] || die "S6 MYAPS_DB_USER 含非法字符：${dbuser}"
 
-    local base="${ENV_FILE}"
+    local base="${ENV_FILE}" env_was_existing=0
     [ -f "${base}" ] || base="${APP_ROOT}/.env.example"
     [ -f "${base}" ] || die "S6 既没有 ${ENV_FILE} 也没有 ${APP_ROOT}/.env.example"
+    # 已存在的 .env 代发现场可能已经手工改过配置；首次渲染（基线是 .env.example）不算
+    [ -f "${ENV_FILE}" ] && env_was_existing=1
 
     ENV_TMP="$(mktemp "${STORAGE_DIR}/.env.render.XXXXXX")" || die "S6 无法在 ${STORAGE_DIR} 建临时文件"
     chmod 600 "${ENV_TMP}" 2>/dev/null || true
@@ -393,22 +426,22 @@ s6_render_env() {
 
     # 2）租户与对外端口
     _env_set PROJECT_DIR "${pdir}"
-    local pj; pj="$(_boot_get PROJECT_JSON || true)"
-    [ -n "${pj}" ] && _env_set PROJECT_JSON "${pj}"
+    local pj; pj="$(_boot_get PROJECT_JSON || true)"; pj="${pj:-dev}"
+    _env_set PROJECT_JSON "${pj}"
     local app_port="${PROPOSED_APP_PORT:-$(_boot_get APP_PORT || true)}"; app_port="${app_port:-8000}"
     [[ "${app_port}" =~ ^[0-9]{1,5}$ ]] || die "S6 APP_PORT 不是数字：${app_port}"
     _env_set PORT "${app_port}"
     [ -n "${PROPOSED_APP_PORT:-}" ] && log "S6 APP_PORT 8000 被占，采用 S0 备选 ${PROPOSED_APP_PORT}（需记入报告）"
 
-    # 3）外部业务库
-    _env_set MYAPS_DB_HOST "${dbhost}"
-    _env_set MYAPS_DB_PORT "${dbport}"
-    _env_set MYAPS_DB_USER "${dbuser}"
-    _env_set MYAPS_DB_PASSWORD "${dbpw}"
+    # 3）外部业务库：boot.env 填了才覆盖，留空则保留 .env 现值或置空让租户 json 兜底
     local dbset maindb
     dbset="$( _boot_get MYAPS_DB_SET || true)"; maindb="$( _boot_get MYAPS_MAIN_DB || true)"
-    [ -n "${dbset}" ] && _env_set MYAPS_DB_SET "${dbset}"
-    [ -n "${maindb}" ] && _env_set MYAPS_MAIN_DB "${maindb}"
+    _env_boot_write MYAPS_DB_HOST     "${dbhost}"
+    _env_boot_write MYAPS_DB_PORT     "${dbport}"
+    _env_boot_write MYAPS_DB_USER     "${dbuser}"
+    _env_boot_write MYAPS_DB_PASSWORD "${dbpw}"
+    _env_boot_write MYAPS_DB_SET      "${dbset}"
+    _env_boot_write MYAPS_MAIN_DB     "${maindb}"
 
     # 4）镜像锁定到 S3 解析出的实际 tag，om 页的“当前镜像”才能与交付包对得上
     _env_set DOCKER_IMAGE "${APP_IMAGE}"
@@ -671,6 +704,19 @@ s10_handoff() {
 write_report() {
     local handoff="$1" port="$2" kuma="$3" appcid="$4"
     local fb="${STORAGE_DIR}/.first_boot"
+    # .env 里被显式置空的业务库项，真值在租户 json；不标出来读报告会以为根本没配业务库
+    local dbnote=""
+    if [ -z "$(_env_val MYAPS_DB_HOST || true)" ] || [ -z "$(_env_val MYAPS_DB_PASSWORD || true)" ]; then
+        dbnote="（.env 留空项取自租户 json 的 env 段）"
+    fi
+    # 留空的那几项拿 S3 探针实测到的生效值填回报告，否则交付完自己看不出连的是哪台库
+    local dbh dbp dbs dbm
+    dbh="$(_env_val MYAPS_DB_HOST || true)"; dbp="$(_env_val MYAPS_DB_PORT || true)"
+    dbs="$(_env_val MYAPS_DB_SET || true)"; dbm="$(_env_val MYAPS_MAIN_DB || true)"
+    if [ -z "${dbh}" ] && [ -n "${_PF_DB_EFF_HOST:-}" ]; then
+        dbh="${_PF_DB_EFF_HOST}"; dbp="${_PF_DB_EFF_PORT}"
+        dbs="${_PF_DB_EFF_ACCOUNTS}"; dbm="${_PF_DB_EFF_MAIN:-${dbs%%,*}}"
+    fi
     {
         printf '# MyAPS API 首次部署报告\n\n'
         printf -- '- 时间：%s\n' "$(date -Iseconds 2>/dev/null || date)"
@@ -679,7 +725,7 @@ write_report() {
         printf -- '- 租户：%s / %s.json\n' "$(_env_val PROJECT_DIR || true)" "$(_env_val PROJECT_JSON || true)"
         printf -- '- 网络：%s，app=%s，uptime-kuma=%s，redis=%s，postgres=%s\n' \
             "$([ "${HOST_OS}" = windows ] && echo bridge || echo host)" "${port}" "${kuma}" "${_PF_REDIS_BIND}" "${_PF_PG_BIND}"
-        printf -- '- 业务库：%s:%s 账套=%s 主账套=%s\n' "$(_env_val MYAPS_DB_HOST || true)" "$(_env_val MYAPS_DB_PORT || true)" "$(_env_val MYAPS_DB_SET || true)" "$(_env_val MYAPS_MAIN_DB || true)"
+        printf -- '- 业务库：%s:%s 账套=%s 主账套=%s%s\n' "${dbh}" "${dbp}" "${dbs}" "${dbm}" "${dbnote}"
         printf -- '- 自检：preflight 全部通过；om 交接对账=%s\n' "${handoff}"
         printf -- '- app 容器：%s\n' "${appcid:-未知}"
         if [ -f "${fb}" ]; then

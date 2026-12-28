@@ -3,7 +3,7 @@
 # 做法：把装配器复制到独立目录当项目根，用 bin/docker 桩替代真实 daemon，
 #       于是不碰宿主机镜像、不启动任何容器，也能跑完 S0→S10 并落全部产物。
 #       （因此镜像 tar 只做 KB 级的 docker-save 元数据壳，不依赖真镜像）
-# 用法：sandbox_selftest.sh [run|plan|portmismatch|authfail|badpy|omwarn|s9db|s9app|rerun|idempotent]
+# 用法：sandbox_selftest.sh [run|plan|portmismatch|authfail|badpy|omwarn|s9db|s9app|rerun|idempotent|jsonenv|nosource|pwkeep|pwplaceholder|setmismatch]
 #   run          全链路 S0→S10，期望 rc=0
 #   plan         只打印执行计划（含 S4/S7–S10 的 plan 文案），不执行任何动作
 #   portmismatch S0 拦截 boot.env 端口声明≠实际绑定，期望零副作用中止
@@ -11,6 +11,11 @@
 #   omwarn       S10 om 交接对账不一致 → 告警不阻断（rc=0）
 #   s9db/s9app   S9 两条失败分类（业务库问题 / 应用异常）
 #   rerun        inbox 已改名 → 拒绝重复触发；idempotent  回绕 inbox → 各项跳过
+#   jsonenv      boot.env 业务库六项留空 → 真值取自租户 json（S0 告警放行 + S3 容器探针真跑合并）
+#   nosource     boot.env 留空且租户 json 无 env 段 → S0 必须拦（两个来源都没给）
+#   pwkeep       jsonenv 基础上跑完首遍后手改 .env 口令再跑二遍：boot.env 留空不得盖掉现场值
+#   pwplaceholder  boot.env 口令写的是 CHANGEME：留空合法但占位值仍必须被 S0 拦住
+#   setmismatch  只在租户 json 里把主账套写歪（MAIN_DB 不在 SET 内）：S0 看不见，S3 合并后必须拦
 set -uo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"   # 项目根
 SB="${SRC}/.bs_sandbox"
@@ -49,19 +54,45 @@ mk_image_tar "${SB}/inbox/images/myaps-api-74f52b6.tar" "${APPREF}"
 mk_image_tar "${SB}/inbox/images/redis-7-alpine.tar"    "redis:7-alpine"
 mk_image_tar "${SB}/inbox/images/postgres-16-alpine.tar" "postgres:16-alpine"
 
+# 桩 MySQL 端口：借一个本机确实在 LISTEN 的端口，让 S0 的 TCP 探测能连上而不必装真 MySQL
+LP="$(awk 'FNR>1 && $4=="0A"{split($2,a,":"); print a[2]}' /proc/net/tcp 2>/dev/null | head -1)"
+[[ "${LP:-}" =~ ^[0-9A-Fa-f]{4}$ ]] && LP=$((16#${LP})) || LP=22
+
 # 租户包：project_files/ZEST/{dev.json,client.py,remind.py}，其中一份故意放个语法错的文件由 MODE 决定
 mkdir -p "${SB}/.mk/project_files/ZEST"
-printf '{"mat":[]}\n' > "${SB}/.mk/project_files/ZEST/dev.json"
+if [ "${MODE}" = "jsonenv" ] || [ "${MODE}" = "pwkeep" ] || [ "${MODE}" = "pwplaceholder" ] || [ "${MODE}" = "setmismatch" ]; then
+    # 带完整 env 段的租户 json：boot.env 留空时它就是业务库唯一真值来源
+    # 口令故意取含 # 与 = 的形状：这两个字符都是静默截断的诱因（行尾注释剔除、置空判定）
+    # setmismatch 只把主账套写到账套集之外，其余与 jsonenv 一致
+    jm="jacct1"
+    [ "${MODE}" = "setmismatch" ] && jm="jacct9"
+    printf '{"mat":[],"env":{"MYAPS_DB_HOST":"127.0.0.1","MYAPS_DB_PORT":%s,"MYAPS_DB_USER":"jsonuser","MYAPS_DB_PASSWORD":"Json#Pw==","MYAPS_DB_SET":"jacct1,jacct2","MYAPS_MAIN_DB":"%s"}}\n' "${LP}" "${jm}" \
+        > "${SB}/.mk/project_files/ZEST/dev.json"
+else
+    printf '{"mat":[]}\n' > "${SB}/.mk/project_files/ZEST/dev.json"
+fi
 printf 'X = 1\n'      > "${SB}/.mk/project_files/ZEST/client.py"
 printf 'def f():\n    return 1\n' > "${SB}/.mk/project_files/ZEST/remind.py"
 if [ "${MODE}" = "badpy" ]; then printf 'def broken(:\n' > "${SB}/.mk/project_files/ZEST/remind.py"; fi
 tar -czf "${SB}/inbox/tenant.tar.gz" -C "${SB}/.mk" project_files
 rm -rf "${SB}/.mk"
 
-# boot.env 现场化：口令改真值、业务库指向本机在听的端口
-LP="$(awk 'FNR>1 && $4=="0A"{split($2,a,":"); print a[2]}' /proc/net/tcp 2>/dev/null | head -1)"
-[[ "${LP:-}" =~ ^[0-9A-Fa-f]{4}$ ]] && LP=$((16#${LP})) || LP=22
-sed -i "s|^MYAPS_DB_PASSWORD=.*|MYAPS_DB_PASSWORD=RealPass123|; s|^MYAPS_DB_HOST=.*|MYAPS_DB_HOST=127.0.0.1|; s|^MYAPS_DB_PORT=.*|MYAPS_DB_PORT=${LP}|" "${SB}/inbox/boot.env"
+# boot.env 现场化：身份字段由产包侧注入（模板已留空），这里模拟 P5 的写入
+cat "${SB}/inbox/boot.env" | sed "s|^PROJECT_DIR=.*|PROJECT_DIR=ZEST|; s|^PROJECT_JSON=.*|PROJECT_JSON=dev|" > "${SB}/inbox/boot.env.tmp"
+if [ "${MODE}" = "jsonenv" ] || [ "${MODE}" = "pwkeep" ] || [ "${MODE}" = "pwplaceholder" ] || [ "${MODE}" = "nosource" ] || [ "${MODE}" = "setmismatch" ]; then
+    # 这几个模式要校的就是留空分支，六项保持模板原样（jsonenv/pwkeep/setmismatch 由租户 json 兜底，nosource 两边都没有）
+    :
+else
+    # 其余模式的夹具 dev.json 没有 env 段，业务库六项必须在这里填全，走的正是“boot.env 填了”那条路
+    # 口令含 # 与 == ：_boot_get 无条件剥行尾注释会把 ab#cd 截成 ab，这个夹具就是校它不截
+    BOOT_FILLED=1
+    sed -i "s|^MYAPS_DB_PASSWORD=.*|MYAPS_DB_PASSWORD=Real#Pass==1|; s|^MYAPS_DB_HOST=.*|MYAPS_DB_HOST=127.0.0.1|; s|^MYAPS_DB_PORT=.*|MYAPS_DB_PORT=${LP}|; s|^MYAPS_DB_USER=.*|MYAPS_DB_USER=probeuser|; s|^MYAPS_DB_SET=.*|MYAPS_DB_SET=acct1,acct2|; s|^MYAPS_MAIN_DB=.*|MYAPS_MAIN_DB=acct1|" "${SB}/inbox/boot.env.tmp"
+fi
+mv "${SB}/inbox/boot.env.tmp" "${SB}/inbox/boot.env"
+if [ "${MODE}" = "pwplaceholder" ]; then
+    # 只有口令一项写回占位值：其余留空且 json 齐备，要验的就是“占位值不等于留空”
+    sed -i "s|^MYAPS_DB_PASSWORD=.*|MYAPS_DB_PASSWORD=CHANGEME|" "${SB}/inbox/boot.env"
+fi
 # 透传用例：一个基线里有的键（应生效）+ 一个基线里没有的键（应被忽略并告警）
 sed -i "s|^LOG_LEVEL=.*|LOG_LEVEL=WARNING|; s|^TRUNON_SCHEDULER=.*|TRUNON_SCHEDULER=false|" "${SB}/inbox/boot.env"
 printf 'NOT_IN_BASE=xx\n' >> "${SB}/inbox/boot.env"
@@ -185,6 +216,30 @@ case "${1:-}" in
     run)
         # S5 的 compileall 与 S3 的 MySQL 复检都走这里
         if arg_has "--entrypoint" "$@"; then
+            if [ "${BS_ENTRY_PY:-}" = "1" ]; then
+                # jsonenv：不糊弄，按 docker 参数真跑一遍探针——翻译 --env-file / --env / -v，
+                # aiomysql 由桩模块提供，这样 .env 与租户 json 的合并语义才是实测出来的
+                ef=""; mnt=""
+                while [ $# -gt 0 ]; do
+                    case "$1" in
+                        --env-file) ef="${2:-}"; shift 2 ;;
+                        --env)      case "${2:-}" in *=*) export "${2}" ;; esac; shift 2 ;;
+                        -v)         mnt="${2:-}"; shift 2 ;;
+                        *)          shift ;;
+                    esac
+                done
+                if [ -n "${ef}" ] && [ -f "${ef}" ]; then
+                    while IFS= read -r ln; do
+                        case "${ln}" in *=*) [ -n "${ln}" ] && export "${ln}" ;; esac
+                    done < "${ef}"
+                fi
+                if [ -n "${mnt}" ]; then
+                    # 容器内路径不可用，把 MYAPS_JSON_ENV 改指到宿主上被挂载的那个抽取文件
+                    export MYAPS_JSON_ENV="${mnt%%:*}"
+                fi
+                PYTHONPATH="${BS_STUBPY:-}" python3 -
+                exit $?
+            fi
             if [ "${BS_PROBE:-ok}" = "authfail" ]; then
                 echo "AUTH_FAIL 127.0.0.1:${LP:-3306} OperationalError" >&2; exit 2
             fi
@@ -203,11 +258,68 @@ SH
 chmod +x "${SB}/bin/docker"
 ln -sf "$(command -v python3)" "${SB}/bin/python"
 
+# aiomysql 桩：jsonenv 模式下让容器内探针真跑一遍，并把合并后的连接参数落盘供断言
+mkdir -p "${SB}/bin/stubpy"
+cat > "${SB}/bin/stubpy/aiomysql.py" <<'PY'
+import os
+
+
+class _Cur:
+    def __init__(self, dbs):
+        self._rows = tuple((d,) for d in dbs)
+
+    async def execute(self, sql):
+        pass
+
+    async def fetchall(self):
+        return self._rows
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+
+class _Conn:
+    def __init__(self, dbs):
+        self._dbs = dbs
+
+    def cursor(self):
+        return _Cur(self._dbs)
+
+    def close(self):
+        pass
+
+
+async def connect(**kw):
+    seen = "host=%s port=%s user=%s password=%s" % (
+        kw.get("host"), kw.get("port"), kw.get("user"), kw.get("password"))
+    path = os.environ.get("BS_MYSQL_SEEN") or ""
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(seen + "\n")
+    if not kw.get("password"):
+        raise RuntimeError("stub: empty password")
+    # “库里有哪些库”由夹具声明，这样 DB_MISSING 分支仍然是真判定而不是恒过
+    dbs = [d for d in (os.environ.get("BS_FAKE_DBS") or "").split(",") if d]
+    return _Conn(dbs)
+PY
+
 export PATH="${SB}/bin:${PATH}"
 export BS_ROOT="${SB}"
 export BS_STATE="${SB}/storage/.stub_images"
 export BS_PROBE="${MODE}"
 export BS_APP_IMAGE="${APPREF}"
+
+# jsonenv/pwkeep：让容器探针真跑；桩 MySQL 里只有租户 json 提供的那几个账套库
+case "${MODE}" in
+    jsonenv|pwkeep|setmismatch)
+        export BS_ENTRY_PY=1
+        export BS_STUBPY="${SB}/bin/stubpy"
+        export BS_MYSQL_SEEN="${SB}/storage/.stub_mysql_seen"
+        export BS_FAKE_DBS="jacct1,jacct2" ;;
+esac
 
 # S9 两条失败分类：业务库问题（日志命中关键字） vs 应用异常（不命中）
 case "${MODE}" in
@@ -234,9 +346,10 @@ mkdir -p "${SB}/volumes/redis" "${SB}/volumes/postgres" "${SB}/volumes/uptime-ku
 # 资源阈值放宽（开发机内存不足 2GB），中间件绑定端口改到空闲值（本机 6379/5432 已被占）
 RUN_ARGS=""
 [ "${MODE}" = "plan" ] && RUN_ARGS="--plan"
+SB_OUT="${SB}/storage/.stub_out"; : > "${SB_OUT}"
 run_once() {
     PF_MIN_DISK_GB=1 PF_MIN_MEM_MB=256 PF_REDIS_BIND=16399 PF_PG_BIND=15499 \
-        bash "${SB}/scripts/bootstrap/assemble.sh" ${RUN_ARGS} </dev/null 2>&1 | sed "s|${SB}|<SB>|g" | tail -"${1:-70}"
+        bash "${SB}/scripts/bootstrap/assemble.sh" ${RUN_ARGS} </dev/null 2>&1 | sed "s|${SB}|<SB>|g" | tee -a "${SB_OUT}" | tail -"${1:-70}"
     echo "assemble rc=${PIPESTATUS[0]}"
 }
 run_once
@@ -276,3 +389,69 @@ if [ -f "${SB}/storage/first_deploy_report.md" ]; then
 fi
 ls -d "${SB}"/inbox.done-* 2>/dev/null | sed 's|.*/|inbox 已改名: |'
 if [ -f "${SB}/storage/s9_app_logs.txt" ]; then echo "S9 取证日志: $(wc -l < "${SB}/storage/s9_app_logs.txt") 行"; fi
+
+# 业务库双来源（boot.env 与租户 json）的定向断言
+if [ "${MODE}" = "pwkeep" ]; then
+    echo "===== pwkeep：现场改 .env 口令后回绕 inbox 再跑一遍 ====="
+    PWLINE0="$(grep -m1 '^MYAPS_DB_PASSWORD=' "${SB}/.env")"
+    sed -i 's|^MYAPS_DB_PASSWORD=.*|MYAPS_DB_PASSWORD=SiteChangedPw|' "${SB}/.env"
+    echo "首遍 .env 口令行: ${PWLINE0}（留空即 json 兜底），现改为现场值后重跑"
+    rm -f "${SB}/storage/.stub_mysql_seen"
+    done_dir="$(find "${SB}" -maxdepth 1 -name 'inbox.done-*' | head -1)"
+    [ -n "${done_dir}" ] && mv "${done_dir}" "${SB}/inbox"
+    run_once 40
+    echo "--- pwkeep 断言 ---"
+    echo "重跑后 .env 口令行: $(grep -m1 '^MYAPS_DB_PASSWORD=' "${SB}/.env")"
+    grep -m1 '^MYAPS_DB_PASSWORD=SiteChangedPw$' "${SB}/.env" >/dev/null \
+        && echo "✓ 现场改的口令未被 boot.env 留空盖掉" || echo "❌ 现场口令被重跑抹掉了"
+    grep -E 'S6 MYAPS_DB_PASSWORD 保留 .env 现值' "${SB_OUT}" | tail -1
+    [ -f "${SB}/storage/.stub_mysql_seen" ] && echo "重跑后探针实收: $(tail -1 "${SB}/storage/.stub_mysql_seen")"
+fi
+if [ "${MODE}" = "jsonenv" ]; then
+    echo "===== jsonenv 断言 ====="
+    JX="${SB}/storage/.tenant_json.env"
+    # 抽取件在 S3 用完就删，所以权限只能从日志里取证（当场看文件已不存在）
+    grep -E '已抽出 .*权限 600' "${SB_OUT}" | head -1
+    grep -qE '已抽出 .*权限 600' "${SB_OUT}" \
+        && echo "✓ 租户 json 已抽取且权限 600" || echo "❌ 没看到抽取件的 600 权限记录"
+    [ -f "${JX}" ] && echo "❌ 明文口令抽取件还驻留在 storage/（该目录挂进容器）" \
+        || echo "✓ 抽取件已清理，storage/ 不留明文副本"
+    if [ -f "${SB}/storage/.stub_mysql_seen" ]; then
+        echo "容器探针实收合并结果: $(head -1 "${SB}/storage/.stub_mysql_seen")"
+        [ "$(grep -c 'password=Json#Pw==' "${SB}/storage/.stub_mysql_seen")" -ge 1 ] \
+            && echo "✓ 口令来自租户 json（boot.env 未填，含 # 与 == 也没被截断）" || echo "❌ 口令未从 json 兜底"
+    else
+        echo "❌ 探针未跑到（看上方 S3 输出）"
+    fi
+    # 探针里的 python 是 heredoc 递进去的，heredoc 嵌在命令替换里少写一个收尾括号就会整段变字面量，得有声报警
+    grep -qE "^OK 127\.0\.0\.1:${LP} accounts=jacct1,jacct2 main=jacct1" "${SB_OUT}" \
+        && echo "✓ S3 探针输出已回吐生效值" || echo "❌ S3 探针没交出 OK 行（heredoc/参数传递断了）"
+    grep -E '^MYAPS_DB_(HOST|PORT|USER|PASSWORD|SET|MAIN_DB)=' "${SB}/.env"
+    grep -E 'S0.*(留空|取自租户 json)' "${SB_OUT}" | head -4
+    grep -E 'S6 .*(已置空|保留 .env 现值)' "${SB_OUT}" | head -8
+    grep -qF '取自租户 json 的 env 段' "${SB}/storage/first_deploy_report.md" \
+        && echo "✓ 报告标明了业务库取值来源" || echo "❌ 报告未标明来源"
+    RPT="$(grep -m1 '^- 业务库：' "${SB}/storage/first_deploy_report.md")"
+    case "${RPT}" in *"127.0.0.1:${LP}"*jacct1*jacct2*) echo "✓ 报告写出的是生效值：${RPT}" ;; *) echo "❌ 报告里业务库仍是空白：${RPT}" ;; esac
+fi
+if [ "${MODE}" = "nosource" ] || [ "${MODE}" = "pwplaceholder" ]; then
+    echo "===== ${MODE} 断言 ====="
+    grep -E 'S0 中止|得有一个来源|至少得有一个来源|占位值' "${SB_OUT}" | head -4
+    [ -f "${SB}/.env" ] && echo "❌ S0 拦不住，已经写到 .env" || echo "✓ S0 拦截且零副作用（未生成 .env）"
+fi
+if [ "${MODE}" = "setmismatch" ]; then
+    echo "===== setmismatch 断言（主账套不在账套集里，只写在 json）====="
+    grep -E 'MAIN_OUT_OF_SET|S3 业务库复检未通过|容器复检取值来源' "${SB_OUT}" | head -4
+    grep -q 'MAIN_OUT_OF_SET' "${SB_OUT}" \
+        && echo "✓ S3 合并后拦住了 json 里的主账套错配" || echo "❌ 探针把 MAIN_DB 隐式追加进账套集，错配没拦"
+    grep -q '账套配置自洽' "${SB_OUT}" \
+        && echo "❌ 壳侧居然说自洽（boot.env 全留空，它看不到值）" || echo "✓ 壳侧未误判，判定确实落在 S3"
+    [ -f "${SB}/.env" ] && echo "❌ 拦不住，已经写到 .env" || echo "✓ S3 拦截且零副作用（未生成 .env）"
+    [ -f "${SB}/storage/.tenant_json.env" ] && echo "❌ 抽取件未清理" || echo "✓ 抽取件已清理"
+fi
+# boot.env 填了值的模式：口令里的 # 与 = 必须原样落到 .env（_boot_get 只剥空白引出的注释）
+if [ "${BOOT_FILLED:-}" = "1" ] && [ -f "${SB}/.env" ]; then
+    grep -q '^MYAPS_DB_PASSWORD=Real#Pass==1$' "${SB}/.env" \
+        && echo "✓ boot.env 口令含 # 与 == 也完整透传进 .env" \
+        || echo "❌ 口令被截断了：$(grep -m1 '^MYAPS_DB_PASSWORD=' "${SB}/.env")"
+fi

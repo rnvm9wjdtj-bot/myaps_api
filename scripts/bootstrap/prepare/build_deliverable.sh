@@ -9,6 +9,9 @@
 #   TENANT=ZEST ARCH=x86_64 ./build_deliverable.sh [git-ref]        # 完整产包
 #   TENANT=ZEST DRY_RUN=1 ./build_deliverable.sh 74f52b6            # 只打印将要执行的命令
 #   SKIP_BUILD=1 ./build_deliverable.sh 74f52b6                     # 复用已构建镜像，只重出包
+#   TENANT=WXZJJX PROJECT_JSON=prod ./build_deliverable.sh          # 指定交付 prod 配置
+#
+# 产包侧的 TENANT / PROJECT_JSON 会写进包内 boot.env 的同名项（身份字段），不再取模板默认值
 #
 # 依赖（仅准备机需要，客户机不需要）：docker、git、tar、sha256sum
 #
@@ -24,6 +27,10 @@ APP_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 cd "${APP_ROOT}"
 
 TENANT="${TENANT:?必须指定 TENANT（如 ZEST/WXZJJX），它决定 tenant.tar.gz 里装哪个目录}"
+# 字符集与 assemble.sh S5 对 PROJECT_DIR 的校验同源；这里还要多挡一层：TENANT 会被写进 boot.env
+[[ "${TENANT}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "TENANT 含非法字符：${TENANT}" >&2; exit 2; }
+PJ="${PROJECT_JSON:-dev}"                 # 交付时指定的租户配置名，与 boot.env 的 PROJECT_JSON 同源
+[[ "${PJ}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "PROJECT_JSON 含非法字符：${PJ}" >&2; exit 2; }
 ARCH="${ARCH:-x86_64}"                       # x86_64 | aarch64
 GIT_REF="${1:-${GIT_REF:-$(git rev-parse --short HEAD)}}"   # 位置参数优先，也允许环境变量覆盖（测试/手工复跑）
 OUT_DIR="${OUT_DIR:-${APP_ROOT}/dist}"
@@ -157,16 +164,36 @@ step_save_images() {
 }
 
 # ------------------------------------------------------------
+# P0 租户配置前置校验（纯只读，必须跑在 docker build 之前）
+# 以前只数“目录里有没有 json”，不知道要交付哪一个：指定 prod 而包里只有 dev.json 时
+# 产包一路绿灯，到客户机 S5 才炸——这种失败得前移到产包侧，而且不能等到镜像建完才说
+# ------------------------------------------------------------
+check_tenant_config() {
+    local src="project_files/${TENANT}"
+    # 分两行写：同一句 local 里多个赋值是“先全部声明再取值”，把 jf 开在后面会拿到 unbound 的 src
+    local jf="${src}/${PJ}.json"
+    [ -d "${src}" ] || die "租户目录不存在：${src}"
+    [ -f "${jf}" ] || die "${src} 下没有 ${PJ}.json（交付包将指定 PROJECT_JSON=${PJ}）"
+    # 报告 json 的 env 段已提供哪些业务库项：boot.env 对应项就可以留空（只查键名，不解析值）
+    local k has="" short
+    for k in MYAPS_DB_HOST MYAPS_DB_PORT MYAPS_DB_USER MYAPS_DB_PASSWORD MYAPS_DB_SET MYAPS_MAIN_DB; do
+        if grep -qE "\"${k}\"[[:space:]]*:[[:space:]]*(\"[^\"]+\"|[0-9]+)" "${jf}"; then
+            # MYAPS_MAIN_DB 不带 MYAPS_DB_ 前缀，别把前缀残留打进报告
+            [ "${k}" = "MYAPS_MAIN_DB" ] && short=MAIN_DB || short="${k#MYAPS_DB_}"
+            has="${has:+${has} }${short}"
+        fi
+    done
+    log "P0 ${PJ}.json 的 env 段已提供：${has:-无}"
+    [ -n "${has}" ] || log "P0 该租户 json 无业务库配置（如 CHANGDE）：boot.env 的 MYAPS_DB_* 必须填全套"
+    PJ_ENV_KEYS="${has}"
+}
+
+# ------------------------------------------------------------
 # P4 打包租户配置
 # 只装 project_files/<TENANT>：其他租户的目录进包等于泄露别客户数据
 # ------------------------------------------------------------
 step_pack_tenant() {
     local src="project_files/${TENANT}"
-    [ -d "${src}" ] || die "租户目录不存在：${src}"
-    if [ "${DRY_RUN}" != "1" ]; then
-        local njson; njson="$(find "${src}" -maxdepth 1 -name '*.json' | wc -l)"
-        [ "${njson}" -gt 0 ] || die "${src} 下没有 *.json 配置文件（boot.env 的 PROJECT_JSON 将无处取值）"
-    fi
     # dev.json 必须进包：.dockerignore 把它排除在镜像外，客户机只能从宿主机挂载拿
     # 但编译缓存不能进包：工作区的 __pycache__ 是本地跑出来的 .pyc，跟源码版本无关地跟着交付物走
     # （tar 的 --exclude 默认 no-anchored，`__pycache__` 能命中任意层级的该目录，命中即整目录跳过）
@@ -182,7 +209,7 @@ step_write_manifest() {
     [ -f "${MANIFEST_TPL}" ] || die "缺少 manifest 模板：${MANIFEST_TPL}"
     if [ "${DRY_RUN}" = "1" ]; then
         log "P5 (dry-run) 将生成 ${MANIFEST}（sha256 正式产包时计算）"
-        [ -f "${INBOX}/boot.env" ] || log "P5 (dry-run) 将放置 boot.env 模板供现场填写"
+        [ -f "${INBOX}/boot.env" ] || log "P5 (dry-run) 将放置 boot.env 模板（PROJECT_DIR/PROJECT_JSON 由本次产包参数注入，业务库六项可留空走租户 json）"
         return 0
     fi
     local built_at; built_at="$(date +%Y%m%dT%H%M)"
@@ -212,9 +239,39 @@ step_write_manifest() {
     } > "${MANIFEST}"
 
     # boot.env 随包下发，现场只改 5~8 项（缺了它装配器会在 S6 停住）
-    if [ -f "${BOOT_ENV_TPL}" ] && [ ! -f "${INBOX}/boot.env" ]; then
+    # 先记一下 boot.env 是不是本次刚放下来的：模板自带示例租户值，刚放的不能算跨租户残留
+    local pre_existing=0
+    [ -f "${INBOX}/boot.env" ] && pre_existing=1
+    if [ -f "${BOOT_ENV_TPL}" ] && [ "${pre_existing}" = "0" ]; then
         run cp "${BOOT_ENV_TPL}" "${INBOX}/boot.env"
-        log "P5 已放置 boot.env 模板，交付前请填 MYAPS_DB_* 与 PROJECT_DIR"
+        log "P5 已放置 boot.env 模板（业务库六项可整行留空，具体见下方可留空项提示）"
+    fi
+    # 包级身份字段只能由产包参数派生（PROJECT_DIR 必须与 tenant.tar.gz 里的目录名一致），
+    # 不能听模板默认值，也不能沿用上一次产包留下的值
+    if [ -f "${INBOX}/boot.env" ]; then
+        local idpair idk want
+        for idpair in "PROJECT_DIR=${TENANT}" "PROJECT_JSON=${PJ}"; do
+            idk="${idpair%%=*}"; want="${idpair#*=}"
+            local idv
+            idv="$(grep -E "^[[:space:]]*${idk}[[:space:]]*=" "${INBOX}/boot.env" | tail -1 | cut -d= -f2- || true)"
+            # 放置逻辑是「缺了才放」而 dist/inbox 是准备机的跨租户暂存区：换 TENANT 重产时旧 boot.env
+            # 会原样进包，而模板里的 MYAPS_DB_* 全是租户专属真值。所以身份不符必须先停，
+            # 只改 PROJECT_DIR 反而会造出「租户名对、库配置是别家」的包，比现在更难查
+            if [ "${pre_existing}" = "1" ] && [ -n "${idv}" ] && [ "${idv}" != "${want}" ]; then
+                die "boot.env 残留上一轮的 ${idk}=${idv}（本次 ${want}）：MYAPS_DB_* 很可能还是旧租户的值，请删掉 ${INBOX}/boot.env 后重产并重新填写"
+            fi
+            run sed -i "s|^${idk}[[:space:]]*=.*|${idk}=${want}|" "${INBOX}/boot.env"
+            # 回读确认：现场把该行删了时 sed 无匹配会静默通过，缺 PROJECT_DIR 要到客户机 S6 才炸
+            grep -qE "^${idk}=${want}\$" "${INBOX}/boot.env" \
+                || printf '%s=%s\n' "${idk}" "${want}" >> "${INBOX}/boot.env"
+        done
+        log "P5 boot.env 身份字段：PROJECT_DIR=${TENANT} PROJECT_JSON=${PJ}"
+        # 现场填写指引：能从租户 json 兜底的项直接留空，免得交付人把 json 里的值抄一遍又抄错
+        if [ -n "${PJ_ENV_KEYS:-}" ]; then
+            log "P5 boot.env 可留空项（${PJ}.json 已提供 ${PJ_ENV_KEYS}）"
+        else
+            log "P5 ${PJ}.json 无业务库配置，boot.env 的 MYAPS_DB_* 六项必须人工填齐"
+        fi
     fi
     log "P5 manifest.in 已生成（arch=${ARCH} platform=${PLATFORM}）"
     line="$(grep -E '^images/' "${MANIFEST}" | head -1 || true)"
@@ -264,6 +321,7 @@ main() {
     log "租户=${TENANT} 架构=${ARCH}(${PLATFORM}) ref=${GIT_REF} ver=${VER} 输出=${OUT_DIR}"
     [ "${DRY_RUN}" = "1" ] && log "DRY_RUN=1：只打印命令，不落盘" || mkdir -p "${INBOX}/images"
 
+    check_tenant_config        # 只读校验先跑，缺配置就别白费一次镜像构建
     step_prune
     step_build_image
     step_pull_deps

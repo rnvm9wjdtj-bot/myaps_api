@@ -136,14 +136,26 @@ tenant.tar.gz=sha256:...
 
 装配器由 `.env.example` 渲染出正式 `.env`，`boot.env` 只提供无法推导的项。目标是把人工填写量从 ~25 项压到 **5~8 项**（新前提下 `THIS_DB_PASSWORD` 也转为自动生成）。
 
+**业务库配置的双来源契约**：`MYAPS_DB_*` 六项允许整行留空，留空的语义是“该值取 `tenant.tar.gz` 内 `<租户>/<PROJECT_JSON>.json` 的 `env` 段”（运行期由 `core/settings.py` 的 `os.getenv() or json` 兜底）。优先级仍是 **boot.env 的非空值赢**：`.env` 是本机现场证据，交付后改口令只改 `.env` 即可生效，不必回去改租户 json。两个硬约束：
+
+- “没配”的信号是 **整行留空**（`MYAPS_DB_HOST=`），不是删掉该行——S6 以 `.env.example` 为基线渲染，基线里 `localhost` / `root` / `db1,db2,db3` 都是非空真值，留着等于“配了个错的”，json 永远兜不到。
+- 两边各自填了不同真值时 **S6 直接中止**，不静默覆盖（静默赢一方会让现场改动消失且无人知晓）。占位值（`CHANGEME` 等）视同没填且告警，留空才合法；占位值词表只有一份（`lib/preflight.sh` 的 `_env_is_placeholder`），S0 与 S6 共用，分两处写必漂成一边放行一边拦。
+
+两条因双来源而变的判定规则：
+
+- **boot.env 的值里 `#` 只有被空白引出才算注释起点**（`_boot_get` 剔的是 `[[:space:]]#.*$`）。无条件截 `#` 会把 `ab#cd` 这类口令静默截成 `ab`，而 S6 正是拿这个返回值写 `.env` 的——现象是鉴权失败，根因在解析层。同理：值里不要放空格（会被剔掉）。
+- **`MYAPS_MAIN_DB ∈ MYAPS_DB_SET` 的自洽校验只能由看得见两个值的一方做**：两项都来自 boot.env 时 S0 就能判；任一项来自 json 时壳侧拿不到值（S0 只校 json 里的键名，不解析值），该校验由 S3 容器探针在**合并后**执行（`MAIN_OUT_OF_SET`，失败即中止）——那里是 `eff()` 唯一同时拿得到两个来源的地方。**主账套必然属于账套列表**（2026-12-28 向需求方确认，不存在“故意把主账套写在列表外”的租户配置），所以这里定成硬失败而不是告警，也不要因为某台机器报错就降级。
+
+兜底校验用的临时抽取件：`_tenant_json_prepare` 从 `tenant.tar.gz` 里只抽出那一个 json 到 `storage/.tenant_json.env`（umask 077，实测 600），**S3 用完立即删**（`storage/` 是挂进 app 容器的，留着等于把明文业务库口令常驻）；S0～S3 之间就中止的情形由 `on_exit` 兜底删。
+
 | 字段 | 必填 | 来源 | 说明 |
 |---|---|---|---|
 | `HOST_OS` | 🚫 不需人工填 | **S2 由 `docker info` 的 `Server.Os` 推导** | 包侧的目标系统声明写进 `manifest.in [target].host_os`（S0 交叉比对）；现场手写反而会造成与 daemon 实况不一致 |
-| `PROJECT_DIR` | ✅ | 人工（或从 `tenant.tar.gz` 目录名推断并二次确认） | 租户目录名，缺失时应用启动直接报错 |
-| `PROJECT_JSON` | ❌ | 默认 `dev` | 租户配置文件名（不含 `.json`） |
-| `MYAPS_DB_HOST` / `MYAPS_DB_PORT` | ✅ | 人工 | MySQL 业务库，客户环境唯一真正差异项 |
-| `MYAPS_DB_USER` / `MYAPS_DB_PASSWORD` | ✅ | 人工 | |
-| `MYAPS_DB_SET` / `MYAPS_MAIN_DB` | ✅ | 人工 | 多账套逗号分隔 + 主账套 |
+| `PROJECT_DIR` | 🚫 不由现场填 | **产包参数 `TENANT` 在 P5 注入** | 租户目录名，必须与 `tenant.tar.gz` 里的目录名同源；残留上一轮值（跨租户）时 P5 直接 die |
+| `PROJECT_JSON` | 🚫 不由现场填 | **产包参数 `PROJECT_JSON` 在 P5 注入**，默认 `dev` | 租户配置文件名（不含 `.json`）；与 P0 校验的是同一个文件，产包侧先断言存在 |
+| `MYAPS_DB_HOST` / `MYAPS_DB_PORT` | ⚠️ 两来源任一 | 人工 或 租户 json 的 `env` 段 | MySQL 业务库，客户环境唯一真正差异项；填了赢，留空走 json |
+| `MYAPS_DB_USER` / `MYAPS_DB_PASSWORD` | ⚠️ 两来源任一 | 同上 | 口令：占位值仍拦截，留空合法；交付后改密只改 `.env` |
+| `MYAPS_DB_SET` / `MYAPS_MAIN_DB` | ⚠️ 两来源任一 | 同上 | 多账套逗号分隔 + 主账套；**CHANGDE 的 json 没有 `env` 段，它的六项必须在 boot.env 填全** |
 | `THIS_DB_PASSWORD` | ❌ 不再人工填 | **装配器随机生成** | PG 容器由装配器用同一个值起（`POSTGRES_PASSWORD`），写完 .env 立即对齐，#5 类故障从结构上消失；同步写入 `.first_boot` |
 | `THIS_DB_NAME` / `THIS_DB_USER` | ❌ | 默认沿用 `.env.example`（`appsmith` / `postgres`） | 不填则不改基线值；填了走 S6 透传（前提：该键已在 `.env.example` 里） |
 | `HOST_DEPLOY_DIR` | 🚫 **禁止人工填写** | **装配器由脚本自身路径推导** | 沿用 `dev_server.sh` 已有的 `$(cd "$(dirname "$0")/.." && pwd)` 惯用法，消灭 #3 类故障 |
@@ -194,7 +206,7 @@ tenant.tar.gz=sha256:...
 | 完整性 | `manifest.in [files]` 的每个 `sha256:` 逐个校验（`sha256sum`，属 coreutils，客户机可用）；反向检出 inbox 里未登记的 tar；占位值（全 0）计告警而非静默通过 | 不符 → 中止并列损坏文件；有未登记/占位项 → 告警进报告 |
 | 镜像名一致性 | **双向**校验 compose 的 `image:` 引用与 `manifest.in [image]`：字面量必须命中交付镜像；`${DOCKER_IMAGE:-...}` 若默认值不在交付包内则告警（依赖 S6 写入，.env 残留旧值会变 pull）。强约束范围 = **S7 启动集合**（`app` + 其 `depends_on` 闭包），集合外服务（uptime-kuma）未交付仅告警 | 启动集合内不一致 → 中止——否则 `compose up` 会试图联网拉取，客户机必失败 |
 | 端口 | 优先解 `/proc/net/tcp{,6}`（状态 `0A`，端口字段是十六进制），无则退 `ss`/`netstat`。Linux：host 网络下直接占宿主机端口；Windows：bridge 网络不等价，转 `assemble.ps1` | app 端口被占 → S0 只算备选（8010~8090）存入 `PROPOSED_APP_PORT` 并告警，**由 S6 写 `.env`（S0 保持只读）**；redis/postgres 在 host 网络下**没有改监听端口的通道**（redis 镜像固定 6379，postgres 官方镜像不支持 `POSTGRES_PORT`），所以 boot.env 的 `REDIS_PORT`/`THIS_DB_PORT` 只决定 app 连哪——声明值 ≠ 实际绑定值 → 中止；中间件端口被占 → 中止；uptime-kuma 端口被占 → 仅告警 |
-| MySQL 可达性（**容器网络视角**） | 分两级：S0 做字符集校验、`MYAPS_MAIN_DB ∈ MYAPS_DB_SET` 自洽校验、以及纯 bash `/dev/tcp` 端口探测（Linux host 网络下容器与宿主同 netns，此探测即容器视角，且不依赖 nc/telnet）；S3/S6 后用 app 镜像起一次性容器做 **TCP + 认证 + 账套库存在** 三级复检（`pf_mysql_container_probe`，口令经 0600 env-file 传入而非命令行）。Windows 下 S0 结果只代表宿主视角，必须走容器复检 | 中止——首次部署最高频根因，必须早失败 |
+| MySQL 可达性（**容器网络视角**） | 先按 §5 的双来源定真值：S0 从 `tenant.tar.gz` 里只读抽出 `<租户>/<PROJECT_JSON>.json` 的 `env` 段（`_tenant_json_prepare`，落盘 0600，S3 后删除），boot.env 填了就用 boot.env、留空就问 json，**两边都没给才中止**（CHANGDE 这种无 `env` 段的租户会被点名）。然后做字符集校验、`MYAPS_MAIN_DB ∈ MYAPS_DB_SET` 自洽校验（仅当两项都来自 boot.env；否则推到 S3）、以及纯 bash `/dev/tcp` 端口探测（Linux host 网络下容器与宿主同 netns，此探测即容器视角，且不依赖 nc/telnet）；地址取自 json 时 S0 拿不到 host 做不了端口探测，只告警并交由 S3 兜底。S3/S6 后用 app 镜像起一次性容器做 **TCP + 认证 + 账套库存在 + 主账套归属** 四级复检（`pf_mysql_container_probe`，口令经 0600 env-file 传入而非命令行；已渲染的 `.env` 优先于 boot.env 取数，并在日志里标明取的是哪份文件——否则重跑时“.env 错、boot.env 对”会被误读成 boot.env 写错；租户 json 只读挂进容器，`.env 非空值 > json` 的合并语义在容器内 python 里做，与 `core/settings.py` 同源，端口默认值也对齐 `or 3333`）。复检实测到的生效值回吐给 S10 报告，避免 `.env` 留空时报告一片空白。Windows 下 S0 结果只代表宿主视角，必须走容器复检 | 中止——首次部署最高频根因，必须早失败 |
 | 资源 | `df -P -k` 取部署目录可用块、`/proc/meminfo` 的 `MemAvailable` 取内存（均为 kB 口径）；阈值磁盘 ≥ 6GB（4 个镜像解包 + PG 数据卷 + 日志）、内存 ≥ 2GB，两者均可由 `PF_MIN_DISK_GB` / `PF_MIN_MEM_MB` 覆盖（开发机内存常年不足 2GB，否则跑不通完整链路）；另对 `images/` 合计体积 < 100MB 给出「包可能没传完」告警 | 中止 |
 | 权限 | 部署目录可写；已存在的 `logs/`、`storage/` 可写（重跑场景）；**`.env` 已存在时必须可写**（S6 要覆盖）；compose 可读；非 root 且不在 docker 组 → 仅告警（rootless 下 sock 路径不同） | 中止并打印当前用户；sock 可访问性转 `_pf_om_handoff`/`om_handoff_probe` 实测 |
 | Windows 专项 | Server OSType=windows 时强制要求 override 文件存在，并跑 `docker compose -f ... -f ... config` 预校验；合并结果再过 awk 断言 app **已脱离 `network_mode: host`**（否则 Windows 下该写法静默无效），未见 8000 的 `published` 则告警；命名管道与 File sharing 授权无法在 bash 侧断言，转 `assemble.ps1` 实测 | 中止 |

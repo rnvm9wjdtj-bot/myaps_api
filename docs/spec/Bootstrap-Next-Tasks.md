@@ -198,7 +198,7 @@ DOCKER_BUILD_ARGS='--build-arg USE_ALIYUN_MIRROR=true --build-arg PIP_EXTRA_ARGS
 
 ```bash
 tar -xzf myaps-bootstrap-<ver>-<TENANT>-x86_64.tar.gz -C /opt/myaps_api
-vi /opt/myaps_api/inbox/boot.env                          # 必填 5~8 项，见 README
+vi /opt/myaps_api/inbox/boot.env                          # 业务库六项可整行留空（走租户 json），见 README
 /opt/myaps_api/scripts/bootstrap/assemble.sh --plan       # 干跑，确认计划无异常再进下一步
 /opt/myaps_api/scripts/bootstrap/assemble.sh              # 真实装配，守看全程输出
 ```
@@ -208,14 +208,21 @@ vi /opt/myaps_api/inbox/boot.env                          # 必填 5~8 项，见
 | 步 | 第一次真跑什么 | 看到什么算过 | 失败要留什么 |
 | :--- | :--- | :--- | :--- |
 | S0 | `/proc/net/tcp` 真端口、真 sha256、真 tar 内 platform | 全 ✓；端口被占时**明确中止且零副作用** | 完整 stdout；`inbox/` 未被改名 |
-| S3 | `docker load` 真镜像 + 镜像内 python 连真 MySQL | `Loaded image:` 后接认证级 `OK host accounts=a01,a02` | MySQL 报错原文（认证失败/库不存在/超时是三种类） |
+| S3 | `docker load` 真镜像 + 镜像内 python 连真 MySQL | `Loaded image:` 后接认证级 `OK host:port accounts=… main=…`（这行就是两个来源合并后的生效值） | MySQL 报错原文（认证失败/库不存在/超时是三种类） |
 | S4 | 真 healthcheck：redis `ping`、postgres `pg_isready`；postgres **首次 initdb** | `redis healthy`、`postgres healthy` | `docker compose logs postgres`；**特别注意** `THIS_DB_PASSWORD` 只在首次 initdb 生效，若 initdb 失败过又改了值，数据卷里的口令不可补救 |
 | S5 | 镜像内 `compile()` 扫租户脚本 | 无语法错、`.tenant_checksum` 落盘 | 出错文件名与行 |
 | S6 | 真写 `.env` | `.env` 600、有 `.env.bak-<ts>`、口令已生成 | 不要贴出明文口令，只贴键名 |
 | S7 | `compose up -d app` 真起容器 | 容器起来且没 restart-loop | `docker logs` 尾部（装配器失败时已自动打印） |
 | S8 | 真跑 `scripts/migrate/staging/setup_staging_tables.sh` | 建表数与 `staging_tables.sql` 里 `CREATE TABLE` 条数一致 | 该脚本的原始输出（它自己会打印库名与表名） |
 | S9 | 容器内标准库打 `/monitor/api/health` + `/docs` | `S9 health 200` | `storage/s9_app_logs.txt`（装配器已存） |
-| S10 | om `challenge → login(HMAC) → /deploy/current` 真链路 | `checks.om_handoff=pass`；`deploy_manifest.json` 里 image 与 `.env` 的 `DOCKER_IMAGE` 一致 | 若 `warn`，贴 `PROBE_FAIL` 后面的原因（`401` / `URLError` / 镜像名不等 是三类） |
+| S10 | om `challenge → login(HMAC) → /deploy/current` 真链路 | `checks.om_handoff=pass`；`deploy_manifest.json` 里 image 与 `.env` 的 `DOCKER_IMAGE` 一致 | 若 `warn`，贴 `PROBE_FAIL` 后面的原因（`401` / `URLError` / 镜像名不等是三类） |
+
+业务库双来源（§5）在真机上还要各拿一次证据。沙箱已经把合并链路真跑了（`jsonenv`/`pwkeep`/`setmismatch` 三个模式会按 docker 参数真翻译、用 stubpy 的 aiomysql 桩真跑探针里的 python），但**仍未覆盖真镜像/真 MySQL**：
+
+- boot.env 填全（如 CHANGDE）：S0 直接做端口探测，S3 报 `OK` 的 host 应等于 boot.env 的值。
+- boot.env 留空（如 JYHDXS 交付 dev.json）：S0 应只出 warn 不出 fail，S6 应逐项打“已置空”，`.env` 里该六行为空，而 S3 的 `OK` 行与 S10 报告的业务库行**必须有值**（来自租户 json）。报告空了就是合并链断了。
+- 两项都只给在 json 里时，S0 报不出“账套配置自洽”（它拿不到值），必须看到 S3 的取值来源行与 `OK … main=` 行；真机上故意把 `MYAPS_MAIN_DB` 改到账套集外跑一次，应停在 S3 而不是起完容器才发现。
+- 真机跑完记得 `ls storage/.tenant_json.env` 应该是“没有这个文件”（S3 已清）；残留说明装配器中途异常退出过，里面的明文口令要当泄露处理。
 
 ### 2.4 收尾
 
@@ -245,7 +252,8 @@ cat /opt/myaps_api/storage/.first_boot && rm -f /opt/myaps_api/storage/.first_bo
    → S8 的真实结果（权限、库名、SQL 语法、`-tAc` 输出格式）**完全未验证**，这是 S8 最大的未知。
 5. **`docker exec python` 探针按 heredoc 内容分派**，只认两条；真实返回体的 JSON 结构没有模拟（S10 对账靠解析 `mode=docker` 之类的行，真机是 JSON）。
    → 待办：桩改成吐真 JSON，验证探针里的解析代码。
-6. **`docker run --entrypoint` 的 MySQL 探针**默认返回 `OK ... accounts=a01,a02`，除 `authfail` 模式外没有别的失败形态（超时、库不存在、字符集不符都未覆盖）。
+6. **`docker run --entrypoint` 的 MySQL 探针**：`authfail` 依旧是把 stdout 糊成失败；但 `jsonenv` / `pwkeep` 模式下桩已改为**真翻译 docker 参数**（`--env-file` / `--env` / `-v` 映射到宿主抽取件）并用 `bin/stubpy/aiomysql.py` 桩掉驱动真跑探针里的 python——所以 `.env 非空值 > 租户 json` 的合并语义、`NO_HOST`/`NO_PASSWORD`/`DB_MISSING` 三条失败分类都是实测的（库清单由 `BS_FAKE_DBS` 声明，不是恒过）。
+   → 仍未覆盖：超时、字符集不符、真实认证报错原文；且除这两个模式外其余模式仍是直接返回 `OK ... accounts=a01,a02`（无 `main=` 字段，顺带测到了缺字段时的兼容分支）。
 7. **S5 的 `compileall` 用宿主 `python3` 代替镜像内 python**，版本可能与镜像不一致 → 租户脚本的语法校验结果不可信。
 8. **`docker image inspect` 的 `{{.Id}}` 写死**假 sha256，`deploy_manifest.json` 里的 `image_id` 从未验证过真值格式（128 位 hex）。
 9. **端口可被 `PF_REDIS_BIND` / `PF_PG_BIND` 覆盖**（沙箱必需），真机上必须走默认 6379/5432，此时"boot.env 声明端口 ≠ 容器实际绑定"才第一次有机会触发（`portmismatch` 模式只测了 S0 判定，没测真绑定）。
@@ -342,6 +350,14 @@ spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmism
 - 命令替换失败在 `set -e` 下**静默终止脚本**（看不到错误行）。所有 preflight 断言的调用约定是 `f || rc=$?` 接单；`_pf_fail` 返回 2，若被函数尾部 `return 0` 吞掉就变成通过——新增断言务必检查这条。
 - 桩脚本里 `[ -t 0 ] && cat` 会在 stdin 是终端时**挂死整个自检**；只有 `docker exec -i` 才该消费 stdin。
 - `.env` 渲染的幂等写法固定为：渲染到临时件 → `cmp -s` 一致就不写 → 写前 `cp -p` 备份 → `umask 077` 落盘 → 逐项回读。口令**只沿用不轮换**（`THIS_DB_PASSWORD` 首次 initdb 已写进数据卷，换值即连不上）。
+- `case` 的模式串要匹配**整个字符串**：`*"accounts=")` 是“以 accounts= 结尾”而不是“含 accounts=”。给探针输出行加个尾部字段（`main=`）就能让它静默失配；想“含有”必须写尾部 `*`。
+- “显式置空”不能用 `case "$line" in *=)` 判（“行尾是 =”）：`MYAPS_DB_PASSWORD=ab==` 这种 base64 填充值会被当成没填。正确写法是判**等号后是否为空**：`[ -z "${line#*=}" ]`（`#*=` 剔最短匹配，只吃到第一个 `=`）。
+- 剥行尾注释别写 `${val%%#*}`：那会把 `ab#cd` 这类口令静默截成 `ab`，而下一个写件（.env）拿的就是这个残值。只剔空白引出的注释：`sed 's/[[:space:]]#.*$//'`（模板里 `KEY=    # 说明` 那种仍算留空）。
+- 双来源下“壳侧只看键名、值交给容器内合并”是有代价的：**任何需要真值的断言都不能留在壳侧**。踩过的一例：`MYAPS_MAIN_DB ∈ MYAPS_DB_SET` 在 boot.env 留空时整块跳过（变量本来就是空），而探针原先又是 `dbs.append(main_db)` 把错配静默规范化——两边都放行。现推到 S3 合并后判（`MAIN_OUT_OF_SET`）。新增这类断言时先问一句“值在哪个阶段才同时可得”。
+- 占位值词表（`CHANGEME`/`your_password`/…）全仓只留 `lib/preflight.sh` 的 `_env_is_placeholder` 一份：S0 与 S6 各写一份时一边走“留空合法”一边又把 `CHANGE_ME` 忘了，现场看到的就是两条矛盾的结论。
+- heredoc 嵌进命令替换（`x="$(cmd - <<'PY' … PY\n)"`）时，收尾括号必须**单独占一行且不能漏**，否则整段 python 变成字面量；`bash -n` 能拦住，但只有真跑到那一步才知道输出对不对——所以给回传值加一条“字段非空”的有声断言。
+- 同一句 `local a="x" b="${a}/y"` 里 `b` 拿到的是 unbound 的 `a`（bash 先声明后赋值），`set -u` 下直接报错、`set +u` 下静默变空串。有依赖的赋值分行写。
+- 只为中间某一步存在的**明文临时件**（如 S0/S3 用的 `storage/.tenant_json.env`）不能留在挂进容器的目录里：`storage/` 是 bind-mount 到 `/app/storage` 的，跑完不删等于把明文业务库口令常驻。做法：用完那步立即删 + `on_exit` 兜底（S0→S3 之间就中止时没人删）。
 
 **仓库/工具侧**
 
@@ -362,6 +378,7 @@ spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmism
 - host 网络下 redis 固定 6379、postgres 官方镜像不支持改端口：boot.env 的 `REDIS_PORT`/`THIS_DB_PORT` 只决定 app 连哪，**声明与实际绑定不一致必须中止**，不能静默改。
 - `manifest.in` 的 `[files]` 键**相对 inbox/**（`images/xxx.tar`），S0 `_pf_checksums` 用 `${INBOX_DIR}/${rel}` 拼接；写漏前缀表现为"校验和样例：未写出"。
 - **boot.env 不登记 sha256**：现场必须改它，登记了会在 S0 被当篡改而中止。
+- **`dist/inbox` 是准备机的跨租户暂存区**：产包脚本对 boot.env 是“缺了才放模板”，所以换 `TENANT` 重产时旧 boot.env 会原样进包，而模板里的 `MYAPS_DB_*` 全是租户专属真值（本机实例：模板写 `192.168.1.20`/`a01,a02`，而 JYHDXS 真值是 `172.16.101.197:3333`/`hdtest,dev_mes`）。现 P5 会把 `PROJECT_DIR` 按 `TENANT` 注入，并对残留的上一租户值直接中止；但 `MYAPS_DB_*` 仍需人工核对。
 - boot.env 的键必须是 `.env.example` 的子集（S6 透传按基线存在性过滤，不在基线的告警忽略）；新增配置项先补 `.env.example`。
 - om 重建纪律：容器内只允许 `docker compose up -d --no-deps app`，禁止全量 `up -d`（会联动重建中间件）。
 - 产包传的 git ref **只是标签，不会 checkout**（细节见 §2.2）：版本溯源一旦写错不可事后发现。
@@ -391,6 +408,9 @@ spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmism
 | :--- | :--- | :--- | :--- | :--- |
 | T0 准备机产包 | 2026-12-27 | 本开发机 Ubuntu 24.04 / docker 29.x（**containerd 镜像存储**） | ✅ 产出 `myaps-bootstrap-a361828-ZEST-x86_64.tar.gz`（448M，4 个 image tar 均 `linux/amd64`，manifest `[files]` 与 tar 名一一对应，校验和为真值）；镜像内 `import main` 通过、含 `static/lib/i18n/*` 与最新 `history-logs.html` | — |
 | ↳ 附带结论 | 同上 | 同上 | ⚠️ **containerd 存储下 `docker save` 出的是 OCI 布局（`blobs/sha256/…`）而非传统 `<id>.json`**，但顶层仍有 `manifest.json`，`_tar_osarch` 取 `Config` 字段拼路径的写法兼容（实测 4 个真 tar 全部正确解出 `linux/amd64`）。而包体积只有 `docker images` 的约 1/4（app 833MB→tar 184M），**别拿 tar 体积反推镜像大小** | — |
+| 沙箱全模式回归（配置模型轮） | 2026-12-28 | 本开发机 Ubuntu 24.04（`sandbox_selftest.sh`，桩 docker，不碰宿主） | ✅ 14 模式全绿，`❌` 断言计数全 0。放行类 rc=0：`run`/`plan`/`omwarn`/`idempotent`/`jsonenv`/`pwkeep`；拦截类 rc=1：`portmismatch`/`authfail`/`badpy`/`s9db`/`s9app`/`rerun`/`nosource`/`pwplaceholder`。双来源关键实测：`jsonenv` 的 S6 六行「MYAPS_DB_* 已置空：运行期由租户 json 的 env 段兜底」+ 容器探针实收 `host=127.0.0.1 port=8001 user=jsonuser password=JsonTenantPw`（`.tenant_json.env` 权限 600）+ 报告写成生效值 `- 业务库：127.0.0.1:8001 账套=jacct1,jacct2 主账套=jacct1（.env 留空项取自租户 json 的 env 段）`；`pwkeep` 首遍后手改 `.env` 口令再回绕 inbox 重跑，S6 报「保留 .env 现值」且探针实收 `password=SiteChangedPw` 而 host/user 仍来自 json —— 即“改口令只改 .env”成立；`nosource` 与 `pwplaceholder` 均 S0 中止且零副作用（未生成 .env），前者原文 `boot.env 的 MYAPS_DB_HOST/PORT 留空，且租户 json（project_files/ZEST/dev.json）的 env 段里也没有——业务库地址得有一个来源`，后者 `boot.env 的 MYAPS_DB_PASSWORD 仍是示例占位值（不回显口令）` | 本节 §2.3、`scripts/bootstrap/README.md` 六 |
+| ↳ 产包侧落盘验证（配置模型轮） | 同上 | 同上（临时夹具：把 `build_deliverable.sh` 的 `main "$@"` 打桩成 `:` 后 source，`OUT_DIR=/tmp/bdtest` 真写文件） | ✅ P0/P4/P5 真实产物核对：`boot.env` 写入 `PROJECT_DIR=JYHDXS`、`PROJECT_JSON=dev`，业务库六项保持留空，`manifest.in` 的 sha256 为真值；`dist/inbox/boot.env` 残留上一轮 `PROJECT_DIR=ZEST` 或 `PROJECT_JSON=prod` 时 P5 均 die（非法值退出码 2、缺 json 退出码 1）。夹具与 `/tmp/bdtest` 验证后已删 | — |
+| 代码复查后的修复验证 | 同上（同日第二轮） | 同上 | ✅ 15 模式全绿（新增 `setmismatch`），`❌` 计数全 0。逐条实测：双来源下主账套错配已拦得住——探针输出 `MAIN_OUT_OF_SET main=jacct9 不在 set=jacct1,jacct2 内` → S3 中止且零副作用（修前：`dbs.append(main_db)` 把错配吃了）；`_boot_get` 不再截 `#`——boot.env 写 `Real#Pass==1` 后 `.env` 行原样保留（grep 实测），夹具 `Json#Pw==` 也完整落到探针实收；抽取件不再驻留——S0 日志有「已抽出 … 权限 600」、跑完 `storage/.tenant_json.env` 已不存在（jsonenv/setmismatch 两模式都断言）；探针报出取值来源（首次 `inbox/boot.env`、重跑 `.env`）；占位值词表已归一到 `_env_is_placeholder` 一份 | — |
 | T1 真机首跑 | | | | |
 | T2 桩收紧（逐条） | | | | |
 | T3 B4 om 识别 | | | | |

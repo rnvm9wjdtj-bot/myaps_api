@@ -56,14 +56,15 @@ TENANT=ZEST ARCH=x86_64        bash scripts/bootstrap/prepare/build_deliverable.
 
 | 变量 | 默认 | 说明 |
 | :--- | :--- | :--- |
-| `TENANT` | 必填 | 决定 `tenant.tar.gz` 打 `project_files/<TENANT>/` 哪个目录 |
+| `TENANT` | 必填 | 决定 `tenant.tar.gz` 打 `project_files/<TENANT>/` 哪个目录，并作为 `PROJECT_DIR` 写进包内 boot.env |
+| `PROJECT_JSON` | `dev` | 交付哪份租户配置：P0 断言 `project_files/<TENANT>/<它>.json` 存在并报告它的 `env` 段能兜底哪几项，同时作为 `PROJECT_JSON` 写进包内 boot.env（两边不会各说一套） |
 | `ARCH` | `x86_64` | `x86_64`→`linux/amd64`；`aarch64`→`linux/arm64`（走 `buildx --load`） |
 | 位置参数 / `GIT_REF` | `git rev-parse --short HEAD` | **仅作镜像 tag 与 manifest 的 `git_head`，不会 checkout**；构建内容 = 当前工作目录。位置参数优先 |
 | `VER` | =`GIT_REF` | 交付包版本号（进 manifest `[package].ver` 与包名） |
 | `OUT_DIR` | `<项目根>/dist` | 产出目录；`inbox/` 与最终 tar.gz 都落在它下面 |
 | `SKIP_BUILD` | `0` | `1`=不构建，复用本机已有镜像（**【路 A】靠它**；换租户/改 boot.env 时也用它） |
 | `WITH_KUMA` | `1` | `0`=不投 uptime-kuma 镜像（省 ~200MB），装配器据此跳过该服务 |
-| `DRY_RUN` | `0` | `1`=只打印命令、不写任何文件 |
+| `DRY_RUN` | `0` | `1`=只打印命令、不写任何文件；但 P0 的租户配置校验是纯只读的，干跑照跑（干跑就是要在动手前看见配置缺口） |
 | `APP_IMAGE_REPO` / `REDIS_IMAGE` / `POSTGRES_IMAGE` / `KUMA_IMAGE` / `HOST_OS` | 见脚本头 | **改动必须同步 `docker-compose.yml`**，否则 S0 `_pf_image_names` 直接中止 |
 | `DOCKER_BUILD_ARGS` | 空 | 追加给 `docker build` 的参数，用于切换国内源（见下） |
 
@@ -103,11 +104,15 @@ vi /opt/myaps_api/inbox/boot.env          # 值不含特殊字符，普通编辑
 
 `boot.env` 的填写要点（完整注释见 `inbox.example/boot.env`）：
 
-- **必填**：`PROJECT_DIR`、`APP_PORT`、`MYAPS_DB_HOST/PORT/USER/PASSWORD/SET/MAIN_DB`。
-  `MYAPS_MAIN_DB` 必须出现在 `MYAPS_DB_SET` 里；`MYAPS_DB_PASSWORD` 不接受 `CHANGEME` 一类占位值。
+- **包身份字段不由现场填**：`PROJECT_DIR`、`PROJECT_JSON` 由产包参数 `TENANT` / `PROJECT_JSON` 在 P5 写进包内 boot.env；`dist/inbox/boot.env` 残留上一轮租户值时 P5 直接 die（换租户先删它）。
+- **业务库六项＝两来源任一**：`MYAPS_DB_HOST/PORT/USER/PASSWORD/SET/MAIN_DB` 填了赢，**整行留空**则取租户 `<PROJECT_JSON>.json` 的 `env` 段（S0 已从 `tenant.tar.gz` 抽出该 json，S3 的容器复检会把两个来源合并后实测；抽取件 `storage/.tenant_json.env` 含明文口令，S3 用完自动删）。两边都没给 → S0 中止；两边各自给了不同值 → S6 中止不静默覆盖。CHANGDE 的 json 没有 `env` 段，它的六项必须在这里填全。
+- **交付后改配置只改 `.env`**（含改数据库口令）：运行期 `.env` 的非空值优先于租户 json；但重跑 assemble 时 S6 拿 boot.env 跟 `.env` 现值撞车会中止报冲突，按现场实际改掉一边再跑。重跑时 S3 探的是 `.env` 现值（日志会标明取值来源）。
+- `APP_PORT` 可填；`MYAPS_DB_PASSWORD` 不接受 `CHANGEME` 一类占位值（留空是合法的，占位值不是）。
+- `MYAPS_MAIN_DB` 必须出现在 `MYAPS_DB_SET` 里，但**校验位置取决于值从哪来**：两项都填在 boot.env → S0 就拦；任一项取自租户 json → S0 只看得见键名，改由 S3 容器探针合并后拦（`MAIN_OUT_OF_SET`）。
 - **可选**（留空即用 `.env.example` 默认值）：`TRUNON_SCHEDULER`、`TURNON_BINLOG_LISTENER`、`LOG_LEVEL`、
-  `PROJECT_JSON`、`COMPOSE_PROJECT_NAME`、`TIMEZONE`、`UPTIME_KUMA_PORT`。透传前提是该键存在于基线配置，否则告警忽略（避免“写了不生效”）。
+  `COMPOSE_PROJECT_NAME`、`TIMEZONE`、`UPTIME_KUMA_PORT`。透传前提是该键存在于基线配置，否则告警忽略（避免“写了不生效”）。
 - **禁止写**（装配器推导/生成，写了告警并忽略）：`HOST_DEPLOY_DIR`、`HOST_LOG_DIR`、`REDIS_HOST`、`THIS_DB_HOST/PORT`、`POSTGRES_PASSWORD`、`THIS_DB_PASSWORD`。
+- **值里不要放空格**（装配器读 boot.env 时会剔掉），`#` 只有前面带空白才算行尾注释起点——所以 `Real#Pass==1` 这类口令能完整透传，但 `Real #1` 会被当成“值 + 注释”而变成 `Real`。
 - `ADMIN_PASSWORD` 留空则随机生成，明文只落 `storage/.first_boot`（600）。
 
 ### 三、产物与验收
@@ -150,11 +155,11 @@ systemctl daemon-reload && systemctl enable --now myaps-bootstrap.path
 ### 六、开发自检（不进交付包）
 
 ```bash
-bash -n scripts/bootstrap/assemble.sh scripts/bootstrap/lib/preflight.sh scripts/bootstrap/prepare/build_deliverable.sh
+bash -n scripts/bootstrap/assemble.sh scripts/bootstrap/lib/preflight.sh scripts/bootstrap/prepare/build_deliverable.sh scripts/bootstrap/selftest/sandbox_selftest.sh
 bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级镜像包，跑完整 S0–S10
 ```
 
-可用 mode：`run`、`plan`、`portmismatch`、`authfail`、`badpy`、`omwarn`、`s9db`、`s9app`、`rerun`、`idempotent`（含义见下节状态表脚注）。产物落 `.bs_sandbox/`，不碰宿主。
+可用 mode：`run`、`plan`、`portmismatch`、`authfail`、`badpy`、`omwarn`、`s9db`、`s9app`、`rerun`、`idempotent`、`jsonenv`、`nosource`、`pwkeep`、`pwplaceholder`、`setmismatch`（含义见脚本头注释）。后五个校业务库配置的双来源：`jsonenv` 验证 boot.env 留空时真值从租户 json 兜过来（含容器探针真跑合并后的连接参数，以及抽取件 600 + S3 后已删），`nosource` 验证两边都没给时 S0 零副作用中止，`pwkeep` 验证现场手改 `.env` 口令后重跑装配不会被盖掉，`pwplaceholder` 验证“留空合法”没把“占位值非法”一并放宽，`setmismatch` 验证只写在 json 里的主账套错配（`MAIN_DB` 不在 `SET` 内）会被 S3 合并后拦住——这条壳侧确实看不到。另外凡填了 boot.env 的模式都顺带校口令里的 `#` 与 `==` 能原样透传进 `.env`（`_boot_get` 只剥空白引出的行尾注释）。产物落 `.bs_sandbox/`，不碰宿主。
 
 ## S0 自检实现状态
 
@@ -166,8 +171,8 @@ bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级
 | `_pf_image_names` | ✅ compose ↔ manifest 双向，强约束限于 S7 启动集合 |
 | `_pf_ports` | ✅ 纯 `/proc/net/tcp{,6}` 探测；redis/postgres 在 host 网络下无改端口通道→端口声明与实际绑定不一致即中止；APP_PORT 被占→算好备选写入 `PROPOSED_APP_PORT` 供 S6 |
 | `_pf_resources` | ✅ `df -P` + `/proc/meminfo`（磁盘 ≥6GB、可用内存 ≥2GB，均可由 `PF_MIN_DISK_GB` / `PF_MIN_MEM_MB` 覆盖）+ 包体积粗校验 |
-| `_pf_mysql_reach` | ✅ 字符集 + 主账套∈账套列表 + 纯 bash `/dev/tcp` 端口探测 |
-| `pf_mysql_container_probe` | ✅ S3 后调用（认证 + 账套库存在，Windows 分支待 P0.5） |
+| `_pf_mysql_reach` | ✅ 双来源定值（boot.env 填了用 boot.env，留空问租户 json，两边都没给即中止）+ 字符集 + 主账套∈账套列表 + 纯 bash `/dev/tcp` 端口探测（地址来自 json 时跳过探测，交 S3） |
+| `pf_mysql_container_probe` | ✅ S3 后调用（认证 + 账套库存在；`.env` 优先取数 + json 只读挂载，容器内合并；实测生效值回吐给 S10 报告；Windows 分支待 P0.5） |
 | `_pf_permission` | ✅ 部署目录 / 已存 `logs/`、`storage/` / 已存 `.env` 可写 + compose 可读；docker 组成员仅告警（rootless 路径不同） |
 | `_pf_windows` | ✅ 仅 `Server.Os=windows` 时生效：override 存在 → `compose config` 可合并 → 断言 app 已脱离 host 网络且已发布 8000；sock/File sharing 仍转 `assemble.ps1` 实测 |
 | `_pf_om_handoff` | ✅ 按挂载**目标**（非 grep 全文，注释里的 `/app/.env` 不算）查三条 om 依赖挂载 + 写死宿主路径；`om_handoff_probe` 供 S9/S10 进容器跑 challenge→login→current 与镜像名对账 |
@@ -183,7 +188,7 @@ bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级
 | S3 | ✅ | 先读 tar 内 `RepoTags` 判存在再 `docker load`（同 tag 不重导）；平台断言 + 紧接 `pf_mysql_container_probe` 认证级复检 |
 | S4 | ✅ | `compose up -d redis postgres` + `_wait_healthy`（无 healthcheck 的服务按 running 放行）；uptime-kuma 按包内镜像有无取舍 |
 | S5 | ✅ | 兼容包内带/不带 `project_files/` 顶层目录；`storage/.tenant_checksum` 做幂等；用 app 镜像跑 `compile()` 扫描（不落 `__pycache__`） |
-| S6 | ✅ | 先渲染临时件→`cmp -s` 一致则不写；写前 `.env.bak-<ts>`；口令已有非占位值则沿用（绝不轮换）；未逐项列出的键按基线存在性透传，否则告警忽略；回读逐项比对 |
+| S6 | ✅ | 先渲染临时件→`cmp -s` 一致则不写；写前 `.env.bak-<ts>`；口令已有非占位值则沿用（绝不轮换）；`MYAPS_DB_*` 六项走双来源：boot.env 填了才写、留空则显式置空交租户 json 兜底、与已有 `.env` 现值冲突则中止（不静默盖掉现场改动）；未逐项列出的键按基线存在性透传，否则告警忽略；回读逐项比对 |
 | S7 | ✅ | `compose up -d app`（含 Windows `OVERRIDES`）；失败即打印日志尾部并中止，S0–S6 成果保留 |
 | S8 | ✅ | 复用 `scripts/migrate/staging/setup_staging_tables.sh -d <db> -c <容器ID>`（不重发一份 SQL）；幂等靠 `CREATE TABLE IF NOT EXISTS` |
 | S9 | ✅ | 容器内标准库探 `/monitor/api/health` + `/docs`（不依赖宿主 curl）；超时后存 `storage/s9_app_logs.txt` 并按日志关键字分“业务库问题 / 应用异常” |
