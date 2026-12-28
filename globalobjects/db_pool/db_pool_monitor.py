@@ -15,6 +15,8 @@ from globalobjects.db_pool import (
     PoolManagerConfig
 )
 from globalobjects.db_pool.db_active_recovery import ActiveConnectionRecovery
+from globalobjects.db_pool.db_pool_models import ConnectionPoolState
+from globalobjects.db_pool.db_pool_state_manager import ConnectionPoolStateManager
 from globalobjects import logger
 
 
@@ -242,22 +244,35 @@ class PoolMonitorTask:
     async def _try_direct_health_check(self, connection_name: str) -> bool:
         """
         直接尝试数据库连接，绕过状态管理器检查
-        
+
         用于检测数据库服务是否已从故障中恢复。
-        
+
         Args:
             connection_name: 连接名称
-            
+
         Returns:
             True 如果数据库连接成功
         """
+        # 刷新窗口期防护：连接池处于 REFRESHING 状态时，旧连接已 discard、
+        # 新连接懒加载中，此时直接执行 SQL 会拿到内部连接为 None 的连接对象，
+        # 在 execute_query 归还时调 None.release() 崩溃。跳过本轮直接检查，
+        # 等刷新流程完成后下一轮监控周期再探测。
+        state_manager = ConnectionPoolStateManager.get_instance(connection_name)
+        if state_manager.state == ConnectionPoolState.REFRESHING:
+            logger.debug(
+                "PoolMonitor",
+                f"@{connection_name}",
+                "连接池刷新中，跳过直接健康检查"
+            )
+            return False
+
         try:
             conn = Tortoise.get_connection(connection_name)
             if not conn:
                 return False
-            
+
             await asyncio.wait_for(conn.execute_query(self._config.health_check_sql), timeout=self._config.health_check_timeout)
-            
+
             return True
         except asyncio.TimeoutError:
             logger.debug(

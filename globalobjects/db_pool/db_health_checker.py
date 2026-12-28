@@ -9,7 +9,8 @@ from typing import Dict, Optional
 from tortoise import Tortoise
 from globalobjects.db_pool.db_pool_models import (
     HealthCheckResult,
-    PoolManagerConfig
+    PoolManagerConfig,
+    ConnectionPoolState
 )
 from globalobjects.db_pool.db_pool_state_manager import ConnectionPoolStateManager
 from globalobjects.db_pool.db_pool_exceptions import (
@@ -88,31 +89,47 @@ class HealthChecker:
     async def check(self, timeout: Optional[float] = None, force: bool = False) -> HealthCheckResult:
         """
         执行健康检查
-        
+
         Args:
             timeout: 超时时间（秒），None则使用配置的默认值
             force: 是否强制执行（绕过连接池状态检查）。
                 用于 SafeConnectionRefresher 刷新流程内部 —— 此时状态为
                 REFRESHING（is_available=False），但确实需要执行一次真实
                 查询以验证刚重建的连接。
-            
+
         Returns:
             健康检查结果
         """
         if timeout is None:
             timeout = self._config.health_check_timeout
-            
-        if not force and not self._state_manager.is_available:
-            logger.warning(
-                "HealthChecker",
-                f"@{self._connection_name}",
-                "连接池不可用，跳过健康检查"
-            )
-            return HealthCheckResult(
-                is_healthy=False,
-                error_message="连接池不可用",
-                connection_name=self._connection_name
-            )
+
+        # 状态门：非 force 模式下，连接池不可用（CLOSED/REFRESHING）时直接跳过。
+        # 关键：REFRESHING 状态下连接池正处于「旧连接已 discard、新连接懒加载中」
+        # 的半关闭窗口，此时执行 SELECT 1 会拿到内部连接为 None 的连接对象，
+        # 在 execute_query 归还时调 None.release() 崩溃。
+        if not force:
+            if self._state_manager.state == ConnectionPoolState.REFRESHING:
+                logger.debug(
+                    "HealthChecker",
+                    f"@{self._connection_name}",
+                    "连接池刷新中，跳过健康检查"
+                )
+                return HealthCheckResult(
+                    is_healthy=False,
+                    error_message="连接池刷新中",
+                    connection_name=self._connection_name
+                )
+            if not self._state_manager.is_available:
+                logger.warning(
+                    "HealthChecker",
+                    f"@{self._connection_name}",
+                    "连接池不可用，跳过健康检查"
+                )
+                return HealthCheckResult(
+                    is_healthy=False,
+                    error_message="连接池不可用",
+                    connection_name=self._connection_name
+                )
         
         start_time = time.time()
         
