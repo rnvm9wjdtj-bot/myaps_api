@@ -443,9 +443,40 @@ _pf_checksums() {
     _pf_ok "完整性校验完成（${n_ok} 个通过，${n_warn} 条告警）"
 }
 
+# ---- 断言：交付包目标系统 与 docker daemon 实际系统 一致 ----
+# 裸机客户机没有仓库工作副本，也就没有“换一份脚本重跑”的第二条路：包装错机器只能在这里停。
+# 最阴的一种是 host_os=linux 的包放到 Windows 容器 daemon 上：Linux 路径不叠加 override，
+# network_mode: host 在 Windows 下静默无效 → 容器全 Up 但页面打不开（spec §13 B6 禁令的故障形态）
+_pf_target_os() {
+    local want got vend
+    want="$(_manifest_get target host_os | tr '[:upper:]' '[:lower:]')"
+    if [ -z "${want}" ]; then
+        _pf_warn "manifest [target].host_os 未声明，跳过目标系统匹配断言（产包侧由 HOST_OS 写入）"
+        return 0
+    fi
+    got="$(_server_os)"
+    if [ -z "${got}" ] || [ "${got}" = "unknown" ]; then
+        _pf_warn "docker info 没报出 Server.Os，跳过目标系统匹配断言（host_os=${want}）"
+        return 0
+    fi
+    if [ "${want}" != "${got}" ]; then
+        _pf_fail "交付包目标系统 host_os=${want} 与 docker daemon 的 Server.Os=${got} 不一致——这包不是给这台机器产的。Windows 客户机得走 assemble.ps1 + docker-compose.windows.yml（spec §6.1），Linux 包在 Windows 容器下 host 网络与挂载路径都不成立"
+        return $?
+    fi
+    _pf_ok "目标系统匹配：host_os=${want} = Server.Os=${got}"
+    # Docker Desktop 跑 Linux 容器时 Server.Os 也是 linux，host 网络同样不等价，只能从 daemon 厂商串给提示
+    vend="$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)"
+    case "${vend}" in
+        *"Docker Desktop"*) _pf_warn "daemon 跑在 Docker Desktop（${vend}）：Windows/macOS 宿主上 network_mode: host 不等价，8000 端口可达性必须实测" ;;
+    esac
+    return 0
+}
+
 # ---- 断言：宿主必需文件（仓库工作副本缺失时由交付包 inbox/host-skel 在 S1 补齐）----
 # 客户机是裸机（无仓库）时，docker-compose.yml / .env.example / 建表脚本都在包内骨架里；
 # 这里只做只读判定（部署根有则用现场，没有则要求骨架里有），真正落盘在 S1（S0 保持零副作用）
+# 判据是“已登记进 manifest [files]”而不是“inbox/host-skel 下有这个文件”：S1 只按登记条目补齐，
+# 光有文件没登记会一路 warn 到跑绿，事后只剩“om 页读不到 compose”这类间接症状可查
 _pf_host_files() {
     local rel missing="" n=0
     local required="docker-compose.yml scripts/migrate/staging/setup_staging_tables.sh scripts/migrate/staging/staging_tables.sql"
@@ -453,17 +484,23 @@ _pf_host_files() {
     if [ ! -f "${ENV_FILE}" ]; then
         required="${required} .env.example"
     fi
+    local registered; registered="$(_manifest_section files 2>/dev/null | cut -f1 || true)"
     # shellcheck disable=SC2086  # required 是空格分隔的清单，需按词遍历
     for rel in ${required}; do
         if [ -f "${APP_ROOT}/${rel}" ]; then
             continue
         fi
+        # -x 整行匹配，避免 docker-compose.yml 被 docker-compose.windows.yml 那行吃掉
+        if [ -f "${HOST_SKEL_DIR}/${rel}" ] \
+            && printf '%s\n' "${registered}" | grep -Fxc "host-skel/${rel}" >/dev/null 2>&1; then
+            missing="${missing} ${rel}"; n=$((n + 1)); continue
+        fi
         if [ -f "${HOST_SKEL_DIR}/${rel}" ]; then
-            missing="${missing} ${rel}"; n=$((n + 1))
+            _pf_fail "宿主文件缺失：部署根没有 ${rel}，包内 inbox/host-skel/${rel} 在位但未登记进 manifest [files]——S1 只补登记过的条目，放行会得到“跑绿却缺件”的部署（compose 挂载源与建表脚本都不在部署根）。回准备机重产（P5 会自动回填 host-skel 摘要），手工包的 manifest 需补 ${rel} 的 sha256"
         else
             _pf_fail "宿主文件缺失：${APP_ROOT}/${rel}，且交付包未带 inbox/host-skel/${rel} 可补齐（旧包需客户机备有仓库工作副本）"
-            return $?
         fi
+        return $?
     done
     if [ "${n}" -gt 0 ]; then
         _pf_ok "宿主仓库文件 ${n} 项缺失，S1 将从 inbox/host-skel 补齐：${missing# }"
@@ -908,7 +945,9 @@ _pf_windows() {
     [ -f "${override}" ] || { _pf_fail "Server.Os=windows 但缺少 ${override}（不补 override 的话 host 网络不生效，端口不通）"; return $?; }
 
     local cfg err=""
-    cfg="$(docker compose -f "${COMPOSE_FILE}" -f "${override}" config 2>"${STORAGE_DIR:-/tmp}/.composecfg.err")" || err="present"
+    # --project-directory 必须给：裸机时 -f 指向 inbox/host-skel，compose 默认拿第一个 -f 所在目录当 base dir，
+    # env_file 与相对挂载会去解 inbox/host-skel/.env 而凭空多一种失败；S1 补齐后实际跑的是部署根为 base dir
+    cfg="$(docker compose --project-directory "${APP_ROOT}" -f "${COMPOSE_FILE}" -f "${override}" config 2>"${STORAGE_DIR:-/tmp}/.composecfg.err")" || err="present"
     if [ -n "${err}" ]; then
         _pf_fail "compose 合并校验失败：$(head -3 "${STORAGE_DIR:-/tmp}/.composecfg.err" | tr '\n' ' ')"
         rm -f "${STORAGE_DIR:-/tmp}/.composecfg.err" 2>/dev/null || true
@@ -1055,6 +1094,7 @@ preflight_all() {
     local checks=(
         _pf_docker_available
         _pf_arch_match
+        _pf_target_os
         _pf_checksums
         _pf_host_files
         _pf_image_names

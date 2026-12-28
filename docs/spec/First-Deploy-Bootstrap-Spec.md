@@ -79,6 +79,7 @@ P0 是所有交付的默认路径。P1 / P2 是增强项，均复用 P0 的 `.en
 │   │   ├── docker-compose.yml
 │   │   ├── .env.example
 │   │   └── scripts/migrate/staging/{setup_staging_tables.sh, staging_tables.sql}
+│   │   # 仓库存在 docker-compose.windows.yml 时一并入骨架（HOST_OS=windows 的包必需，§6.1 #1）
 │   ├── tenant.tar.gz               # project_files/<DIR>/{<PROJECT_JSON>.json, client.py, remind.py}
 │   └── boot.env                    # 环境必填项（5~8 个，见 §5）
 └── scripts/bootstrap/              # 装配器，属本仓模块（见 §15）
@@ -206,6 +207,8 @@ host-skel/scripts/migrate/staging/staging_tables.sql=sha256:...
 | 3 | `/var/run/docker.sock` 挂载不保证可用 | om 页远程升级链路（容器内 `docker load` / `compose up`，即 `_rebuild_container_via_sibling`）失效 | S0 用一次性容器实测；不通则报告标注「远程升级降级为手动」。**不阻断首次部署**——后端已有兜底分支（检测不到 sock 时返回 `auto_available: false` + 手动指引） |
 | 4 | 盘符路径与文件共享授权 | 挂载静默失败或挂成空目录（与 #3 类数据"丢失"同源） | 归一化 `C:\opt\myaps_api` 为 Docker Desktop 可接受形式，并断言该盘已在 Desktop → Resources → File sharing 列表中 |
 
+>  Windows 客户机同样**默认没有 git 仓库/工作副本**：`docker-compose.yml`、`.env.example`、建表脚本、`docker-compose.windows.yml` 均从 `inbox/host-skel/` 取（先看部署根、缺则回退包内骨架），`assemble.ps1` 已实现这套判定与回退；但上表四项未完成前仍不得对 Windows 客户交付。
+
 ## 7. 前置自检（S0）项表
 
 | 类别 | 断言 | 失败处置 |
@@ -213,7 +216,8 @@ host-skel/scripts/migrate/staging/staging_tables.sql=sha256:...
 | Docker 可用性 | `docker version` 的 Client + Server 均应答、`docker info` 可取 Server OSType/Arch、`docker compose version` 存在（V2） | 中止，提示客户机 Docker 未就绪 |
 | 架构匹配 | 三路交叉：`uname -m` 归一后与 daemon 报的 `docker info Architecture` 比对（不等价 = 存在 QEMU/Rosetta 模拟层，告警）、`manifest [target].arch` 必须等于本机 daemon 架构、`[image].platform` 与之一致；最后**不 load 直接读每个 tar 的 `manifest.json → <config>.json`** 取实际 `os/architecture` | 中止，明示「包与目标机架构不匹配」（如 x86_64 包用于 aarch64 机）——这是容器化后**唯一剩下的产物绑定项**；读不出 meta（非 docker-save 布局 / OCI index）则降级为告警，推迟到 S3 后 `docker image inspect` |
 | 完整性 | `manifest.in [files]` 的每个 `sha256:` 逐个校验（`sha256sum`，属 coreutils，客户机可用）；反向检出 inbox 里未登记的 tar 与 `inbox/host-skel/` 下未登记的骨架文件；占位值（全 0）计告警而非静默通过 | 不符 → 中止并列损坏文件；有未登记/占位项 → 告警进报告 |
-| 宿主文件 | `docker-compose.yml`、`scripts/migrate/staging/{setup_staging_tables.sh,staging_tables.sql}`、`.env.example`（无 `.env` 时）：部署根已有（仓库工作副本）则用现场，否则必须能在 `inbox/host-skel/` 找到（新包自带，S1 补齐）；S0 全程只读，仅做存在性判定 | 两处都没有 → 中止并点名缺件（旧包需客户机备有仓库副本） |
+| 目标系统 | `manifest [target].host_os` 必须等于 daemon 的 `Server.Os`（未声明或探不到 → 告警跳过）。裸机客户机没有仓库工作副本，也就没有“换一份脚本重跑”的第二条路，装错机器只能在这里停；Docker Desktop 跑 Linux 容器时 `Server.Os` 也是 linux，该情形只从 `docker info OperatingSystem` 厂商串告警 | 不一致 → 中止（Linux 包用 override 缺失的 Windows 形态就是“容器全 Up 但页面打不开”）|
+| 宿主文件 | `docker-compose.yml`、`scripts/migrate/staging/{setup_staging_tables.sh,staging_tables.sql}`、`.env.example`（无 `.env` 时）：部署根已有（仓库工作副本）则用现场，否则必须能在 `inbox/host-skel/` 找到且**已登记进 manifest `[files]`**（新包自带，S1 只补登记过的条目）；S0 全程只读，仅做存在性与登记判定。Windows 侧 `assemble.ps1` 的 `Test-HostSkeleton` 用同一判据（`Resolve-HostSkeleton` 已实现，接入写操作阶段随 §6.1 一起做） | 两处都没有、或骨架未登记 → 中止并点名缺件（旧包需客户机备有仓库副本） |
 | 镜像名一致性 | **双向**校验 compose 的 `image:` 引用与 `manifest.in [image]`：字面量必须命中交付镜像；`${DOCKER_IMAGE:-...}` 若默认值不在交付包内则告警（依赖 S6 写入，.env 残留旧值会变 pull）。强约束范围 = **S7 启动集合**（`app` + 其 `depends_on` 闭包），集合外服务（uptime-kuma）未交付仅告警 | 启动集合内不一致 → 中止——否则 `compose up` 会试图联网拉取，客户机必失败 |
 | 端口 | 优先解 `/proc/net/tcp{,6}`（状态 `0A`，端口字段是十六进制），无则退 `ss`/`netstat`。Linux：host 网络下直接占宿主机端口；Windows：bridge 网络不等价，转 `assemble.ps1` | app 端口被占 → S0 只算备选（8010~8090）存入 `PROPOSED_APP_PORT` 并告警，**由 S6 写 `.env`（S0 保持只读）**；redis/postgres 在 host 网络下**没有改监听端口的通道**（redis 镜像固定 6379，postgres 官方镜像不支持 `POSTGRES_PORT`），所以 boot.env 的 `REDIS_PORT`/`THIS_DB_PORT` 只决定 app 连哪——声明值 ≠ 实际绑定值 → 中止；中间件端口被占 → 中止；uptime-kuma 端口被占 → 仅告警 |
 | MySQL 可达性（**容器网络视角**） | 先按 §5 的双来源定真值：S0 从 `tenant.tar.gz` 里只读抽出 `<租户>/<PROJECT_JSON>.json` 的 `env` 段（`_tenant_json_prepare`，落盘 0600，S3 后删除），boot.env 填了就用 boot.env、留空就问 json，**两边都没给才中止**（CHANGDE 这种无 `env` 段的租户会被点名）。然后做字符集校验、`MYAPS_MAIN_DB ∈ MYAPS_DB_SET` 自洽校验（仅当两项都来自 boot.env；否则推到 S3）、以及纯 bash `/dev/tcp` 端口探测（Linux host 网络下容器与宿主同 netns，此探测即容器视角，且不依赖 nc/telnet）；地址取自 json 时 S0 拿不到 host 做不了端口探测，只告警并交由 S3 兜底。S3/S6 后用 app 镜像起一次性容器做 **TCP + 认证 + 账套库存在 + 主账套归属** 四级复检（`pf_mysql_container_probe`，口令经 0600 env-file 传入而非命令行；已渲染的 `.env` 优先于 boot.env 取数，并在日志里标明取的是哪份文件——否则重跑时“.env 错、boot.env 对”会被误读成 boot.env 写错；租户 json 只读挂进容器，`.env 非空值 > json` 的合并语义在容器内 python 里做，与 `core/settings.py` 同源，端口默认值也对齐 `or 3333`）。复检实测到的生效值回吐给 S10 报告，避免 `.env` 留空时报告一片空白。Windows 下 S0 结果只代表宿主视角，必须走容器复检 | 中止——首次部署最高频根因，必须早失败 |
@@ -336,7 +340,7 @@ Windows（P0.5 完成后启用）：`schtasks /create /tn MyAPS-Bootstrap /tr "p
 
 明细与待办已移交 [`Bootstrap-Next-Tasks.md`](./Bootstrap-Next-Tasks.md)（真机首跑逐列判据、沙箱桩的 11 处不忠实点、B4 代码落点、实测记录表），本节不再维护进度明细，只留一句结论：
 
-> B1–B3 代码完成（但 B1 未真产过包、B2/B3 只在桩 docker 下跑绿）；B4 未写代码；B5 单元已提供未实机安装；B6 未做（`docker-compose.windows.yml` 不存在、`assemble.ps1` 为桩）。验收断言 1、4 已由沙箱 `idempotent` / `portmismatch` 覆盖，2、3、5 必须真机。本批范围不含 arm64。
+> B1–B3 代码完成（但 B1 未真产过包、B2/B3 只在桩 docker 下跑绿）；B4 未写代码；B5 单元已提供未实机安装；B6 未做（`docker-compose.windows.yml` 不存在、`assemble.ps1` 写操作阶段仍为桩；已按裸机假设实现 host-skel 判定与 override 回退，逻辑过 `selftest/ps1_skel_selftest.ps1`）。验收断言 1、4 已由沙箱 `idempotent` / `portmismatch` 覆盖，2、3、5 必须真机。本批范围不含 arm64。
 
 **排序理由**
 

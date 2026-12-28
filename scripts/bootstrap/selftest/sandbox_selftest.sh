@@ -3,7 +3,7 @@
 # 做法：把装配器复制到独立目录当项目根，用 bin/docker 桩替代真实 daemon，
 #       于是不碰宿主机镜像、不启动任何容器，也能跑完 S0→S10 并落全部产物。
 #       （因此镜像 tar 只做 KB 级的 docker-save 元数据壳，不依赖真镜像）
-# 用法：sandbox_selftest.sh [run|plan|portmismatch|authfail|badpy|omwarn|s9db|s9app|rerun|idempotent|jsonenv|nosource|pwkeep|pwplaceholder|setmismatch|baremetal]
+# 用法：sandbox_selftest.sh [run|plan|portmismatch|authfail|badpy|omwarn|s9db|s9app|rerun|idempotent|jsonenv|nosource|pwkeep|pwplaceholder|setmismatch|baremetal|skelunreg]
 #   run          全链路 S0→S10，期望 rc=0
 #   plan         只打印执行计划（含 S4/S7–S10 的 plan 文案），不执行任何动作
 #   portmismatch S0 拦截 boot.env 端口声明≠实际绑定，期望零副作用中止
@@ -17,6 +17,8 @@
 #   pwplaceholder  boot.env 口令写的是 CHANGEME：留空合法但占位值仍必须被 S0 拦住
 #   setmismatch  只在租户 json 里把主账套写歪（MAIN_DB 不在 SET 内）：S0 看不见，S3 合并后必须拦
 #   baremetal    裸机（无仓库工作副本）：部署根无宿主文件，S0 用骨架 compose 预检、S1 从 inbox/host-skel 补齐
+#   skelunreg    裸机 + 包内有骨架但 manifest 未登记 compose：S1 只按登记条目补齐，这种包必须 S0 中止（不能只 warn）
+#   osmismatch   包装错机器：host_os=linux 的包碰上 Server.Os=windows 的 daemon，必须 S0 中止（裸机没有第二条路）
 set -uo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"   # 项目根
 SB="${SRC}/.bs_sandbox"
@@ -33,19 +35,23 @@ cp "${SRC}/docker-compose.yml" "${SRC}/.env.example" "${SB}/inbox/host-skel/"
 cp "${SRC}/scripts/migrate/staging/setup_staging_tables.sh" \
    "${SRC}/scripts/migrate/staging/staging_tables.sql" \
    "${SB}/inbox/host-skel/scripts/migrate/staging/"
-if [ "${MODE}" != "baremetal" ]; then
+if [ "${MODE}" != "baremetal" ] && [ "${MODE}" != "skelunreg" ]; then
     # 模拟“客户机有仓库工作副本”：宿主文件已在部署根，S1 不应动用骨架
     cp "${SRC}/docker-compose.yml" "${SRC}/.env.example" "${SB}/"
     # S8 复用真实建表脚本（不预建，只把容器内 psql 桩掉）
     mkdir -p "${SB}/scripts/migrate"
     cp -r "${SRC}/scripts/migrate/staging" "${SB}/scripts/migrate/"
 fi
-if [ "${MODE}" = "baremetal" ]; then
+if [ "${MODE}" = "baremetal" ] || [ "${MODE}" = "skelunreg" ]; then
     # 产包 P5 会把 host-skel 的 sha256 回填真值；沙箱手工做同一件事，让 S0 真做一次完整性校验
     for rel in docker-compose.yml .env.example scripts/migrate/staging/setup_staging_tables.sh scripts/migrate/staging/staging_tables.sql; do
         kh="$(sha256sum "${SB}/inbox/host-skel/${rel}" | cut -d' ' -f1)"
         sed -i "s|^host-skel/${rel}=sha256:.*|host-skel/${rel}=sha256:${kh}|" "${SB}/inbox/manifest.in"
     done
+fi
+if [ "${MODE}" = "skelunreg" ]; then
+    # 造一个“骨架文件在包里但 manifest 漏登记”的包（手工产包/手改 manifest 的形状）
+    sed -i "\|^host-skel/docker-compose\.yml=|d" "${SB}/inbox/manifest.in"
 fi
 
 # 解析层回归：_container_name 必须取 app 服务块的，不能是 compose 里第一个 container_name
@@ -125,7 +131,8 @@ touch "${STATE}" "${CSTATE}"
 arg_has() { local want="$1"; shift; for a in "$@"; do [ "${a}" = "${want}" ] && return 0; done; return 1; }
 case "${1:-}" in
     info)
-        if arg_has "{{.Server.Os}}" "$@"; then echo linux; exit 0; fi
+        if arg_has "{{.Server.Os}}" "$@"; then echo "${BS_SERVER_OS:-linux}"; exit 0; fi
+        if arg_has "{{.OperatingSystem}}" "$@"; then echo "${BS_SERVER_VENDOR:-Ubuntu 24.04 LTS}"; exit 0; fi
         if arg_has "{{.Architecture}}" "$@"; then echo x86_64; exit 0; fi
         exit 0 ;;
     version) echo 29.1.3; exit 0 ;;
@@ -354,6 +361,9 @@ case "${MODE}" in
         export BS_LOG="${SB}/storage/.stub_applog" ;;
     omwarn)
         export BS_OM=fail ;;
+    osmismatch)
+        # 交付包写的是 host_os=linux（模板默认），把 daemon 换成 windows 容器形状
+        export BS_SERVER_OS=windows ;;
     portmismatch)
         # S0 断言项：boot.env 声明的中间件端口 ≠ 容器实际绑定（host 网络无改端口通道）
         printf 'REDIS_PORT=1234\n' >> "${SB}/inbox/boot.env" ;;
@@ -493,6 +503,31 @@ if [ "${MODE}" = "baremetal" ]; then
         echo "❌ 未找到 inbox.done-* 目录（S10 未跑完？）"
     fi
     [ -f "${SB}/.env" ] && echo "✓ .env 已由骨架 .env.example 渲染" || echo "❌ 未生成 .env（S6 找不到基线？）"
+fi
+if [ "${MODE}" = "skelunreg" ]; then
+    echo "===== skelunreg 断言（骨架在包内但未登记 manifest：必须 S0 中止）====="
+    grep -E '未登记进 manifest|S0 preflight 未通过' "${SB_OUT}" | head -3 | sed 's/\x1b\[[0-9;]*m//g'
+    grep -q 'host-skel/docker-compose.yml 在位但未登记进 manifest' "${SB_OUT}" \
+        && echo "✓ S0 把“未登记”当硬失败（不再只 warn）" || echo "❌ S0 未拦住未登记的骨架文件"
+    grep -q 'S1 已从 inbox/host-skel 补齐' "${SB_OUT}" \
+        && echo "❌ S0 已中止，不应走到 S1" || echo "✓ 已在 S1 之前中止"
+    # 零副作用：S0 不写任何东西，三个补齐目标都没落盘、也没生成 .env 与 inbox.done-*
+    [ ! -f "${SB}/docker-compose.yml" ] && [ ! -f "${SB}/.env.example" ] \
+        && echo "✓ 部署根未被写入任何宿主文件" || echo "❌ 中止前已把骨架落到部署根"
+    [ ! -f "${SB}/.env" ] && echo "✓ 零副作用：未生成 .env" || echo "❌ S0 中止后仍渲染了 .env"
+    [ -z "$(find "${SB}" -maxdepth 1 -name 'inbox.done-*')" ] \
+        && echo "✓ 零副作用：inbox 未改名" || echo "❌ 已跑到 S10"
+fi
+if [ "${MODE}" = "osmismatch" ]; then
+    echo "===== osmismatch 断言（host_os=linux 的包碰上 windows daemon）====="
+    grep -E 'host_os=linux 与 docker daemon|S0 preflight 未通过' "${SB_OUT}" | head -3 | sed 's/\x1b\[[0-9;]*m//g'
+    grep -q 'Server.Os=windows 不一致' "${SB_OUT}" \
+        && echo "✓ S0 拦住了包装错机器（不再往下走 host 网络分支）" || echo "❌ 目标系统错配未拦住"
+    grep -q '_pf_windows\|非 Windows 容器环境' "${SB_OUT}" \
+        && echo "❌ 错配包还跑到了 Windows 分支" || echo "✓ 在错配处就中止，后面的断言不再产生噪声"
+    [ ! -f "${SB}/.env" ] && echo "✓ 零副作用：未生成 .env" || echo "❌ S0 中止后仍渲染了 .env"
+    [ -z "$(find "${SB}" -maxdepth 1 -name 'inbox.done-*')" ] \
+        && echo "✓ 零副作用：inbox 未改名" || echo "❌ 已跑到 S10"
 fi
 if [ "${MODE}" = "run" ]; then
     echo "===== run 反向断言（仓库工作副本在位，S1 不得动用骨架）====="

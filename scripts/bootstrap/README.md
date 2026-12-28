@@ -7,7 +7,7 @@
 - **只负责首次部署（冷启动）**；后续升级仍走 om 运维页，既有链路不改（spec §10）。
 - 运行前提：客户机**只需 Docker**（必须带 Compose V2 插件，见下「使用方法·二」），运行时/中间件/依赖全部来自 `inbox/images/*.tar`。**不要求仓库工作副本**——宿主必需文件（`docker-compose.yml`、`.env.example`、建表脚本）由交付包 `inbox/host-skel/` 自带，S1 自动补齐到部署根（现场已有同名文件时不覆盖）。
 - 因此**不需要** Python、pip wheel、`.deb`/`.rpm`、便携运行时（这些属于已退出交付路径的裸进程方案，见 skill §7/§8）。
-- 当前状态：`assemble.sh`（S0–S10）与 `prepare/build_deliverable.sh`（产包）均已实现并过沙箱/本地验证——但验证用的是**桩 docker**，真 daemon 首跑尚未做（差异清单见交接文档 §3）；`assemble.ps1`（Windows）与 om 页的 `first_deploy` 进度上报仍待接（spec §13 B4/B6）。
+- 当前状态：`assemble.sh`（S0–S10）与 `prepare/build_deliverable.sh`（产包）均已实现并过沙箱/本地验证——但验证用的是**桩 docker**，真 daemon 首跑尚未做（差异清单见交接文档 §3）；`assemble.ps1`（Windows）已具备与 bash 侧同判据的**裸机宿主文件判定与 override 回退**（写操作阶段的 S1–S10 仍为 `Stop-Step` 中止，§6.1 四阻塞项未清），om 页的 `first_deploy` 进度上报仍待接（spec §13 B4/B6）。
 
 ## 使用方法
 
@@ -80,16 +80,18 @@ DOCKER_BUILD_ARGS='--build-arg USE_ALIYUN_MIRROR=true --build-arg PIP_EXTRA_ARGS
 
 （`PIP_EXTRA_ARGS` 含空格时写成 `-i<url>` 一整串，避开未加引号变量的拆分问题。两个 build-arg 在 builder 与运行阶段都生效；`USE_ALIYUN_MIRROR` 需要在每个阶段各自声明一次 `ARG`，因为 ARG 不跨阶段继承。）
 
-依赖：准备机需要 `docker`、`git`、`tar`、`sha256sum`。客户机不需要 Python/jq/yq/nc/lsof/ss，但**不是零外部命令**：装配器在宿主侧会用到 `tar`、`sha256sum`、`base64`、`df`、`awk`（Ubuntu Server 均自带）；若客户机是极简/国产化最小镜像，缺 `sha256sum` 或 `base64` 会让 S0 校验与 S6 生成口令直接失败。
+依赖：准备机需要 `docker`、`git`、`tar`、`sha256sum`。客户机不需要 Python/jq/yq/nc/lsof/ss，也不需要 git 与仓库工作副本（裸机只有一个空部署目录 + Docker），但**不是零外部命令**：装配器在宿主侧会用到 `tar`、`sha256sum`、`base64`、`df`、`awk`（Ubuntu Server 均自带）；若客户机是极简/国产化最小镜像，缺 `sha256sum` 或 `base64` 会让 S0 校验与 S6 生成口令直接失败。
 
 ### 二、客户机首次部署
 
 客户机的硬前提与宿主文件来源：
 
 - **硬前提：`docker compose version` 能跑通（V2 插件形态）**。独立二进制 `docker-compose`（哪怕版本号是 v2.x）不被识别——`_pf_docker_available` 断言的就是 `docker compose version`；降级到 `docker-compose` 是 spec §12 的待做项，尚未实现。先验：`docker compose version`。
+- **目标系统必须与包匹配**（`_pf_target_os`）：`manifest [target].host_os` ≠ daemon 的 `Server.Os` 时 S0 直接中止——裸机客户机没有仓库工作副本，也就没有“换一份脚本重跑”的第二条路。给 Linux 产的包放到 Windows 容器 daemon 上尤其危险（不叠加 override → `network_mode: host` 静默无效 → 容器全 Up 但页面打不开）；Docker Desktop 跑 Linux 容器时 `Server.Os` 也是 linux，该情形只能从 daemon 厂商串告警（不阻断）。
 - 宿主必需文件（`docker-compose.yml`、`.env.example`、`scripts/migrate/staging/`）有两条来源，**优先现场**：
   - 有本仓库工作副本（`git clone` / `git bundle`）时直接用现场的，S0 只读校验、S1 不覆盖；
-  - **裸机无仓库**时由交付包 `inbox/host-skel/` 提供：S0 改用骨架里的 compose 做镜像名/挂载/Windows 预检，S1 按 manifest `[files]` 的 `host-skel/` 登记条目逐个补到部署根（已存在的不覆盖，未登记的不补）；
+  - **裸机无仓库**时由交付包 `inbox/host-skel/` 提供：S0 改用骨架里的 compose 做镜像名/挂载预检（Windows 预检固定以部署根为 compose 解析基准），S1 按 manifest `[files]` 的 `host-skel/` 登记条目逐个补到部署根（已存在的不覆盖）。**“能不能补”看的是 manifest 登记而不是盘上有没有文件**：包内有骨架但 `[files]` 里没登记时，S0 直接中止而不是只告警——否则会得到一个“跑绿但部署根缺 `docker-compose.yml`”的现场（compose 自挂载与 S8 建表脚本都不在）；
+  - **Windows 侧同样按裸机假设**：`assemble.ps1` 的 `Test-HostSkeleton`（S0 只读判定）/ `Resolve-HostSkeleton`（S1 落盘，已实现，待接入写操作阶段）/ `Resolve-ComposeOverride`（`docker-compose.windows.yml` 先看部署根、缺则回退包内骨架）与 bash 侧同判据；逻辑过 `selftest/ps1_skel_selftest.ps1`（在 `powershell:7.4-alpine` 容器里跑，只证 PowerShell 逻辑，不等于 Windows 行为），但 §6.1 四阻塞项未完成前**仍不可对 Windows 客户交付**；
   - 旧包（无 `host-skel/`）仍要求仓库工作副本，否则 S0 的 `_pf_host_files` 直接中止并点名缺哪个文件。
 
 ```bash
@@ -165,7 +167,7 @@ bash -n scripts/bootstrap/assemble.sh scripts/bootstrap/lib/preflight.sh scripts
 bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级镜像包，跑完整 S0–S10
 ```
 
-可用 mode：`run`、`plan`、`portmismatch`、`authfail`、`badpy`、`omwarn`、`s9db`、`s9app`、`rerun`、`idempotent`、`jsonenv`、`nosource`、`pwkeep`、`pwplaceholder`、`setmismatch`、`baremetal`（含义见脚本头注释）。后五个校业务库配置的双来源：`jsonenv` 验证 boot.env 留空时真值从租户 json 兜过来（含容器探针真跑合并后的连接参数，以及抽取件 600 + S3 后已删），`nosource` 验证两边都没给时 S0 零副作用中止，`pwkeep` 验证现场手改 `.env` 口令后重跑装配不会被盖掉，`pwplaceholder` 验证“留空合法”没把“占位值非法”一并放宽，`setmismatch` 验证只写在 json 里的主账套错配（`MAIN_DB` 不在 `SET` 内）会被 S3 合并后拦住——这条壳侧确实看不到。另外凡填了 boot.env 的模式都顺带校口令里的 `#` 与 `==` 能原样透传进 `.env`（`_boot_get` 只剥空白引出的行尾注释）。`baremetal` 验证裸机装配：部署根不放任何仓库文件，S0 用骨架 compose 预检并对 host-skel 条目做真实 sha256 校验，S1 补齐 4 个宿主文件后跑完 S0→S10，且补齐件与包内骨架逐字节一致；`run` 反向断言仓库文件在位时 S1 不动用骨架。产物落 `.bs_sandbox/`，不碰宿主。
+可用 mode：`run`、`plan`、`portmismatch`、`authfail`、`badpy`、`omwarn`、`s9db`、`s9app`、`rerun`、`idempotent`、`jsonenv`、`nosource`、`pwkeep`、`pwplaceholder`、`setmismatch`、`baremetal`、`skelunreg`、`osmismatch`（含义见脚本头注释）。后五个校业务库配置的双来源：`jsonenv` 验证 boot.env 留空时真值从租户 json 兜过来（含容器探针真跑合并后的连接参数，以及抽取件 600 + S3 后已删），`nosource` 验证两边都没给时 S0 零副作用中止，`pwkeep` 验证现场手改 `.env` 口令后重跑装配不会被盖掉，`pwplaceholder` 验证“留空合法”没把“占位值非法”一并放宽，`setmismatch` 验证只写在 json 里的主账套错配（`MAIN_DB` 不在 `SET` 内）会被 S3 合并后拦住——这条壳侧确实看不到。另外凡填了 boot.env 的模式都顺带校口令里的 `#` 与 `==` 能原样透传进 `.env`（`_boot_get` 只剥空白引出的行尾注释）。`baremetal` 验证裸机装配：部署根不放任何仓库文件，S0 用骨架 compose 预检并对 host-skel 条目做真实 sha256 校验，S1 补齐 4 个宿主文件后跑完 S0→S10，且补齐件与包内骨架逐字节一致；`run` 反向断言仓库文件在位时 S1 不动用骨架；`skelunreg` 断言包内有骨架但 manifest 漏登记那一项时必须 S0 硬中止（只告警会得到“跑绿但部署根缺 compose”的现场）且零副作用。产物落 `.bs_sandbox/`，不碰宿主。
 
 ## S0 自检实现状态
 
@@ -174,7 +176,8 @@ bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级
 | `_pf_docker_available` | ✅ CLI + daemon + Compose V2（断言 `docker compose version`；**不识别 standalone `docker-compose`**，缺插件即中止） |
 | `_pf_arch_match` | ✅ manifest `[target].arch` / `[image].platform` / **不 load 直接读 tar 内 config** 三路交叉；daemon 与 uname 不等价时报模拟层 |
 | `_pf_checksums` | ✅ sha256 双向（漏登记告警、占位值告警、不符中止）；反向检查覆盖 `images/*.tar` 与 `inbox/host-skel/` 下全部骨架文件（未登记告警） |
-| `_pf_host_files` | ✅ 宿主必需文件只读判定：部署根有则用现场，否则要求 `inbox/host-skel/` 有（`docker-compose.yml`、`.env.example`（无 `.env` 时）、`scripts/migrate/staging/{setup_staging_tables.sh,staging_tables.sql}`），都没有即中止并点名缺件；S1 才落盘 |
+| `_pf_target_os` | ✅ `manifest [target].host_os` 与 daemon `Server.Os` 不一致即中止（未声明/探不到则告警跳过）；daemon 厂商串含 Docker Desktop 时仅告警（Linux 容器模式下 host 网络同样不等价）——沙箱模式 `osmismatch` 守这条 |
+| `_pf_host_files` | ✅ 宿主必需文件只读判定：部署根有则用现场，否则要求该项**已登记在 manifest `[files]`（`host-skel/…`）且包内确有其件**（`docker-compose.yml`、`.env.example`（无 `.env` 时）、`scripts/migrate/staging/{setup_staging_tables.sh,staging_tables.sql}`）；包内没这个文件或“有文件但未登记”都中止（文案分两种成因），S1 才落盘 |
 | `_pf_image_names` | ✅ compose ↔ manifest 双向，强约束限于 S7 启动集合（裸机时 compose 取自骨架） |
 | `_pf_ports` | ✅ 纯 `/proc/net/tcp{,6}` 探测；redis/postgres 在 host 网络下无改端口通道→端口声明与实际绑定不一致即中止；APP_PORT 被占→算好备选写入 `PROPOSED_APP_PORT` 供 S6 |
 | `_pf_resources` | ✅ `df -P` + `/proc/meminfo`（磁盘 ≥6GB、可用内存 ≥2GB，均可由 `PF_MIN_DISK_GB` / `PF_MIN_MEM_MB` 覆盖）+ 包体积粗校验 |
@@ -184,7 +187,7 @@ bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级
 | `_pf_windows` | ✅ 仅 `Server.Os=windows` 时生效：override 存在 → `compose config` 可合并 → 断言 app 已脱离 host 网络且已发布 8000；sock/File sharing 仍转 `assemble.ps1` 实测 |
 | `_pf_om_handoff` | ✅ 按挂载**目标**（非 grep 全文，注释里的 `/app/.env` 不算）查三条 om 依赖挂载 + 写死宿主路径；`om_handoff_probe` 供 S9/S10 进容器跑 challenge→login→current 与镜像名对账 |
 
-> S0 已实现项全部只读，且都不依赖 `jq` / `yq` / `nc` / `telnet` / `lsof` / `ss`（客户机只有 Docker + git，这些一个都没有）。但会用到 coreutils 类命令（`tar`/`sha256sum`/`base64`/`df`/`awk`），见上「依赖」。
+> S0 已实现项全部只读，且都不依赖 `jq` / `yq` / `nc` / `telnet` / `lsof` / `ss`（客户机只需 Docker，裸机连 git 都没有，这些一个都没有）。但会用到 coreutils 类命令（`tar`/`sha256sum`/`base64`/`df`/`awk`），见上「依赖」。
 
 ## S1–S10 实现状态
 
@@ -205,14 +208,15 @@ bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级
 可用 mode：`run`（全链路）、`portmismatch`（S0 拦截端口声明≠绑定，零副作用）、`rerun`（inbox 已改名 → 拒绝重复触发）、
 `idempotent`（回绕 inbox → 各项跳过）、`authfail`（S3 认证级复检中止）、`badpy`（S5 语法校验中止）、
 `s9db` / `s9app`（S9 两条失败分类）、`omwarn`（S10 对账降级为 warn）、
-`baremetal`（裸机无仓库：S1 从 host-skel 补齐宿主文件后跑完 S0→S10）。
+`baremetal`（裸机无仓库：S1 从 host-skel 补齐宿主文件后跑完 S0→S10）、`skelunreg`（骨架在包内但未登记 manifest → S0 中止）、`osmismatch`（host_os=linux 的包碰上 `Server.Os=windows` 的 daemon → S0 中止）。
 
 ## 目录
 
 | 路径 | 说明 |
 | :--- | :--- |
 | `assemble.sh` | Linux Docker 装配器（状态机 S0–S10） |
-| `assemble.ps1` | Windows Docker 装配器（差异见 spec §6.1） |
+| `assemble.ps1` | Windows Docker 装配器（差异见 spec §6.1）；已含裸机宿主文件判定/补齐与 override 回退，写操作阶段仍为桩 |
+| `selftest/ps1_skel_selftest.ps1` | `assemble.ps1` 的 host-skel 逻辑自检（需 pwsh；在 Linux 容器里跑：`docker run --rm -v $PWD:/w:ro mcr.microsoft.com/powershell:7.4-alpine-3.20 pwsh -NoProfile -File /w/scripts/bootstrap/selftest/ps1_skel_selftest.ps1`） |
 | `lib/preflight.sh` | S0 自检断言集 + 解析助手（compose/manifest/boot.env）、TCP 探测、容器级复检 |
 | `inbox.example/` | 交付包契约样例：`manifest.in`、`boot.env` |
 | `selftest/sandbox_selftest.sh` | S0–S10 隔离沙箱自检（桩 docker，不碰宿主；不进交付包） |
