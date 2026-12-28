@@ -1564,6 +1564,30 @@
                 input.addEventListener('input', updateFilterActiveState);
                 input.addEventListener('change', updateFilterActiveState);
             });
+
+            // 日期时间输入框年份段防呆：年份≥5位时截断为前4位，避免脏值提交到后端。
+            // 说明：原生 datetime-local 由 Chromium 管理分段光标（输满4位年份自动跳月、
+            // 输满2位月自动跳日），该行为浏览器内置，JS 无法干预（selectionStart/End
+            // 为 null，且派发的 KeyboardEvent 不可信，不触发原生跳段）。这里只做兜底截断，
+            // 不与浏览器原生跳段机制打架。
+            const yearCapInputs = document.querySelectorAll('#history-start-time, #history-end-time');
+            // 结构化拆解：年(≥4位) -月 -日 [T时刻]
+            const yearCapRe = /^(\d{4,})(-\d{2})(-\d{2})(T\d{2}(?::\d{2}(?::\d{2})?)?)?$/;
+            yearCapInputs.forEach(input => {
+                input.addEventListener('input', function() {
+                    const v = input.value;
+                    if (!v) return;
+                    const m = v.match(yearCapRe);
+                    if (!m) return;                 // 浏览器中间态，不动
+                    const year = m[1];
+                    if (year.length <= 4) return;   // 年份合规，不写回
+                    // 仅截断年份为前4位，其余段原样拼接
+                    const fixed = year.slice(0, 4) + (m[2] || '') + (m[3] || '') + (m[4] || '');
+                    if (fixed !== v) {
+                        input.value = fixed;
+                    }
+                });
+            });
         });
         
         // 分页状态管理
