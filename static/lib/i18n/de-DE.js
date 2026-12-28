@@ -294,7 +294,7 @@ window.__i18n_de_DE__ = {
     'monitor.digest.empty_recent': 'In den letzten 24h erfüllte kein langsames Template die Kriterien (Ø ≥ 1 s und Aufrufe ≥ 5)',
     'monitor.digest.external_schema': 'Schema wird nicht von dieser Anwendung verwaltet',
     'monitor.digest.click_expand': 'Klicken, um das vollständige SQL-Template auf-/zuzuklappen',
-    'monitor.metric.abort_ratio': 'Abgebrochen-Rate (Fenster)',
+    'monitor.metric.abort_ratio': 'Abgebrochen-Rate (rollierendes Fenster)',
     'monitor.metric.threads_running': 'Aktive / verbundene Threads',
     'monitor.metric.conn_delta': 'Neu / Abgebrochen (Fenster)',
     'monitor.metric.deadlock_delta': 'Deadlock / Zeilensperre Δ',

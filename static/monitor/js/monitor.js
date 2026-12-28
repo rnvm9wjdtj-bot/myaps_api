@@ -7782,7 +7782,16 @@ function dbSrvHm(ts) {
 }
 
 function dbSrvRatioPercent(status) {
-    if (!status || status.ratio_sample_eligible !== true) return null;
+    if (!status) return null;
+    // 优先使用滚动窗口比率（10 分钟累计，长连接池下样本量天然充足）
+    // 仅当滚动字段不可用时回退到单轮窗口比率（兼容旧版本快照）
+    if (status.roll_sample_eligible === true
+        && status.roll_aborted_connect_ratio !== null
+        && status.roll_aborted_connect_ratio !== undefined) {
+        const pct = Number(status.roll_aborted_connect_ratio) * 100;
+        return Number.isNaN(pct) ? null : pct;
+    }
+    if (status.ratio_sample_eligible !== true) return null;
     if (status.aborted_connect_ratio === null || status.aborted_connect_ratio === undefined) return null;
     const pct = Number(status.aborted_connect_ratio) * 100;
     return Number.isNaN(pct) ? null : pct;
@@ -7881,9 +7890,21 @@ function renderDbServerTrend() {
     const rows = _dbServerHistory || [];
     dbServerTrendChart.data.labels = rows.map((r) => dbSrvHm(r.timestamp));
     const datasets = dbServerTrendChart.data.datasets;
-    datasets[0].data = rows.map((r) => (r.connections_delta === null || r.connections_delta === undefined) ? null : r.connections_delta);
+    // 柱：窗口新建连接——优先用滚动窗口 Δ（与比率同口径），回退单轮
+    datasets[0].data = rows.map((r) => {
+        const v = (r.roll_connections_delta !== null && r.roll_connections_delta !== undefined)
+            ? r.roll_connections_delta : r.connections_delta;
+        return (v === null || v === undefined) ? null : v;
+    });
     datasets[1].data = rows.map((r) => (r.threads_running === null || r.threads_running === undefined) ? null : r.threads_running);
     const ratioValues = rows.map((r) => {
+        // 优先用滚动窗口比率（10 分钟累计，样本量充足）
+        if (r.roll_sample_eligible === true
+            && r.roll_aborted_connect_ratio !== null && r.roll_aborted_connect_ratio !== undefined) {
+            const pct = Number(r.roll_aborted_connect_ratio) * 100;
+            return Number.isNaN(pct) ? null : Number(pct.toFixed(3));
+        }
+        // 回退单轮窗口比率（兼容旧快照）
         if (r.ratio_sample_eligible !== true) return null;
         if (r.aborted_connect_ratio === null || r.aborted_connect_ratio === undefined) return null;
         const pct = Number(r.aborted_connect_ratio) * 100;
@@ -7925,14 +7946,15 @@ function updateDbServerCards(data) {
         return;
     }
 
-    // 窗口中止连接率：样本不足（窗口新连接低于分母阈值）必须显式提示，禁止展示 0% 或累计比率；
-    // 同时把窗口内实际新建连接数带出来，让用户一眼看懂不是 bug，而是"长连接池复用下分母太小"。
+    // 滚动窗口中止连接率（默认 10 分钟累计）：样本不足（滚动窗口新连接低于分母阈值）必须显式提示，
+    // 禁止展示 0% 或单轮伪比率；长连接池下单轮 n=2~5，必须用滚动窗口累计 n 才有统计意义。
     const ratioEl = document.getElementById('db-srv-abort-ratio');
     const pct = dbSrvRatioPercent(s);
     if (ratioEl) {
         if (pct === null) {
-            const cDelta = Number(s.connections_delta || 0);
-            const aDelta = Number(s.aborted_connects_delta || 0);
+            // 滚动窗口或单轮窗口：取实际可用的 Δ 值用于「样本不足」提示
+            const cDelta = Number(s.roll_connections_delta ?? s.connections_delta ?? 0);
+            const aDelta = Number(s.roll_aborted_connects_delta ?? s.aborted_connects_delta ?? 0);
             if (aDelta === 0) {
                 // 零中止：0% 是确定结论，按正常大字渲染，与其他比率卡片字号字重对齐
                 ratioEl.classList.remove('metric-value--note');
@@ -7951,8 +7973,15 @@ function updateDbServerCards(data) {
             ratioEl.style.color = pct >= 5 ? 'var(--error-color)' : pct >= 1 ? 'var(--warning-color)' : 'var(--success-color)';
         }
     }
+    // 注释小字：优先展示滚动窗口 Δ 值与跨度，回退单轮（兼容旧快照）
+    const rollConnDelta = (s.roll_connections_delta !== null && s.roll_connections_delta !== undefined)
+        ? s.roll_connections_delta : s.connections_delta;
+    const rollAbortedDelta = (s.roll_aborted_connects_delta !== null && s.roll_aborted_connects_delta !== undefined)
+        ? s.roll_aborted_connects_delta : s.aborted_connects_delta;
+    const rollWindowSec = (s.roll_window_seconds !== null && s.roll_window_seconds !== undefined)
+        ? s.roll_window_seconds : s.interval_seconds;
     _setCardText('db-srv-abort-note',
-        `ΔAborted ${dbSrvNum(s.aborted_connects_delta)} / ΔConn ${dbSrvNum(s.connections_delta)} · ${dbSrvNum(s.interval_seconds, 0)}s`);
+        `ΔAborted ${dbSrvNum(rollAbortedDelta)} / ΔConn ${dbSrvNum(rollConnDelta)} · ${dbSrvNum(rollWindowSec, 0)}s`);
 
     _setCardText('db-srv-threads', `${dbSrvNum(s.threads_running)} / ${dbSrvNum(s.threads_connected)}`);
     _setCardText('db-srv-threads-note',

@@ -293,7 +293,7 @@ window.__i18n_en_US__ = {
     'monitor.digest.empty_recent': 'No slow template met the criteria in the last 24h (avg ≥ 1s and calls ≥ 5)',
     'monitor.digest.external_schema': 'Schema not managed by this application',
     'monitor.digest.click_expand': 'Click to expand/collapse the full SQL template',
-    'monitor.metric.abort_ratio': 'Aborted Conn. Rate (window)',
+    'monitor.metric.abort_ratio': 'Aborted Conn. Rate (rolling window)',
     'monitor.metric.threads_running': 'Running / Connected Threads',
     'monitor.metric.conn_delta': 'New / Aborted (window)',
     'monitor.metric.deadlock_delta': 'Deadlock / Row-lock Wait Δ',

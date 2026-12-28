@@ -348,6 +348,14 @@ class DbServerStatusSnapshot(Model):
     aborted_clients_delta = fields.IntField(null=True, description="窗口内异常断开客户端增量")
     aborted_connect_ratio = fields.FloatField(null=True, description="窗口 Aborted_connects/Connections；样本不足为 null")
     ratio_sample_eligible = fields.BooleanField(null=True, description="窗口新连接数是否达到最小分母")
+
+    # 滚动窗口差分（最近 N 轮累计计数器差分，长连接池下样本量天然充足）
+    # 解决单轮 60s 窗口在低新建连接场景下 n=2~5 导致 1/3=33%、3/3=96% 伪比率问题
+    roll_window_seconds = fields.FloatField(null=True, description="滚动窗口实际跨度(秒)")
+    roll_connections_delta = fields.IntField(null=True, description="滚动窗口内新建连接数")
+    roll_aborted_connects_delta = fields.IntField(null=True, description="滚动窗口内中止连接尝试增量")
+    roll_aborted_connect_ratio = fields.FloatField(null=True, description="滚动窗口 Aborted_connects/Connections；样本不足为 null")
+    roll_sample_eligible = fields.BooleanField(null=True, description="滚动窗口新连接数是否达到最小分母")
     questions_delta = fields.BigIntField(null=True)
     questions_rate = fields.FloatField(null=True, description="窗口 Questions/s")
     slow_queries_delta = fields.BigIntField(null=True)

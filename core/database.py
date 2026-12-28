@@ -780,6 +780,14 @@ async def ensure_sqlite_monitor_tables() -> bool:
             "CREATE INDEX IF NOT EXISTS idx_logs_trace_id ON system_logs(trace_id)"
         )
 
+        # 增量列迁移：db_server_status_snapshots 补充滚动窗口中止率列（幂等）
+        # 滚动窗口解决单轮 60s 窗口在长连接池低新建连接场景下 n=2~5 的伪比率问题
+        _ensure_column_exists(cursor, "db_server_status_snapshots", "roll_window_seconds", "REAL")
+        _ensure_column_exists(cursor, "db_server_status_snapshots", "roll_connections_delta", "INTEGER")
+        _ensure_column_exists(cursor, "db_server_status_snapshots", "roll_aborted_connects_delta", "INTEGER")
+        _ensure_column_exists(cursor, "db_server_status_snapshots", "roll_aborted_connect_ratio", "REAL")
+        _ensure_column_exists(cursor, "db_server_status_snapshots", "roll_sample_eligible", "INTEGER")
+
         conn.commit()
 
         conn.close()

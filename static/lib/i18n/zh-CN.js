@@ -294,7 +294,7 @@ window.__i18n_zh_CN__ = {
     'monitor.digest.empty_recent': '近24h无满足条件（平均耗时≥1s 且 调用≥5次）的慢 SQL 模板',
     'monitor.digest.external_schema': '非本应用纳管账套',
     'monitor.digest.click_expand': '点击展开/收起完整 SQL 模板',
-    'monitor.metric.abort_ratio': '窗口中止连接率',
+    'monitor.metric.abort_ratio': '滚动窗口中止连接率',
     'monitor.metric.threads_running': '运行/连接线程',
     'monitor.metric.conn_delta': '窗口新建/中止',
     'monitor.metric.deadlock_delta': '死锁/行锁等待增量',

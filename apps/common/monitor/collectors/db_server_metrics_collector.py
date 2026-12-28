@@ -149,6 +149,46 @@ def compute_status_deltas(
     }
 
 
+def compute_roll_window_deltas(
+    history: list,
+    min_connection_sample: int,
+) -> Dict[str, Any]:
+    """基于环形缓冲（最近 N 轮累计计数器快照）计算滚动窗口差分与比率。
+
+    history: 按时间升序的 (mono_ts, connections, aborted_connects) 元组列表，
+             仅保留「当前累计值」字段（差分在调用方通过首尾相减完成）。
+    语义：当前累计值 - 最早一条历史累计值 = 整个滚动窗口内的增量。
+    """
+    if not history or len(history) < 2:
+        return {
+            "roll_window_seconds": None,
+            "roll_connections_delta": None,
+            "roll_aborted_connects_delta": None,
+            "roll_aborted_connect_ratio": None,
+            "roll_sample_eligible": None,
+        }
+
+    (start_ts, start_conn, start_aborted) = history[0]
+    (end_ts, end_conn, end_aborted) = history[-1]
+
+    window_seconds = (end_ts - start_ts) if end_ts > start_ts else None
+    conn_delta = _counter_delta(end_conn, start_conn)
+    aborted_delta = _counter_delta(end_aborted, start_aborted)
+
+    eligible = conn_delta is not None and conn_delta >= min_connection_sample
+    roll_ratio = None
+    if eligible and aborted_delta is not None and conn_delta:
+        roll_ratio = round(aborted_delta / conn_delta, 6)
+
+    return {
+        "roll_window_seconds": round(window_seconds, 3) if window_seconds else None,
+        "roll_connections_delta": conn_delta,
+        "roll_aborted_connects_delta": aborted_delta,
+        "roll_aborted_connect_ratio": roll_ratio,
+        "roll_sample_eligible": eligible,
+    }
+
+
 def _parse_db_datetime(value: Any) -> Optional[datetime]:
     """把驱动返回的 DATETIME/TIMESTAMP（datetime 或字符串）转为带 UTC 标记的 datetime。
 
@@ -245,10 +285,16 @@ class DbServerMetricsCollector:
         self.digest_top = max(5, min(100, _env_int("DB_DIGEST_TOP", 20)))
         self.digest_min_count = max(1, _env_int("DB_DIGEST_MIN_COUNT", 1))
         self.min_connection_sample = max(1, _env_int("DB_ABORTED_MIN_CONNECTIONS", 20))
+        # 滚动窗口轮数：默认 10 轮（按 60s 采样 ≈ 10 分钟），
+        # 长连接池低新建连接场景下单轮 n=2~5，10 轮累计 n≈20 才具备统计意义
+        self.roll_window_rounds = max(2, _env_int("DB_ABORTED_ROUND_ROUNDS", 10))
         self.collect_timeout = max(10, _env_int("DB_SERVER_METRICS_TIMEOUT", 30))
 
         self._prev_counters: Optional[Dict[str, Optional[int]]] = None
         self._prev_ts: Optional[float] = None
+        # 环形缓冲：保留最近 N 轮 (mono_ts, connections_total, aborted_connects_total)
+        # 用于滚动窗口差分；实例重启时整体清空，与单轮基线重建同语义
+        self._roll_history: list = []
         self._last_digest_ts: float = 0.0
         self._running = False
         self._task: Optional[asyncio.Task] = None
@@ -424,6 +470,9 @@ class DbServerMetricsCollector:
                 )
                 prev = None
                 prev_ts = None
+                # 滚动窗口缓冲同步清空：累计计数器在重启后从零开始，
+                # 旧基线已不能用于差分，否则会算出巨大的负向增量
+                self._roll_history = []
 
         cur_counters = {
             "uptime": uptime,
@@ -446,6 +495,17 @@ class DbServerMetricsCollector:
 
         interval = (now_mono - prev_ts) if prev_ts is not None else None
         deltas = compute_status_deltas(cur_counters, prev, interval, self.min_connection_sample)
+
+        # 先把本轮累计值推进环形缓冲，再做滚动窗口差分：
+        # 窗口为「最早一轮 - 当前轮」= [N-roll_window_rounds, N]，恰好覆盖
+        # 最近 roll_window_rounds 个采样区间且包含当前轮，数据不滞后
+        self._roll_history.append((now_mono, cur_counters["connections"], cur_counters["aborted_connects"]))
+        # 仅保留最近 N 轮：超过窗口即弹出最早一条
+        while len(self._roll_history) > self.roll_window_rounds + 1:
+            self._roll_history.pop(0)
+
+        # 滚动窗口差分：长连接池下单轮 n=2~5，10 轮累计 n≈20，比率才有统计意义
+        roll_deltas = compute_roll_window_deltas(self._roll_history, self.min_connection_sample)
 
         bp_size = _to_int(variables.get("bp_size"))
         # 页大小取实例实际配置（innodb_page_size 可为 4K/8K/16K/32K/64K），不得硬编码 16K
@@ -479,6 +539,7 @@ class DbServerMetricsCollector:
             "long_query_time": _to_float(variables.get("long_query_time")),
             "collect_error": "; ".join(errors)[:2000] if errors else None,
             **deltas,
+            **roll_deltas,
         }
 
         snapshot = await DbServerStatusSnapshot.create(**snapshot_fields)
@@ -608,8 +669,10 @@ STATUS_FIELDS: Tuple[str, ...] = (
     "managed_schemas", "threads_connected", "threads_running", "max_used_connections", "max_connections",
     "connections_total", "aborted_connects_total", "aborted_clients_total", "questions_total",
     "slow_queries_total", "interval_seconds", "connections_delta", "aborted_connects_delta",
-    "aborted_clients_delta", "aborted_connect_ratio", "ratio_sample_eligible", "questions_delta",
-    "questions_rate", "slow_queries_delta", "deadlocks_delta", "lock_timeouts_delta",
+    "aborted_clients_delta", "aborted_connect_ratio", "ratio_sample_eligible",
+    "roll_window_seconds", "roll_connections_delta", "roll_aborted_connects_delta",
+    "roll_aborted_connect_ratio", "roll_sample_eligible",
+    "questions_delta", "questions_rate", "slow_queries_delta", "deadlocks_delta", "lock_timeouts_delta",
     "row_lock_waits_delta", "buffer_pool_wait_free_delta", "data_pending_fsyncs",
     "redo_pending_fsyncs", "redo_pending_writes", "buffer_pool_size_bytes",
     "buffer_pool_pages_total", "long_query_time", "digest_collected", "collect_error",
@@ -623,8 +686,10 @@ DIGEST_FIELDS: Tuple[str, ...] = (
 
 HISTORY_FIELDS: Tuple[str, ...] = (
     "timestamp", "interval_seconds", "connections_delta", "aborted_connects_delta",
-    "aborted_clients_delta", "aborted_connect_ratio", "ratio_sample_eligible", "questions_rate",
-    "threads_connected", "threads_running", "deadlocks_delta", "lock_timeouts_delta",
+    "aborted_clients_delta", "aborted_connect_ratio", "ratio_sample_eligible",
+    "roll_window_seconds", "roll_connections_delta", "roll_aborted_connects_delta",
+    "roll_aborted_connect_ratio", "roll_sample_eligible",
+    "questions_rate", "threads_connected", "threads_running", "deadlocks_delta", "lock_timeouts_delta",
     "row_lock_waits_delta", "buffer_pool_wait_free_delta", "data_pending_fsyncs",
     "redo_pending_fsyncs",
 )
