@@ -2,7 +2,9 @@
 # ============================================================
 # MyAPS API 首次部署装配器
 # 方案：docs/spec/First-Deploy-Bootstrap-Spec.md §6（状态机 S0–S10）
-# 前提：客户机只有 Docker + git，运行时/中间件/依赖全部来自 inbox/images/*.tar
+# 前提：客户机只需 Docker（带 Compose V2 插件）；有仓库工作副本时用现场的宿主文件，
+#       裸机无仓库时 S1 从交付包 inbox/host-skel 补齐（docker-compose.yml / .env.example / 建表脚本）；
+#       运行时/中间件/依赖全部来自 inbox/images/*.tar
 #
 # 当前状态：S0–S10 已全部实现，已过隔离沙箱验证（桩 daemon + KB 级镜像包）；
 # 真机首次运行仍需人工守看 S4/S7/S9（镜像 healthcheck 与建表 SQL 的真实反馈）。
@@ -131,13 +133,49 @@ _tar_repotags() {
         | head -1 | sed 's/.*\[//; s/\].*//; s/"//g' | tr ',' '\n' | sed 's/^[[:space:]]*//'
 }
 
+# 裸机（无仓库工作副本）补齐：按 manifest [files] 里 host-skel/ 登记的条目把宿主必需文件落到部署根。
+# 部署根已存在的文件一律不覆盖（仓库工作副本/现场文件优先）；未登记的骨架文件不补（防夹带，S0 已告警）
+_materialize_host_skel() {
+    local skel="${INBOX_DIR}/host-skel" rel src dst n=0
+    if [ ! -d "${skel}" ]; then return 0; fi
+    while IFS= read -r rel; do
+        [ -n "${rel}" ] || continue
+        case "${rel}" in
+            /*) log "S1 告警：host-skel 键名为绝对路径，跳过：${rel}"; continue ;;
+        esac
+        case "/${rel}/" in
+            */../*) log "S1 告警：host-skel 键名含 .. 路径段，跳过：${rel}"; continue ;;
+        esac
+        if ! [[ "${rel}" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+            log "S1 告警：host-skel 键名含非法字符，跳过：${rel}"; continue
+        fi
+        src="${skel}/${rel}"
+        dst="${APP_ROOT}/${rel}"
+        if [ ! -f "${src}" ]; then continue; fi
+        if [ -e "${dst}" ]; then continue; fi
+        mkdir -p "$(dirname "${dst}")" || die "S1 创建目录失败：$(dirname "${dst}")"
+        cp "${src}" "${dst}" || die "S1 补齐宿主文件失败：${rel}"
+        n=$((n + 1))
+    done < <(_manifest_section files | awk -F'\t' '$1 ~ /^host-skel\// { sub(/^host-skel\//, "", $1); print $1 }')
+    if [ "${n}" -gt 0 ]; then
+        log "S1 已从 inbox/host-skel 补齐 ${n} 个宿主文件（客户机无仓库工作副本）"
+    fi
+    return 0
+}
+
 # ------------------------------------------------------------
-# S1 解包定位（已实现：目录创建是幂等的，重跑安全）
+# S1 解包定位（已实现：目录创建与宿主文件补齐都是幂等的，重跑安全）
 # ------------------------------------------------------------
 s1_layout() {
-    _step_plan "S1" "创建 logs/ storage/ volumes/{redis,postgres,uptime-kuma}" && return 0
+    _step_plan "S1" "创建 logs/ storage/ volumes/{redis,postgres,uptime-kuma}；无仓库工作副本时从 inbox/host-skel 补齐宿主文件" && return 0
     mkdir -p "${APP_ROOT}/logs" "${STORAGE_DIR}" \
              "${APP_ROOT}/volumes/redis" "${APP_ROOT}/volumes/postgres" "${APP_ROOT}/volumes/uptime-kuma"
+    _materialize_host_skel
+    # S0 阶段裸机的 compose 取自骨架；补齐后切回部署根：后续解析（_container_name 等）以部署根为准，
+    # 也避免 S10 把 inbox 改名后仍引用骨架路径
+    if [ "${COMPOSE_FILE}" = "${HOST_SKEL_DIR}/docker-compose.yml" ] && [ -f "${APP_ROOT}/docker-compose.yml" ]; then
+        COMPOSE_FILE="${APP_ROOT}/docker-compose.yml"
+    fi
     log "S1 部署根目录：${HOST_DEPLOY_DIR}"
 }
 
@@ -601,7 +639,7 @@ s8_init_tables() {
     local script="${APP_ROOT}/scripts/migrate/staging/setup_staging_tables.sh"
     local sqlfile="${APP_ROOT}/scripts/migrate/staging/staging_tables.sql"
     { [ -f "${script}" ] && [ -f "${sqlfile}" ]; } \
-        || die "S8 建表脚本或 SQL 缺失（装配器随源码分发，不应发生）"
+        || die "S8 建表脚本或 SQL 缺失（应在仓库 scripts/migrate/staging/ 或交付包 inbox/host-skel/ 中）"
 
     local dbname pgid out
     dbname="$( _env_val THIS_DB_NAME || true )"; dbname="${dbname:-appsmith}"

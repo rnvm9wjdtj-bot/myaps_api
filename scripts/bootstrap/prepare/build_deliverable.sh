@@ -3,7 +3,8 @@
 # 中心准备机产包脚本 —— 唯一有外网/有工具链的一环
 # 方案：docs/spec/First-Deploy-Bootstrap-Spec.md §4.3、§4.4
 # 产物：dist/myaps-bootstrap-<ver>-<TENANT>.tar.gz
-#       内含 inbox/（images/*.tar + tenant.tar.gz + boot.env + manifest.in）与 scripts/bootstrap/
+#       内含 inbox/（images/*.tar + tenant.tar.gz + boot.env + manifest.in + host-skel/）与 scripts/bootstrap/
+#       host-skel/ 是宿主骨架（docker-compose.yml / .env.example / 建表脚本）：裸机无仓库时由 S1 补齐
 #
 # 用法：
 #   TENANT=ZEST ARCH=x86_64 ./build_deliverable.sh [git-ref]        # 完整产包
@@ -66,6 +67,14 @@ TENANT_PKG="${INBOX}/tenant.tar.gz"
 BOOT_ENV_TPL="${APP_ROOT}/scripts/bootstrap/inbox.example/boot.env"
 MANIFEST_TPL="${APP_ROOT}/scripts/bootstrap/inbox.example/manifest.in"
 OUT_TARBALL="${OUT_DIR}/myaps-bootstrap-${VER}-${TENANT}-${ARCH}.tar.gz"
+
+# 宿主骨架（inbox/host-skel/）：装配器在宿主机上真正依赖的仓库文件（spec §4.1/§6 S1）
+# 裸机（无仓库工作副本）时由 S1 从这里补齐；docker-compose.windows.yml 仓库暂无（B6 未做），存在才带
+HOST_SKEL_DIR="${INBOX}/host-skel"
+HOST_SKEL_FILES=(docker-compose.yml .env.example scripts/migrate/staging/setup_staging_tables.sh scripts/migrate/staging/staging_tables.sql)
+if [ -f "${APP_ROOT}/docker-compose.windows.yml" ]; then
+    HOST_SKEL_FILES+=(docker-compose.windows.yml)
+fi
 
 log()  { printf '[build] %s\n' "$*"; }
 die()  { printf '\033[0;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
@@ -203,6 +212,18 @@ check_tenant_config() {
 }
 
 # ------------------------------------------------------------
+# P0 宿主骨架源文件前置校验（纯只读，同样跑在 docker build 之前）
+# 骨架缺件要到客户机 S1 才暴露（裸机装配直接断在建表/起容器前），这里前移失败
+# ------------------------------------------------------------
+check_host_skel_src() {
+    local rel
+    for rel in "${HOST_SKEL_FILES[@]}"; do
+        [ -f "${APP_ROOT}/${rel}" ] || die "宿主骨架源文件不存在：${APP_ROOT}/${rel}（裸机客户机装配依赖它补齐）"
+    done
+    log "P0 宿主骨架源文件齐全：${HOST_SKEL_FILES[*]}（${#HOST_SKEL_FILES[@]} 个）"
+}
+
+# ------------------------------------------------------------
 # P4 打包租户配置
 # 只装 project_files/<TENANT>：其他租户的目录进包等于泄露别客户数据
 # ------------------------------------------------------------
@@ -213,6 +234,24 @@ step_pack_tenant() {
     # （tar 的 --exclude 默认 no-anchored，`__pycache__` 能命中任意层级的该目录，命中即整目录跳过）
     run tar -czf "${TENANT_PKG}" --exclude='__pycache__' --exclude='*.py[co]' -C project_files "${TENANT}"
     log "P4 租户包：${src} → $(basename "${TENANT_PKG}")"
+}
+
+# ------------------------------------------------------------
+# P4.5 打包宿主骨架（inbox/host-skel/）
+# 让没有仓库工作副本的裸机客户机也能完成 S1 补齐；只装装配器依赖的宿主文件，其余仓库代码不进包
+# ------------------------------------------------------------
+step_pack_host_skel() {
+    if [ "${DRY_RUN}" = "1" ]; then
+        log "P4.5 (dry-run) 将打包宿主骨架 ${#HOST_SKEL_FILES[@]} 个文件 → inbox/host-skel/"
+        return 0
+    fi
+    rm -rf "${HOST_SKEL_DIR}"
+    local rel
+    for rel in "${HOST_SKEL_FILES[@]}"; do
+        mkdir -p "${HOST_SKEL_DIR}/$(dirname "${rel}")"
+        cp "${APP_ROOT}/${rel}" "${HOST_SKEL_DIR}/${rel}"
+    done
+    log "P4.5 宿主骨架：${#HOST_SKEL_FILES[@]} 个文件 → inbox/host-skel/（裸机无仓库时由 S1 补齐）"
 }
 
 # ------------------------------------------------------------
@@ -227,7 +266,7 @@ step_write_manifest() {
         return 0
     fi
     local built_at; built_at="$(date +%Y%m%dT%H%M)"
-    local f line
+    local f line rel
 
     {
         printf '[package]\n'
@@ -250,6 +289,10 @@ step_write_manifest() {
         if [ -f "${TENANT_PKG}" ]; then
             printf 'tenant.tar.gz=sha256:%s\n' "$(sha256sum "${TENANT_PKG}" | cut -d' ' -f1)"
         fi
+        # 宿主骨架逐个登记真值：S0 校验 + 反向检出未登记文件；S1 只补登记过的条目
+        for rel in "${HOST_SKEL_FILES[@]}"; do
+            printf 'host-skel/%s=sha256:%s\n' "${rel}" "$(sha256sum "${HOST_SKEL_DIR}/${rel}" | cut -d' ' -f1)"
+        done
     } > "${MANIFEST}"
 
     # boot.env 随包下发，现场只改 5~8 项（缺了它装配器会在 S6 停住）
@@ -336,11 +379,13 @@ main() {
     [ "${DRY_RUN}" = "1" ] && log "DRY_RUN=1：只打印命令，不落盘" || mkdir -p "${INBOX}/images"
 
     check_tenant_config        # 只读校验先跑，缺配置就别白费一次镜像构建
+    check_host_skel_src
     step_prune
     step_build_image
     step_pull_deps
     step_save_images
     step_pack_tenant
+    step_pack_host_skel
     step_write_manifest
     step_pack_all
     [ "${DRY_RUN}" = "1" ] || log "产包完成：${OUT_TARBALL}"

@@ -3,7 +3,7 @@
 # 做法：把装配器复制到独立目录当项目根，用 bin/docker 桩替代真实 daemon，
 #       于是不碰宿主机镜像、不启动任何容器，也能跑完 S0→S10 并落全部产物。
 #       （因此镜像 tar 只做 KB 级的 docker-save 元数据壳，不依赖真镜像）
-# 用法：sandbox_selftest.sh [run|plan|portmismatch|authfail|badpy|omwarn|s9db|s9app|rerun|idempotent|jsonenv|nosource|pwkeep|pwplaceholder|setmismatch]
+# 用法：sandbox_selftest.sh [run|plan|portmismatch|authfail|badpy|omwarn|s9db|s9app|rerun|idempotent|jsonenv|nosource|pwkeep|pwplaceholder|setmismatch|baremetal]
 #   run          全链路 S0→S10，期望 rc=0
 #   plan         只打印执行计划（含 S4/S7–S10 的 plan 文案），不执行任何动作
 #   portmismatch S0 拦截 boot.env 端口声明≠实际绑定，期望零副作用中止
@@ -16,23 +16,42 @@
 #   pwkeep       jsonenv 基础上跑完首遍后手改 .env 口令再跑二遍：boot.env 留空不得盖掉现场值
 #   pwplaceholder  boot.env 口令写的是 CHANGEME：留空合法但占位值仍必须被 S0 拦住
 #   setmismatch  只在租户 json 里把主账套写歪（MAIN_DB 不在 SET 内）：S0 看不见，S3 合并后必须拦
+#   baremetal    裸机（无仓库工作副本）：部署根无宿主文件，S0 用骨架 compose 预检、S1 从 inbox/host-skel 补齐
 set -uo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"   # 项目根
 SB="${SRC}/.bs_sandbox"
 MODE="${1:-run}"
 rm -rf "${SB}"
-mkdir -p "${SB}/scripts/bootstrap/lib" "${SB}/bin" "${SB}/storage" "${SB}/inbox/images" "${SB}/scripts/migrate"
+mkdir -p "${SB}/scripts/bootstrap/lib" "${SB}/bin" "${SB}/storage" "${SB}/inbox/images" \
+         "${SB}/inbox/host-skel/scripts/migrate/staging"
 cp "${SRC}/scripts/bootstrap/assemble.sh" "${SB}/scripts/bootstrap/"
 cp "${SRC}/scripts/bootstrap/lib/preflight.sh" "${SB}/scripts/bootstrap/lib/"
-cp "${SRC}/docker-compose.yml" "${SRC}/.env.example" "${SB}/"
 cp "${SRC}/scripts/bootstrap/inbox.example/manifest.in" "${SB}/inbox/"
 cp "${SRC}/scripts/bootstrap/inbox.example/boot.env"    "${SB}/inbox/"
-# S8 复用真实建表脚本（不预建，只把容器内 psql 桩掉）
-cp -r "${SRC}/scripts/migrate/staging" "${SB}/scripts/migrate/"
+# 宿主骨架样本（交付包内由 P4.5 打包）：baremetal 模式只保留 inbox/host-skel，部署根不放任何仓库文件
+cp "${SRC}/docker-compose.yml" "${SRC}/.env.example" "${SB}/inbox/host-skel/"
+cp "${SRC}/scripts/migrate/staging/setup_staging_tables.sh" \
+   "${SRC}/scripts/migrate/staging/staging_tables.sql" \
+   "${SB}/inbox/host-skel/scripts/migrate/staging/"
+if [ "${MODE}" != "baremetal" ]; then
+    # 模拟“客户机有仓库工作副本”：宿主文件已在部署根，S1 不应动用骨架
+    cp "${SRC}/docker-compose.yml" "${SRC}/.env.example" "${SB}/"
+    # S8 复用真实建表脚本（不预建，只把容器内 psql 桩掉）
+    mkdir -p "${SB}/scripts/migrate"
+    cp -r "${SRC}/scripts/migrate/staging" "${SB}/scripts/migrate/"
+fi
+if [ "${MODE}" = "baremetal" ]; then
+    # 产包 P5 会把 host-skel 的 sha256 回填真值；沙箱手工做同一件事，让 S0 真做一次完整性校验
+    for rel in docker-compose.yml .env.example scripts/migrate/staging/setup_staging_tables.sh scripts/migrate/staging/staging_tables.sql; do
+        kh="$(sha256sum "${SB}/inbox/host-skel/${rel}" | cut -d' ' -f1)"
+        sed -i "s|^host-skel/${rel}=sha256:.*|host-skel/${rel}=sha256:${kh}|" "${SB}/inbox/manifest.in"
+    done
+fi
 
 # 解析层回归：_container_name 必须取 app 服务块的，不能是 compose 里第一个 container_name
 # （踩过的坑：grep -m1 命中 redis 的 myaps_redis，S10 om 对账探错容器）
-CN="$(APP_ROOT="${SB}" COMPOSE_FILE="${SB}/docker-compose.yml" INBOX_DIR="${SB}/inbox" BOOT_ENV="${SB}/inbox/boot.env" \
+# COMPOSE_FILE 用仓库里的那份：baremetal 模式下沙箱部署根此刻还没有 compose（S1 才补）
+CN="$(APP_ROOT="${SB}" COMPOSE_FILE="${SRC}/docker-compose.yml" INBOX_DIR="${SB}/inbox" BOOT_ENV="${SB}/inbox/boot.env" \
      bash -c '. "${0}/scripts/bootstrap/lib/preflight.sh" >/dev/null 2>&1; _container_name' "${SB}")"
 if [ "${CN}" != "myaps_api" ]; then
     echo "❌ 容器名解析得到 '${CN}'（应为 myaps_api）" >&2
@@ -450,6 +469,37 @@ if [ "${MODE}" = "setmismatch" ]; then
     [ -f "${SB}/storage/.tenant_json.env" ] && echo "❌ 抽取件未清理" || echo "✓ 抽取件已清理"
 fi
 # boot.env 填了值的模式：口令里的 # 与 = 必须原样落到 .env（_boot_get 只剥空白引出的注释）
+if [ "${MODE}" = "baremetal" ]; then
+    echo "===== baremetal 断言（裸机无仓库：宿主文件全由 S1 从 inbox/host-skel 补齐）====="
+    grep -E '宿主仓库文件 .* 项缺失|S1 已从 inbox/host-skel 补齐' "${SB_OUT}" | head -4
+    grep -q '宿主仓库文件 4 项缺失，S1 将从 inbox/host-skel 补齐' "${SB_OUT}" \
+        && echo "✓ S0 识别出部署根无仓库文件，交由 S1 从骨架补齐" || echo "❌ S0 未识别宿主文件缺失"
+    grep -q 'host-skel/docker-compose.yml：sha256 相符' "${SB_OUT}" \
+        && echo "✓ S0 对 host-skel 做了真实 sha256 校验" || echo "❌ S0 未校验 host-skel 摘要"
+    grep -q 'S1 已从 inbox/host-skel 补齐 4 个宿主文件' "${SB_OUT}" \
+        && echo "✓ S1 按 manifest 补齐 4 个宿主文件" || echo "❌ S1 未按 manifest 补齐宿主文件"
+    done_dir="$(find "${SB}" -maxdepth 1 -name 'inbox.done-*' | head -1)"
+    if [ -n "${done_dir}" ]; then
+        badsk=""
+        for rel in docker-compose.yml .env.example scripts/migrate/staging/setup_staging_tables.sh scripts/migrate/staging/staging_tables.sql; do
+            if [ ! -f "${SB}/${rel}" ] || ! cmp -s "${SB}/${rel}" "${done_dir}/host-skel/${rel}"; then
+                badsk="${badsk} ${rel}"
+            fi
+        done
+        [ -z "${badsk}" ] \
+            && echo "✓ 部署根补齐件与包内骨架逐字节一致（含嵌套目录 scripts/migrate/staging）" \
+            || echo "❌ 补齐件缺失或不一致：${badsk# }"
+    else
+        echo "❌ 未找到 inbox.done-* 目录（S10 未跑完？）"
+    fi
+    [ -f "${SB}/.env" ] && echo "✓ .env 已由骨架 .env.example 渲染" || echo "❌ 未生成 .env（S6 找不到基线？）"
+fi
+if [ "${MODE}" = "run" ]; then
+    echo "===== run 反向断言（仓库工作副本在位，S1 不得动用骨架）====="
+    grep -q 'S1 已从 inbox/host-skel 补齐' "${SB_OUT}" \
+        && echo "❌ 仓库文件已在位，不应从 host-skel 补齐" \
+        || echo "✓ 仓库文件在位时未动用 host-skel 骨架"
+fi
 if [ "${BOOT_FILLED:-}" = "1" ] && [ -f "${SB}/.env" ]; then
     grep -q '^MYAPS_DB_PASSWORD=Real#Pass==1$' "${SB}/.env" \
         && echo "✓ boot.env 口令含 # 与 == 也完整透传进 .env" \

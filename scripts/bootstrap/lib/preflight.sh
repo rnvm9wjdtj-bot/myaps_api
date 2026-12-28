@@ -22,7 +22,19 @@ _pf_todo() { printf '  \033[0;36m…\033[0m %s（未实现）\n' "$*"; return 3;
 : "${MANIFEST_IN:=${INBOX_DIR}/manifest.in}"
 : "${ENV_FILE:=${APP_ROOT}/.env}"
 BOOT_ENV="${BOOT_ENV:-${INBOX_DIR}/boot.env}"
-COMPOSE_FILE="${COMPOSE_FILE:-${APP_ROOT}/docker-compose.yml}"
+HOST_SKEL_DIR="${HOST_SKEL_DIR:-${INBOX_DIR}/host-skel}"
+# compose 文件解析：显式传入优先；部署根有仓库工作副本就用部署根的；
+# 裸机（无仓库）在 S0 阶段部署根还没有它，退到交付包骨架 inbox/host-skel（S1 随后补到部署根）；
+# 两处都没有时仍指向部署根，由 _pf_host_files / _pf_permission 报缺失
+if [ -z "${COMPOSE_FILE:-}" ]; then
+    if [ -f "${APP_ROOT}/docker-compose.yml" ]; then
+        COMPOSE_FILE="${APP_ROOT}/docker-compose.yml"
+    elif [ -f "${HOST_SKEL_DIR}/docker-compose.yml" ]; then
+        COMPOSE_FILE="${HOST_SKEL_DIR}/docker-compose.yml"
+    else
+        COMPOSE_FILE="${APP_ROOT}/docker-compose.yml"
+    fi
+fi
 
 # manifest.in 指定 section → "key<TAB>value"
 _manifest_section() {
@@ -299,7 +311,7 @@ _listening_ports() {
 }
 
 # ---- 已实现 ----
-#   docker 可用性 / 架构匹配 / sha256 完整性 / 镜像名一致性 / 端口占用 / MySQL 可达 /
+#   宿主文件 / docker 可用性 / 架构匹配 / sha256 完整性 / 镜像名一致性 / 端口占用 / MySQL 可达 /
 #   资源余量 / 权限可写性 / Windows 专项 / om 交接前提
 #   辅助入口：pf_mysql_container_probe（S3 后的认证级复检）、om_handoff_probe（S9/S10 后端视角对账）
 
@@ -418,7 +430,47 @@ _pf_checksums() {
         found="$(printf '%s\n' "${rows}" | cut -f1 | grep -Fxc "${base}" || true)"; found="${found:-0}"
         [ "${found}" -gt 0 ] || { _pf_warn "${base} 未登记在 manifest [files]，不受完整性校验覆盖"; n_warn=$((n_warn + 1)); }
     done
+    # 反向：inbox/host-skel/ 下的骨架文件必须已登记（未登记的 S1 不补、也不受完整性校验覆盖）
+    if [ -d "${HOST_SKEL_DIR}" ]; then
+        local sk
+        while IFS= read -r sk; do
+            [ -n "${sk}" ] || continue
+            base="host-skel/${sk}"
+            found="$(printf '%s\n' "${rows}" | cut -f1 | grep -Fxc "${base}" || true)"; found="${found:-0}"
+            [ "${found}" -gt 0 ] || { _pf_warn "${base} 未登记在 manifest [files]，S1 不会补齐且不受完整性校验覆盖"; n_warn=$((n_warn + 1)); }
+        done < <(cd "${HOST_SKEL_DIR}" && find . -type f 2>/dev/null | sed 's|^\./||')
+    fi
     _pf_ok "完整性校验完成（${n_ok} 个通过，${n_warn} 条告警）"
+}
+
+# ---- 断言：宿主必需文件（仓库工作副本缺失时由交付包 inbox/host-skel 在 S1 补齐）----
+# 客户机是裸机（无仓库）时，docker-compose.yml / .env.example / 建表脚本都在包内骨架里；
+# 这里只做只读判定（部署根有则用现场，没有则要求骨架里有），真正落盘在 S1（S0 保持零副作用）
+_pf_host_files() {
+    local rel missing="" n=0
+    local required="docker-compose.yml scripts/migrate/staging/setup_staging_tables.sh scripts/migrate/staging/staging_tables.sql"
+    # 已有 .env 时 S6 以它为基线渲染，不需要 .env.example；首次部署则必须有一个基线
+    if [ ! -f "${ENV_FILE}" ]; then
+        required="${required} .env.example"
+    fi
+    # shellcheck disable=SC2086  # required 是空格分隔的清单，需按词遍历
+    for rel in ${required}; do
+        if [ -f "${APP_ROOT}/${rel}" ]; then
+            continue
+        fi
+        if [ -f "${HOST_SKEL_DIR}/${rel}" ]; then
+            missing="${missing} ${rel}"; n=$((n + 1))
+        else
+            _pf_fail "宿主文件缺失：${APP_ROOT}/${rel}，且交付包未带 inbox/host-skel/${rel} 可补齐（旧包需客户机备有仓库工作副本）"
+            return $?
+        fi
+    done
+    if [ "${n}" -gt 0 ]; then
+        _pf_ok "宿主仓库文件 ${n} 项缺失，S1 将从 inbox/host-skel 补齐：${missing# }"
+    else
+        _pf_ok "宿主仓库文件齐全（仓库工作副本或已补齐）"
+    fi
+    return 0
 }
 
 # ---- 断言：compose image 引用 与 交付包镜像名 一致性（spec §7）----
@@ -850,6 +902,9 @@ _pf_windows() {
     fi
 
     local override="${APP_ROOT}/docker-compose.windows.yml"
+    if [ ! -f "${override}" ] && [ -f "${HOST_SKEL_DIR}/docker-compose.windows.yml" ]; then
+        override="${HOST_SKEL_DIR}/docker-compose.windows.yml"
+    fi
     [ -f "${override}" ] || { _pf_fail "Server.Os=windows 但缺少 ${override}（不补 override 的话 host 网络不生效，端口不通）"; return $?; }
 
     local cfg err=""
@@ -1001,6 +1056,7 @@ preflight_all() {
         _pf_docker_available
         _pf_arch_match
         _pf_checksums
+        _pf_host_files
         _pf_image_names
         _pf_ports
         _pf_mysql_reach

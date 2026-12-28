@@ -1,7 +1,7 @@
 # 首次部署自举方案 Spec（多客户 / 全离线 / Docker-only）
 
-> 状态：待审核（v2，按「客户机仅有 Docker + git」前提重写）
-> 日期：2026-12-27
+> 状态：待审核（v3，按「客户机只需 Docker；无仓库裸机由包内 host-skel 补齐宿主文件」前提重写）
+> 日期：2026-12-28
 > 作者：CodeArts
 > 关联：`docker-compose.yml`、`Dockerfile`、`.dockerignore`、`apps/common/monitor/routers.py`、`scripts/migrate/`、`.trae/skills/myaps-api-first-deploy`、`.trae/skills/om-page-deploy-guide`
 
@@ -13,7 +13,7 @@
 
 **部署前提（已确认，本 spec 全篇以此为基线）**
 
-> 客户机**只有 Docker 与 git**，其余一概没有：无 Python 解释器、无 pip 与依赖包、无 PostgreSQL、无 Redis、无 `psql` / `sqlite3` 客户端，且不可访问任何外部源（registry / PyPI / apt）。所有运行时、中间件、依赖**全部来自离线镜像 tar**。
+> 客户机**只有 Docker**（不再要求仓库工作副本），其余一概没有：无 Python 解释器、无 pip 与依赖包、无 PostgreSQL、无 Redis、无 `psql` / `sqlite3` 客户端，且不可访问任何外部源（registry / PyPI / apt）。所有运行时、中间件、依赖**全部来自离线镜像 tar**；装配器在宿主机上必需的文件（`docker-compose.yml`、`.env.example`、`scripts/migrate/staging/`）由交付包 `inbox/host-skel/` 自带，S1 自动补齐（现场已有仓库工作副本时不覆盖）。
 
 这条前提带来两个直接结果：
 
@@ -23,7 +23,7 @@
 **目标（可衡量）**
 
 - **G1** 首次部署收敛为：**投递 1 个资源包 + 执行 1 条命令**。Linux 与 Windows 共用同一份契约，差异只在 compose override（§6.1）；可选再省掉这 1 条命令（§9）
-- **G2** 全程离线：交付件固定为 **4 个镜像 tar + 1 个租户包 + 1 个 `boot.env` + `manifest.in`**，客户机零联网
+- **G2** 全程离线：交付件固定为 **4 个镜像 tar + 1 个租户包 + 1 个 `boot.env` + `manifest.in` + `host-skel/` 宿主骨架**，客户机零联网
 - **G3** 幂等可重跑；任一步失败不破坏已有环境，并产出可远程阅读的报告
 - **G4** 部署完成后自动接入 om 既有链路。Docker 场景后续升级仍以镜像 tar 为主链路；bundle 单通道作为 P2 可选优化（§13）
 
@@ -75,6 +75,10 @@ P0 是所有交付的默认路径。P1 / P2 是增强项，均复用 P0 的 `.en
 │   │   ├── redis-7-alpine.tar
 │   │   ├── postgres-16-alpine.tar
 │   │   └── uptime-kuma-1.23.13.tar #   可选，不用监控面板则不投递
+│   ├── host-skel/                  # 宿主骨架：裸机（无仓库）时由 S1 补齐到部署根
+│   │   ├── docker-compose.yml
+│   │   ├── .env.example
+│   │   └── scripts/migrate/staging/{setup_staging_tables.sh, staging_tables.sql}
 │   ├── tenant.tar.gz               # project_files/<DIR>/{<PROJECT_JSON>.json, client.py, remind.py}
 │   └── boot.env                    # 环境必填项（5~8 个，见 §5）
 └── scripts/bootstrap/              # 装配器，属本仓模块（见 §15）
@@ -130,6 +134,11 @@ images/redis-7-alpine.tar=sha256:...
 images/postgres-16-alpine.tar=sha256:...
 images/uptime-kuma-1.23.13.tar=sha256:...
 tenant.tar.gz=sha256:...
+# 宿主骨架：裸机（无仓库）时 S1 按这些登记条目补齐（S0 逐个校验 sha256 + 反向检出未登记骨架）
+host-skel/docker-compose.yml=sha256:...
+host-skel/.env.example=sha256:...
+host-skel/scripts/migrate/staging/setup_staging_tables.sh=sha256:...
+host-skel/scripts/migrate/staging/staging_tables.sql=sha256:...
 ```
 
 ## 5. `boot.env` 字段清单
@@ -171,7 +180,7 @@ tenant.tar.gz=sha256:...
 | 步 | 名称 | 动作 | 幂等判定 |
 |---|---|---|---|
 | S0 | preflight | §7 全部自检项；不通过则**中止于起服务之前** | 无副作用，可反复跑 |
-| S1 | 解包定位 | 由装配器自身所在目录推导项目根 → 导出 `HOST_DEPLOY_DIR`（Windows 路径分隔符归一化）；建 `logs/` `storage/` `volumes/{redis,postgres,uptime-kuma}` | `mkdir -p` |
+| S1 | 解包定位 | 由装配器自身所在目录推导项目根 → 导出 `HOST_DEPLOY_DIR`（Windows 路径分隔符归一化）；建 `logs/` `storage/` `volumes/{redis,postgres,uptime-kuma}`；裸机（部署根无仓库文件）时按 manifest `[files]` 的 `host-skel/` 条目把宿主骨架补到部署根（已存在不覆盖、未登记不补、拒绝非法键名） | `mkdir -p` / 文件已存在则跳过 |
 | S2 | 网络模式判定 | 读 `manifest.in` 的 `host_os` + `docker info` 探测 Server OSType → 决定是否叠加 `docker-compose.windows.yml`；据此确定 `REDIS_HOST` / `THIS_DB_HOST` 取值 | 只读探测 + 写两个 .env 变量 |
 | S3 | 加载镜像 | `docker load -i inbox/images/*.tar`，从 stdout 解析 `Loaded image: <name>`（与后端 `deploy_docker_tar` 同一解析规则）；断言 `docker image inspect` 的 platform 与 manifest 一致 | 镜像已在本地且 ID 相同则跳过 |
 | S4 | 中间件 | `docker compose up -d redis postgres`，等两者 healthcheck 通过（compose 已定义 `redis-cli ping` / `pg_isready`）；`uptime-kuma` 仅当对应 tar 已投递才起 | `compose up -d` 本身幂等（配置未变则不重建）；已 healthy 则立即返回 |
@@ -203,7 +212,8 @@ tenant.tar.gz=sha256:...
 |---|---|---|
 | Docker 可用性 | `docker version` 的 Client + Server 均应答、`docker info` 可取 Server OSType/Arch、`docker compose version` 存在（V2） | 中止，提示客户机 Docker 未就绪 |
 | 架构匹配 | 三路交叉：`uname -m` 归一后与 daemon 报的 `docker info Architecture` 比对（不等价 = 存在 QEMU/Rosetta 模拟层，告警）、`manifest [target].arch` 必须等于本机 daemon 架构、`[image].platform` 与之一致；最后**不 load 直接读每个 tar 的 `manifest.json → <config>.json`** 取实际 `os/architecture` | 中止，明示「包与目标机架构不匹配」（如 x86_64 包用于 aarch64 机）——这是容器化后**唯一剩下的产物绑定项**；读不出 meta（非 docker-save 布局 / OCI index）则降级为告警，推迟到 S3 后 `docker image inspect` |
-| 完整性 | `manifest.in [files]` 的每个 `sha256:` 逐个校验（`sha256sum`，属 coreutils，客户机可用）；反向检出 inbox 里未登记的 tar；占位值（全 0）计告警而非静默通过 | 不符 → 中止并列损坏文件；有未登记/占位项 → 告警进报告 |
+| 完整性 | `manifest.in [files]` 的每个 `sha256:` 逐个校验（`sha256sum`，属 coreutils，客户机可用）；反向检出 inbox 里未登记的 tar 与 `inbox/host-skel/` 下未登记的骨架文件；占位值（全 0）计告警而非静默通过 | 不符 → 中止并列损坏文件；有未登记/占位项 → 告警进报告 |
+| 宿主文件 | `docker-compose.yml`、`scripts/migrate/staging/{setup_staging_tables.sh,staging_tables.sql}`、`.env.example`（无 `.env` 时）：部署根已有（仓库工作副本）则用现场，否则必须能在 `inbox/host-skel/` 找到（新包自带，S1 补齐）；S0 全程只读，仅做存在性判定 | 两处都没有 → 中止并点名缺件（旧包需客户机备有仓库副本） |
 | 镜像名一致性 | **双向**校验 compose 的 `image:` 引用与 `manifest.in [image]`：字面量必须命中交付镜像；`${DOCKER_IMAGE:-...}` 若默认值不在交付包内则告警（依赖 S6 写入，.env 残留旧值会变 pull）。强约束范围 = **S7 启动集合**（`app` + 其 `depends_on` 闭包），集合外服务（uptime-kuma）未交付仅告警 | 启动集合内不一致 → 中止——否则 `compose up` 会试图联网拉取，客户机必失败 |
 | 端口 | 优先解 `/proc/net/tcp{,6}`（状态 `0A`，端口字段是十六进制），无则退 `ss`/`netstat`。Linux：host 网络下直接占宿主机端口；Windows：bridge 网络不等价，转 `assemble.ps1` | app 端口被占 → S0 只算备选（8010~8090）存入 `PROPOSED_APP_PORT` 并告警，**由 S6 写 `.env`（S0 保持只读）**；redis/postgres 在 host 网络下**没有改监听端口的通道**（redis 镜像固定 6379，postgres 官方镜像不支持 `POSTGRES_PORT`），所以 boot.env 的 `REDIS_PORT`/`THIS_DB_PORT` 只决定 app 连哪——声明值 ≠ 实际绑定值 → 中止；中间件端口被占 → 中止；uptime-kuma 端口被占 → 仅告警 |
 | MySQL 可达性（**容器网络视角**） | 先按 §5 的双来源定真值：S0 从 `tenant.tar.gz` 里只读抽出 `<租户>/<PROJECT_JSON>.json` 的 `env` 段（`_tenant_json_prepare`，落盘 0600，S3 后删除），boot.env 填了就用 boot.env、留空就问 json，**两边都没给才中止**（CHANGDE 这种无 `env` 段的租户会被点名）。然后做字符集校验、`MYAPS_MAIN_DB ∈ MYAPS_DB_SET` 自洽校验（仅当两项都来自 boot.env；否则推到 S3）、以及纯 bash `/dev/tcp` 端口探测（Linux host 网络下容器与宿主同 netns，此探测即容器视角，且不依赖 nc/telnet）；地址取自 json 时 S0 拿不到 host 做不了端口探测，只告警并交由 S3 兜底。S3/S6 后用 app 镜像起一次性容器做 **TCP + 认证 + 账套库存在 + 主账套归属** 四级复检（`pf_mysql_container_probe`，口令经 0600 env-file 传入而非命令行；已渲染的 `.env` 优先于 boot.env 取数，并在日志里标明取的是哪份文件——否则重跑时“.env 错、boot.env 对”会被误读成 boot.env 写错；租户 json 只读挂进容器，`.env 非空值 > json` 的合并语义在容器内 python 里做，与 `core/settings.py` 同源，端口默认值也对齐 `or 3333`）。复检实测到的生效值回吐给 S10 报告，避免 `.env` 留空时报告一片空白。Windows 下 S0 结果只代表宿主视角，必须走容器复检 | 中止——首次部署最高频根因，必须早失败 |
@@ -346,7 +356,7 @@ Windows（P0.5 完成后启用）：`schtasks /create /tn MyAPS-Bootstrap /tr "p
 
 | # | 问题 | 影响 | 建议 |
 |---|---|---|---|
-| ~~Q1~~ | ~~裸进程客户机是否有 Docker~~ | — | **已关闭**：客户机统一有 Docker + git，中间件全部容器化，S4 分叉消失 |
+| ~~Q1~~ | ~~裸进程客户机是否有 Docker~~ | — | **已关闭**：客户机统一有 Docker（仓库副本可选，新包 `host-skel` 已覆盖裸机），中间件全部容器化，S4 分叉消失 |
 | ~~Q2~~ | ~~Windows 无 Docker 时的 Redis 发行~~ | — | **已关闭**：Memurai / redis-windows / EDB 二进制 zip 全部不再需要 |
 | Q3 | 装配器随机生成的 `THIS_DB_PASSWORD` / `ADMIN_PASSWORD` 如何交回运维 | 全离线 + 无人值守时，密码只存在于客户机本地文件 | 建议写入 `storage/.first_boot`（0600）并在报告中给出路径；若 B5 无人值守，需配一个可离线取值的编码（如打印 QR 码，项目已有 `qrcode` 依赖） |
 | Q4 | 客户机 Docker 矩阵：Engine 版本、是否含 compose V2 插件、Windows 是否用 Docker Desktop、是否需要 arm64 | 决定 B1 要产几套交付包、B6 是否提前 | 建议交付前问卷固定三项：OS+架构 / `docker version` / `docker compose version` |

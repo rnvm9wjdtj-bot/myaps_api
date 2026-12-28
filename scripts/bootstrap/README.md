@@ -5,7 +5,7 @@
 ## 边界
 
 - **只负责首次部署（冷启动）**；后续升级仍走 om 运维页，既有链路不改（spec §10）。
-- 运行前提：客户机**只有 Docker + git**（Docker 必须带 Compose V2 插件，见下「使用方法·二」），运行时/中间件/依赖全部来自 `inbox/images/*.tar`。
+- 运行前提：客户机**只需 Docker**（必须带 Compose V2 插件，见下「使用方法·二」），运行时/中间件/依赖全部来自 `inbox/images/*.tar`。**不要求仓库工作副本**——宿主必需文件（`docker-compose.yml`、`.env.example`、建表脚本）由交付包 `inbox/host-skel/` 自带，S1 自动补齐到部署根（现场已有同名文件时不覆盖）。
 - 因此**不需要** Python、pip wheel、`.deb`/`.rpm`、便携运行时（这些属于已退出交付路径的裸进程方案，见 skill §7/§8）。
 - 当前状态：`assemble.sh`（S0–S10）与 `prepare/build_deliverable.sh`（产包）均已实现并过沙箱/本地验证——但验证用的是**桩 docker**，真 daemon 首跑尚未做（差异清单见交接文档 §3）；`assemble.ps1`（Windows）与 om 页的 `first_deploy` 进度上报仍待接（spec §13 B4/B6）。
 
@@ -54,7 +54,7 @@ TENANT=ZEST ARCH=x86_64        bash scripts/bootstrap/prepare/build_deliverable.
 
 ⚠　**传的 ref 只是个标签，脚本不会 `checkout`**：`docker build` 的内容取自当前工作目录，而 `git_head` 直接记你传的这个值。两者不一致时，交付包与 `deploy_manifest.json` 会“诚实地”记下错误的版本号，而镜像里没 `.git`，**事后无法反查**。宁可省略位置参数（默认取 `HEAD` 短 sha）也别手写一个跟工作区对不上的 ref。走【路 A】时这个风险只残留在 `scripts/bootstrap/` 那一半（包内脚本取自工作区），所以 `git checkout` 那步别省。
 
-产物：`dist/myaps-bootstrap-<ver>-<TENANT>-<ARCH>.tar.gz`，内含 `inbox/`（images/*.tar + tenant.tar.gz + boot.env + manifest.in）与同版本的 `scripts/bootstrap/`。
+产物：`dist/myaps-bootstrap-<ver>-<TENANT>-<ARCH>.tar.gz`，内含 `inbox/`（images/*.tar + tenant.tar.gz + boot.env + manifest.in + host-skel/ 宿主骨架）与同版本的 `scripts/bootstrap/`。`host-skel/` 打的是 `docker-compose.yml`、`.env.example`、`scripts/migrate/staging/{setup_staging_tables.sh,staging_tables.sql}`（仓库若有 `docker-compose.windows.yml` 也一并带上），各自在 manifest `[files]` 登记真 sha256；产包 P0 会先校验这些源文件存在，缺一个就停。
 
 | 变量 | 默认 | 说明 |
 | :--- | :--- | :--- |
@@ -84,13 +84,16 @@ DOCKER_BUILD_ARGS='--build-arg USE_ALIYUN_MIRROR=true --build-arg PIP_EXTRA_ARGS
 
 ### 二、客户机首次部署
 
-客户机的两个硬前提，缺一则 S0 第一条就中止：
+客户机的硬前提与宿主文件来源：
 
-- **`docker compose version` 能跑通（V2 插件形态）**。独立二进制 `docker-compose`（哪怕版本号是 v2.x）不被识别——`_pf_docker_available` 断言的就是 `docker compose version`；降级到 `docker-compose` 是 spec §12 的待做项，尚未实现。先验：`docker compose version`。
-- 有本仓库的工作副本（`git clone`，离线机可用 `git bundle`）——`docker-compose.yml`、`.env.example`、`scripts/migrate/staging/` 都在仓库里，交付包只补 `inbox/` 与装配器。
+- **硬前提：`docker compose version` 能跑通（V2 插件形态）**。独立二进制 `docker-compose`（哪怕版本号是 v2.x）不被识别——`_pf_docker_available` 断言的就是 `docker compose version`；降级到 `docker-compose` 是 spec §12 的待做项，尚未实现。先验：`docker compose version`。
+- 宿主必需文件（`docker-compose.yml`、`.env.example`、`scripts/migrate/staging/`）有两条来源，**优先现场**：
+  - 有本仓库工作副本（`git clone` / `git bundle`）时直接用现场的，S0 只读校验、S1 不覆盖；
+  - **裸机无仓库**时由交付包 `inbox/host-skel/` 提供：S0 改用骨架里的 compose 做镜像名/挂载/Windows 预检，S1 按 manifest `[files]` 的 `host-skel/` 登记条目逐个补到部署根（已存在的不覆盖，未登记的不补）；
+  - 旧包（无 `host-skel/`）仍要求仓库工作副本，否则 S0 的 `_pf_host_files` 直接中止并点名缺哪个文件。
 
 ```bash
-# 1) 解包到部署目录（假定仓库已在该目录）
+# 1) 解包到部署目录（裸机建空目录即可；有仓库则解到仓库根）
 mkdir -p /opt/myaps_api
 tar -xzf myaps-bootstrap-74f52b6-ZEST-x86_64.tar.gz -C /opt/myaps_api
 
@@ -162,7 +165,7 @@ bash -n scripts/bootstrap/assemble.sh scripts/bootstrap/lib/preflight.sh scripts
 bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级镜像包，跑完整 S0–S10
 ```
 
-可用 mode：`run`、`plan`、`portmismatch`、`authfail`、`badpy`、`omwarn`、`s9db`、`s9app`、`rerun`、`idempotent`、`jsonenv`、`nosource`、`pwkeep`、`pwplaceholder`、`setmismatch`（含义见脚本头注释）。后五个校业务库配置的双来源：`jsonenv` 验证 boot.env 留空时真值从租户 json 兜过来（含容器探针真跑合并后的连接参数，以及抽取件 600 + S3 后已删），`nosource` 验证两边都没给时 S0 零副作用中止，`pwkeep` 验证现场手改 `.env` 口令后重跑装配不会被盖掉，`pwplaceholder` 验证“留空合法”没把“占位值非法”一并放宽，`setmismatch` 验证只写在 json 里的主账套错配（`MAIN_DB` 不在 `SET` 内）会被 S3 合并后拦住——这条壳侧确实看不到。另外凡填了 boot.env 的模式都顺带校口令里的 `#` 与 `==` 能原样透传进 `.env`（`_boot_get` 只剥空白引出的行尾注释）。产物落 `.bs_sandbox/`，不碰宿主。
+可用 mode：`run`、`plan`、`portmismatch`、`authfail`、`badpy`、`omwarn`、`s9db`、`s9app`、`rerun`、`idempotent`、`jsonenv`、`nosource`、`pwkeep`、`pwplaceholder`、`setmismatch`、`baremetal`（含义见脚本头注释）。后五个校业务库配置的双来源：`jsonenv` 验证 boot.env 留空时真值从租户 json 兜过来（含容器探针真跑合并后的连接参数，以及抽取件 600 + S3 后已删），`nosource` 验证两边都没给时 S0 零副作用中止，`pwkeep` 验证现场手改 `.env` 口令后重跑装配不会被盖掉，`pwplaceholder` 验证“留空合法”没把“占位值非法”一并放宽，`setmismatch` 验证只写在 json 里的主账套错配（`MAIN_DB` 不在 `SET` 内）会被 S3 合并后拦住——这条壳侧确实看不到。另外凡填了 boot.env 的模式都顺带校口令里的 `#` 与 `==` 能原样透传进 `.env`（`_boot_get` 只剥空白引出的行尾注释）。`baremetal` 验证裸机装配：部署根不放任何仓库文件，S0 用骨架 compose 预检并对 host-skel 条目做真实 sha256 校验，S1 补齐 4 个宿主文件后跑完 S0→S10，且补齐件与包内骨架逐字节一致；`run` 反向断言仓库文件在位时 S1 不动用骨架。产物落 `.bs_sandbox/`，不碰宿主。
 
 ## S0 自检实现状态
 
@@ -170,8 +173,9 @@ bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级
 | :--- | :--- |
 | `_pf_docker_available` | ✅ CLI + daemon + Compose V2（断言 `docker compose version`；**不识别 standalone `docker-compose`**，缺插件即中止） |
 | `_pf_arch_match` | ✅ manifest `[target].arch` / `[image].platform` / **不 load 直接读 tar 内 config** 三路交叉；daemon 与 uname 不等价时报模拟层 |
-| `_pf_checksums` | ✅ sha256 双向（漏登记告警、占位值告警、不符中止） |
-| `_pf_image_names` | ✅ compose ↔ manifest 双向，强约束限于 S7 启动集合 |
+| `_pf_checksums` | ✅ sha256 双向（漏登记告警、占位值告警、不符中止）；反向检查覆盖 `images/*.tar` 与 `inbox/host-skel/` 下全部骨架文件（未登记告警） |
+| `_pf_host_files` | ✅ 宿主必需文件只读判定：部署根有则用现场，否则要求 `inbox/host-skel/` 有（`docker-compose.yml`、`.env.example`（无 `.env` 时）、`scripts/migrate/staging/{setup_staging_tables.sh,staging_tables.sql}`），都没有即中止并点名缺件；S1 才落盘 |
+| `_pf_image_names` | ✅ compose ↔ manifest 双向，强约束限于 S7 启动集合（裸机时 compose 取自骨架） |
 | `_pf_ports` | ✅ 纯 `/proc/net/tcp{,6}` 探测；redis/postgres 在 host 网络下无改端口通道→端口声明与实际绑定不一致即中止；APP_PORT 被占→算好备选写入 `PROPOSED_APP_PORT` 供 S6 |
 | `_pf_resources` | ✅ `df -P` + `/proc/meminfo`（磁盘 ≥6GB、可用内存 ≥2GB，均可由 `PF_MIN_DISK_GB` / `PF_MIN_MEM_MB` 覆盖）+ 包体积粗校验 |
 | `_pf_mysql_reach` | ✅ 双来源定值（boot.env 填了用 boot.env，留空问租户 json，两边都没给即中止）+ 字符集 + 主账套∈账套列表 + 纯 bash `/dev/tcp` 端口探测（地址来自 json 时跳过探测，交 S3） |
@@ -186,7 +190,7 @@ bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级
 
 | 步 | 状态 | 关键实现点 |
 | :--- | :--- | :--- |
-| S1 | ✅ | `mkdir -p` 幂等；`HOST_DEPLOY_DIR` 由脚本自身路径推导 |
+| S1 | ✅ | `mkdir -p` 幂等；`HOST_DEPLOY_DIR` 由脚本自身路径推导；无仓库时按 manifest 的 `host-skel/` 条目把宿主文件补到部署根（不覆盖已有文件、拒绝非法键名、未登记不补），随后 compose 路径切回部署根 |
 | S2 | ✅ | `docker info` 的 `Server.Os` 决定 `HOST_OS`/中间件地址/`OVERRIDES`；Windows 分支依赖 S0 `_pf_windows` 已校验的 override |
 | S3 | ✅ | 先读 tar 内 `RepoTags` 判存在再 `docker load`（同 tag 不重导）；平台断言 + 紧接 `pf_mysql_container_probe` 认证级复检 |
 | S4 | ✅ | `compose up -d redis postgres` + `_wait_healthy`（无 healthcheck 的服务按 running 放行）；uptime-kuma 按包内镜像有无取舍 |
@@ -200,7 +204,8 @@ bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级
 验证方式：`bash scripts/bootstrap/selftest/sandbox_selftest.sh <mode>`（桩 `docker` + KB 级镜像包，不碰宿主，产物落 `.bs_sandbox/`）。
 可用 mode：`run`（全链路）、`portmismatch`（S0 拦截端口声明≠绑定，零副作用）、`rerun`（inbox 已改名 → 拒绝重复触发）、
 `idempotent`（回绕 inbox → 各项跳过）、`authfail`（S3 认证级复检中止）、`badpy`（S5 语法校验中止）、
-`s9db` / `s9app`（S9 两条失败分类）、`omwarn`（S10 对账降级为 warn）。
+`s9db` / `s9app`（S9 两条失败分类）、`omwarn`（S10 对账降级为 warn）、
+`baremetal`（裸机无仓库：S1 从 host-skel 补齐宿主文件后跑完 S0→S10）。
 
 ## 目录
 
@@ -221,9 +226,10 @@ bash scripts/bootstrap/selftest/sandbox_selftest.sh run    # 桩 docker + KB 级
 ```
 inbox/
 ├── images/    app / redis / postgres / uptime-kuma 四个 tar
+├── host-skel/ 宿主骨架：docker-compose.yml / .env.example / scripts/migrate/staging/（裸机时 S1 补齐）
 ├── tenant.tar.gz   project_files/<TENANT>/
 ├── boot.env        人工输入（5~8 项）
-└── manifest.in     版本、sha256、目标架构
+└── manifest.in     版本、sha256、目标架构（含 host-skel 条目）
 ```
 
 ## 不打进镜像
