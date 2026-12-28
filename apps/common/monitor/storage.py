@@ -1,12 +1,13 @@
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone, timedelta
 import hashlib
-from tortoise.expressions import Q
+from tortoise.expressions import Q, F
 from core.settings import MONITOR_RETENTION_DAYS, LOG_LEVEL, SQLITE_DB_PATH
 from .models import (
     APIRequest,
     OutboundAPIRequest,
     SystemLog,
+    FailedOperation,
     DbServerStatusSnapshot,
     DbDigestSnapshot,
     HIDDEN_INBOUND_PATH_PREFIXES,
@@ -1160,16 +1161,44 @@ async def clean_all_old_data(days: int = MONITOR_RETENTION_DAYS):
     except Exception as e:
         logger.fail("MySQL 服务端指标快照清理", "", str(e))
 
-    # SQLite 优化：执行 VACUUM 回收磁盘空间
-    if deleted_count > 0:
-        try:
-            logger.info("执行 SQLite VACUUM 回收磁盘空间...")
-            await vacuum_sqlite_database()
-            logger.success("SQLite VACUUM 完成")
-        except Exception as e:
-            logger.fail("SQLite VACUUM", "", str(e))
-    
+    # 清理 failed_operations 队列表旧记录：
+    # - completed 由 FailedOperationRecovery.cleanup_completed_operations 负责
+    #   （恢复循环约每10分钟一次，独立保留期），此处不重复清理，避免双口径并存
+    # - failed / processing 已终结或异常残留，按统一保留周期清理
+    # - pending（待重试）原则上不动，避免误删未到期的待重试任务；
+    #   仅当超过保留期且重试次数已耗尽（正常流转应为 failed，此类为流转未生效的
+    #   卡死残留，如保存状态时进程中断）才兜底删除，防止永久残留
+    try:
+        logger.info("开始清理失败操作记录表...")
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        terminal_deleted = await FailedOperation.filter(
+            status__in=["failed", "processing"],
+            timestamp__lt=cutoff,
+        ).delete()
+        stuck_pending_deleted = await FailedOperation.filter(
+            status="pending",
+            timestamp__lt=cutoff,
+            retry_count__gte=F("max_retries"),
+        ).delete()
+        fo_deleted = (terminal_deleted or 0) + (stuck_pending_deleted or 0)
+        deleted_count += fo_deleted
+        logger.success(f"失败操作记录表清理（删除 {fo_deleted} 条）")
+    except Exception as e:
+        logger.fail("失败操作记录表清理", "", str(e))
+
+    # 说明：VACUUM 不再随每小时清理任务触发（历史上每小时 :30 触发一次，
+    # WAL 库 VACUUM 持全局排他锁可达数十秒，期间本进程所有 SQLite 读写排队，
+    # 表现为 failed_operations 轮询与 api_requests 点查恒定 56~63s 慢查询）。
+    # VACUUM 改为独立的每日低频任务（见 tasks.py task_vacuum_sqlite），
+    # 删除产生的空闲页由后续任务的 VACUUM 统一回收。
+
     logger.success("清理旧请求记录", f"任务完成（共删除 {deleted_count} 条记录）")
+
+
+# VACUUM 最长持锁时间（秒）。超过则判定为长事务异常，主动放弃本次 VACUUM
+# 并释放全局锁，避免单次 VACUUM 无限持锁拖垮整个进程的所有 SQLite 读写。
+# WAL 库日常 VACUUM 通常秒级完成；120s 覆盖绝大多数膨胀场景的上限。
+VACUUM_MAX_HOLD_SECONDS = 120.0
 
 
 async def vacuum_sqlite_database():
@@ -1177,6 +1206,10 @@ async def vacuum_sqlite_database():
 
     VACUUM 需要重写整个数据库文件，耗时可能达数分钟，必须放到线程池执行，
     否则会同步阻塞事件循环，导致本服务的所有 HTTP 请求（含静态页面）挂起。
+
+    长事务守护：持全局写锁超过 VACUUM_MAX_HOLD_SECONDS 仍未完成时，主动放弃等待
+    （Python 写锁释放，线程任务在后台自然结束，期间 SQLite 层可能短暂 busy），
+    避免 VACUUM 被异常膨胀的 WAL 或磁盘拖死时长期阻塞本进程所有 SQLite 读写。
     """
     import asyncio
     import sqlite3
@@ -1205,4 +1238,14 @@ async def vacuum_sqlite_database():
     from apps.common.monitor.sqlite_batch_writer import _SQLITE_WRITE_LOCK
 
     async with _SQLITE_WRITE_LOCK:
-        await asyncio.to_thread(_vacuum)
+        try:
+            await asyncio.wait_for(asyncio.to_thread(_vacuum), timeout=VACUUM_MAX_HOLD_SECONDS)
+        except asyncio.TimeoutError:
+            # 注意：超时只能放弃协程等待并释放 Python 写锁，无法中止已进入线程池的
+            # VACUUM —— 它会在后台线程跑完后自然结束。期间后续写入在 Python 锁层不再
+            # 排队，但仍可能在 SQLite 层短暂 busy 等待/报错，直至后台 VACUUM 完成。
+            logger.warning(
+                f"SQLite VACUUM 持锁超过 {VACUUM_MAX_HOLD_SECONDS:.0f}s，"
+                "已释放进程写锁放弃等待；后台 VACUUM 线程继续执行，"
+                "期间写入可能出现短暂 busy，直至其自然结束"
+            )
