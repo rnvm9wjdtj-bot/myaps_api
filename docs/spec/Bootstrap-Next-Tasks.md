@@ -126,6 +126,23 @@ TENANT=<真实租户> ARCH=x86_64 SKIP_BUILD=1 \
 - 实测成本：pull **7 秒** vs 本机从零构建 2~10 分钟。
 - 仍然只能在准备机本地做的事：`tenant.tar.gz`（`dev.json` 不入库不入镜像，流水线看不到）与 redis/postgres/uptime-kuma 三个公共镜像（不在 CI 里）。
 
+##### 路 A′：retag 上一个 CI 镜像（不等流水线的例外通道）
+
+当新提交改的文件**全部落在 `.dockerignore` 的排除范围内**（典型：`scripts/bootstrap/**`、`docs/**`、`.github/**`），镜像内容与上一个 CI 镜像逐字节相同，就没必要等 CI 跑完：
+
+```bash
+NEW=$(git rev-parse --short HEAD)          # 前提：工作区已提交且干净
+docker tag gitea.chaoge.xyz/chaoge/myaps-api:<旧ref> gitea.chaoge.xyz/chaoge/myaps-api:$NEW
+TENANT=<真实租户> ARCH=x86_64 SKIP_BUILD=1 bash scripts/bootstrap/prepare/build_deliverable.sh $NEW
+```
+
+两个必须做的动作，缺一就退化成“骗人的 git_head”：
+
+1. **先证明改动真的进不了镜像**，不能靠肉眼判断：`docker run --rm --entrypoint sh <旧镜像> -c 'ls -d /app/<改动路径>'` 要报不存在（实例：`e58be0d` 改 `scripts/bootstrap/prepare/build_deliverable.sh` 与 `docs/`，两者均 OUT）。
+2. **接受并记录 label 与 tag 不一致**：retag 不重写镜像内容，所以 `org.opencontainers.image.revision` 仍是**旧** commit。上面那条“前缀 == `<git-ref>`”判据在路 A′ 下**故意不成立**，别把它当失败；真正的等价证据是镜像 config 摘要没变（包内 `images/*.tar` 的 `index.json` digest 与旧镜像 `Id` 相同），以及包内 `scripts/bootstrap/` 与 `$NEW` 的工作区一致（`tar -xzf … -O` 回读比对）。
+
+反过来，只要改动里有**任何一个进镜像的文件**（应用代码、`requirements.txt`、`static/`、被 `COPY` 的配置），retag 就是错的，必须等 CI 产出新 ref 再产包（教训实例见 §2.2.1 里复用 `b29af42` 等于交付旧前端）。
+
 #### 路 B：准备机自己 build（CI 未跑 / 要验未提交的改动）
 
 ```bash
