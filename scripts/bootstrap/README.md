@@ -26,6 +26,8 @@ cd /path/to/myaps_api
 git fetch origin && git checkout <sha> && git status --short   # 让包内 scripts/bootstrap/ 也与该 ref 一致
 docker pull gitea.chaoge.xyz/chaoge/myaps-api:<sha>
 TENANT=ZEST ARCH=x86_64 SKIP_BUILD=1 bash scripts/bootstrap/prepare/build_deliverable.sh <sha>
+# 交付生产配置时必须多注一个 PROJECT_JSON（不写而租户又有 dev/prod 两份时 P0 直接中止）：
+#   TENANT=JYHDXS PROJECT_JSON=prod ARCH=x86_64 SKIP_BUILD=1 bash scripts/bootstrap/prepare/build_deliverable.sh <sha>
 ```
 
 实测成本：pull **7 秒**；对比本机从零构建的 2~10 分钟。
@@ -57,7 +59,7 @@ TENANT=ZEST ARCH=x86_64        bash scripts/bootstrap/prepare/build_deliverable.
 | 变量 | 默认 | 说明 |
 | :--- | :--- | :--- |
 | `TENANT` | 必填 | 决定 `tenant.tar.gz` 打 `project_files/<TENANT>/` 哪个目录，并作为 `PROJECT_DIR` 写进包内 boot.env |
-| `PROJECT_JSON` | `dev` | 交付哪份租户配置：P0 断言 `project_files/<TENANT>/<它>.json` 存在并报告它的 `env` 段能兜底哪几项，同时作为 `PROJECT_JSON` 写进包内 boot.env（两边不会各说一套） |
+| `PROJECT_JSON` | `dev` | 交付哪份租户配置：P0 断言 `project_files/<TENANT>/<它>.json` 存在并报告它的 `env` 段能兜底哪几项，同时作为 `PROJECT_JSON` 写进包内 boot.env（两边不会各说一套）。❗ **默认 dev 对已有生产库的租户是危险的**：CHANGDE/HACYXS/JYHDXS 目录下 dev.json 与 prod.json 并存，而两份的 HOST/PORT/USER 常常是同一台 MySQL（实测 JYHDXS 两份只差账套：dev=`hdtest,dev_mes`、prod=`haida1,hdfc,hdso`），漏写时 S0/S3 全部能过，结果是拿测试账套上线。因此**租户目录下有多份 json 而未显式写这个变量时，P0 直接中止并列出候选**（只有一份 json 时省略才合法）；`PROJECT_JSON=dev` 显式写 dev 依然放行，不拿默认值当错值 |
 | `ARCH` | `x86_64` | `x86_64`→`linux/amd64`；`aarch64`→`linux/arm64`（走 `buildx --load`） |
 | 位置参数 / `GIT_REF` | `git rev-parse --short HEAD` | **仅作镜像 tag 与 manifest 的 `git_head`，不会 checkout**；构建内容 = 当前工作目录。位置参数优先 |
 | `VER` | =`GIT_REF` | 交付包版本号（进 manifest `[package].ver` 与包名） |
@@ -108,6 +110,7 @@ vi /opt/myaps_api/inbox/boot.env          # 值不含特殊字符，普通编辑
 - **业务库六项＝两来源任一**：`MYAPS_DB_HOST/PORT/USER/PASSWORD/SET/MAIN_DB` 填了赢，**整行留空**则取租户 `<PROJECT_JSON>.json` 的 `env` 段（S0 已从 `tenant.tar.gz` 抽出该 json，S3 的容器复检会把两个来源合并后实测；抽取件 `storage/.tenant_json.env` 含明文口令，S3 用完自动删）。两边都没给 → S0 中止；两边各自给了不同值 → S6 中止不静默覆盖。CHANGDE 的 json 没有 `env` 段，它的六项必须在这里填全。
 - **交付后改配置只改 `.env`**（含改数据库口令）：运行期 `.env` 的非空值优先于租户 json；但重跑 assemble 时 S6 拿 boot.env 跟 `.env` 现值撞车会中止报冲突，按现场实际改掉一边再跑。重跑时 S3 探的是 `.env` 现值（日志会标明取值来源）。
 - `APP_PORT` 可填；`MYAPS_DB_PASSWORD` 不接受 `CHANGEME` 一类占位值（留空是合法的，占位值不是）。
+- **对外端口只认 `APP_PORT`**（S6 写进 `.env` 时改名为 `PORT`，默认 8000）：租户 json 的 `MYAPS_BASE_URL` 是外部系统的 web 地址，与本服务监听端口无关（运行期不读它），现场不要拿它里面的端口号来回填 `APP_PORT`。
 - `MYAPS_MAIN_DB` 必须出现在 `MYAPS_DB_SET` 里，但**校验位置取决于值从哪来**：两项都填在 boot.env → S0 就拦；任一项取自租户 json → S0 只看得见键名，改由 S3 容器探针合并后拦（`MAIN_OUT_OF_SET`）。
 - **可选**（留空即用 `.env.example` 默认值）：`TRUNON_SCHEDULER`、`TURNON_BINLOG_LISTENER`、`LOG_LEVEL`、
   `COMPOSE_PROJECT_NAME`、`TIMEZONE`、`UPTIME_KUMA_PORT`。透传前提是该键存在于基线配置，否则告警忽略（避免“写了不生效”）。

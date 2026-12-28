@@ -30,6 +30,9 @@ TENANT="${TENANT:?必须指定 TENANT（如 ZEST/WXZJJX），它决定 tenant.ta
 # 字符集与 assemble.sh S5 对 PROJECT_DIR 的校验同源；这里还要多挡一层：TENANT 会被写进 boot.env
 [[ "${TENANT}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "TENANT 含非法字符：${TENANT}" >&2; exit 2; }
 PJ="${PROJECT_JSON:-dev}"                 # 交付时指定的租户配置名，与 boot.env 的 PROJECT_JSON 同源
+# 记一下是不是显式给的：多份 json 的租户吃默认 dev 会静默交付测试账套，下面 P0 要靠这个变量拦。
+# 写成就一行的 `[ -n "${PROJECT_JSON:-}" ] && PJ_EXPLICIT=1` 在本脚本（set -e）下会让条件不成立时直接退出
+if [ -n "${PROJECT_JSON:-}" ]; then PJ_EXPLICIT=1; else PJ_EXPLICIT=0; fi
 [[ "${PJ}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "PROJECT_JSON 含非法字符：${PJ}" >&2; exit 2; }
 ARCH="${ARCH:-x86_64}"                       # x86_64 | aarch64
 GIT_REF="${1:-${GIT_REF:-$(git rev-parse --short HEAD)}}"   # 位置参数优先，也允许环境变量覆盖（测试/手工复跑）
@@ -174,6 +177,17 @@ check_tenant_config() {
     local jf="${src}/${PJ}.json"
     [ -d "${src}" ] || die "租户目录不存在：${src}"
     [ -f "${jf}" ] || die "${src} 下没有 ${PJ}.json（交付包将指定 PROJECT_JSON=${PJ}）"
+    # 多份配置时不允许默默吃默认值：dev/prod 往往只差账套名而 host/port/user 是同一台库，
+    # 漏写 PROJECT_JSON 产出的包在客户机上 S0 的 TCP 探测与 S3 的认证级复检全部能过，
+    # 部署“成功”但连着测试账套——这条只能卡在产包第一步
+    if [ "${PJ_EXPLICIT}" != "1" ]; then
+        local cf cands="" n=0
+        for cf in "${src}"/*.json; do
+            [ -f "${cf}" ] || continue
+            cands="${cands:+${cands} }$(basename "${cf}" .json)"; n=$((n + 1))
+        done
+        [ "${n}" -le 1 ] || die "${src} 下有 ${n} 份租户配置（${cands}）而未显式指定 PROJECT_JSON：默认只会取 dev，而它与 prod 常只差账套列表（host/port 同一台库，装配期探不出差别）。请写 PROJECT_JSON=<其中之一>，确实只有一份时才省略"
+    fi
     # 报告 json 的 env 段已提供哪些业务库项：boot.env 对应项就可以留空（只查键名，不解析值）
     local k has="" short
     for k in MYAPS_DB_HOST MYAPS_DB_PORT MYAPS_DB_USER MYAPS_DB_PASSWORD MYAPS_DB_SET MYAPS_MAIN_DB; do
