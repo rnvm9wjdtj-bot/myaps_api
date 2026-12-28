@@ -1,7 +1,12 @@
 # Python
+# 注：.dockerignore 基于 Go filepath.Match，`*` **不跨 `/`**，所以 `__pycache__/` 与 `*.py[cod]`
+# 只能挡住仓库根一层，嵌套目录（apps/core/globalobjects 等）会照旧进镜像——跨层必须写 `**/`。
 __pycache__/
+**/__pycache__
 *.py[cod]
+**/*.py[cod]
 *$py.class
+**/*$py.class
 *.so
 .Python
 venv/
@@ -9,12 +14,27 @@ env/
 ENV/
 .venv/
 
-# IDE
+# IDE / 本地开发工具链（这些目录不入仓也没用，但本地工作区存在时会被 COPY . . 捎走）
 .idea/
 .vscode/
+.trae/
+.trae-html-share-packages/
+.codeartsdoer/
+.codegraph/
+.codeartsd*/
+.security/
+backup/
+.github/
+.gitea/
 *.swp
 *.swo
 *~
+
+# 本地环变量与密钥（**必须排除**：GitHub Runner 的 checkout 里根本没有 .env，所以这条一直没被用到
+# 过；一旦在开发机/准备机上直接 docker build，口令就会随镜像交到客户手里）
+.env
+.env.local
+.env.*.local
 
 # Git
 .git/
@@ -49,7 +69,13 @@ dist/
 /myaps-bootstrap-*.tar.gz
 
 # Project files with sensitive data
+# 租户配置/告警脚本由 compose 把宿主目录 bind-mount 到 /app/project_files/${PROJECT_DIR}，
+# 镜像里根本不需要它们；而只挂当前 PROJECT_DIR，所以**其他租户的配置会以可读文件的形式留在镜像里**（跨租户泄露）。
+# CI 永远碰不到这个坑（那些文件被 .gitignore 挡着，根本不在 checkout 里），所以只能靠这里兼本地构建。
 project_files/**/dev.json
+project_files/**/prod.json
+project_files/**/cache.json
+project_files/**/remind.py
 
 # Temporary files
 *.tmp
@@ -77,12 +103,14 @@ Thumbs.db
 .offline_dev/
 
 # Scripts - 只保留运行时必需文件（gunicorn.conf.py + .sql 迁移脚本 + .py 代码）
-scripts/*.bat               # 根目录 Windows 批处理
-scripts/*.ps1               # 根目录 PowerShell 脚本
-scripts/*.sh                # 根目录 shell 脚本（dev_server.sh 等，容器用 gunicorn 启动不需要）
-scripts/nssm.exe            # Windows 服务安装工具
-scripts/migrate/**/*.sh     # migrate 子目录的 shell 脚本（保留 .sql）
-scripts/deploy/*.bat        # deploy 子目录的 Windows 批处理
+# 注：.dockerignore **不支持行尾注释**，`#` 会被当成模式的一部分而使整条规则失效，
+#     所以注释必须单占一行。
+scripts/*.bat
+scripts/*.ps1
+scripts/*.sh
+scripts/nssm.exe
+scripts/migrate/**/*.sh
+scripts/deploy/*.bat
 
 # Documentation - 开发文档，不需要在容器中
 docs/

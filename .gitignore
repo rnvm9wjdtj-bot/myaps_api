@@ -88,9 +88,10 @@ tests/
 # 临时文件
 *.tmp
 
-# 环境配置文件
+# 环境配置文件（租户配置走交付包的 tenant.tar.gz，不入库）
 project_files/**/dev.json
 project_files/**/prod.json
+project_files/**/cache.json
 project_files/**/remind.py
 
 # Binlog 位置管理器文件

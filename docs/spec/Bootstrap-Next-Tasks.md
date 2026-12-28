@@ -102,7 +102,31 @@ bash scripts/bootstrap/selftest/sandbox_selftest.sh run     # 期望末尾 assem
 - 一个**真实可达的业务 MySQL**：需要真实账号、真实账套库（至少 2 个，如 `a01,a02`）、字符集 utf8mb4。S0 的 `_pf_mysql_reach` 与 S3 的 `pf_mysql_container_probe` 是两种强度（端口级 vs 认证级），必须真库才能触发。
 - 已知占用情况：`docker ps` / `docker compose ls` 先看 6379、5432、8000、3001 有没有被别的服务占——这是最可能第一次中止的点（`_pf_ports` 的"声明≠绑定"分支）。
 
-### 2.2 产真包（第一次真产）
+### 2.2 产真包
+
+app 镜像有两条来源，**优先 A**（详见 README「一、准备机产包」）：
+
+#### 路 A：拉 CI 已构建的镜像 + `SKIP_BUILD=1`（默认选这条）
+
+```bash
+cd <项目根>
+git fetch origin && git checkout <git-ref> && git status --short
+docker pull gitea.chaoge.xyz/chaoge/myaps-api:<git-ref>
+docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
+    gitea.chaoge.xyz/chaoge/myaps-api:<git-ref>        # 必须是完整 40 位 sha，且前缀 == <git-ref>
+
+TENANT=<真实租户> ARCH=x86_64 SKIP_BUILD=1 \
+    bash scripts/bootstrap/prepare/build_deliverable.sh <git-ref>
+```
+
+为什么默认走这条（都不是“省时间”这么轻）：
+
+- **版本真相由流水线盖章**。label `org.opencontainers.image.revision` 是 `actions/checkout` 时的完整 commit，不可能跟代码不符；下面那条“只能在产包前守、产完再也发现不了”的人工约束在这条路上自动成立。
+- **本地 build 会把“CI 工作区里没有”的东西封进交付包**。已实际踩过：`.env` 长期不在 `.dockerignore` 里，而 GitHub checkout 本身就没这个文件——所以 CI 产包永远不会中雷，开发机本地 build 一次就把真口令交给客户了（同类还包括各类 IDE 目录与 `__pycache__`）。
+- 实测成本：pull **7 秒** vs 本机从零构建 2~10 分钟。
+- 仍然只能在准备机本地做的事：`tenant.tar.gz`（`dev.json` 不入库不入镜像，流水线看不到）与 redis/postgres/uptime-kuma 三个公共镜像（不在 CI 里）。
+
+#### 路 B：准备机自己 build（CI 未跑 / 要验未提交的改动）
 
 ```bash
 cd <项目根>
@@ -115,7 +139,7 @@ TENANT=<真实租户>        ARCH=x86_64        bash scripts/bootstrap/prepare/b
 
 判据（全在脚本日志里）：
 
-- **先校 `git rev-parse --short HEAD` 等于你传的 ref，且工作区干净**。`build_deliverable.sh` 只把 ref 当标签用（镜像 tag + manifest `[package].git_head`），`step_build_image` 里的 `docker build .` 取的是**当前工作目录**，不会 checkout。两者不符 → `deploy_manifest.json` 的 `git_head` 就是骗人的，而镜像内没有 `.git`（`.dockerignore` 已排除），**事后无法反查**。这条只能在产包前守，产完就再也发现不了。
+- **先校 `git rev-parse --short HEAD` 等于你传的 ref，且工作区干净**。`build_deliverable.sh` 只把 ref 当标签用（镜像 tag + manifest `[package].git_head`），`step_build_image` 里的 `docker build .` 取的是**当前工作目录**，不会 checkout；【路 A】下 `SKIP_BUILD=1` 只躲开了镜像那一半，包内 `scripts/bootstrap/` 仍取自工作区，所以 `git checkout` 那步两条路都不能省。两者不符 → `deploy_manifest.json` 的 `git_head` 就是骗人的，而镜像内没有 `.git`（`.dockerignore` 已排除），**事后无法反查**。这条只能在产包前守，产完就再也发现不了。
 - 先看租户目录内容完整：`ls project_files/<TENANT>/` 必须有 `<PROJECT_JSON>.json`（boot.env 里 `PROJECT_JSON` 指向它）与 `remind.py`。缺了它**P4 依然能打出一个“看起来正常”的 `tenant.tar.gz`**（打包命令不报错），到客户机 S5/S7 才暴露——这是最坑人的失败形态（成因见 §0.1）。
 - `P3` 每个 tar 的 `_tarname` 与 manifest `[files]` 键一一对应（形如 `images/myaps-api-<ref>.tar=sha256:...`）。
 - `P5 校验和样例：images/xxx.tar=sha256:<真值>`——若显示"未写出（images/ 为空？）"说明 P3 没产成。
@@ -308,6 +332,13 @@ spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmism
 - 文件工具无法删除 >10MiB 文件：测试夹具必须 KB 级（镜像 tar 用 `docker save` 形态的元数据壳，见 selftest 的 `mk_image_tar`）。真机产包会产 GB 级文件，动手前先想清楚放哪。
 - Agent 不得自行 `git add` / `git commit`。
 
+**镜像内容侧（`.dockerignore`，2026-12-28 实测）**
+
+- `.dockerignore` **不支持行尾注释**：`scripts/*.ps1    # 说明` 会把 `#` 及以后当成模式的一部分，整条规则**静默失效**（不是报错）。历史上 L79-84 六条全这样，所以 `nssm.exe`/`*.ps1`/`*.bat` 一直在正式镜像里。注释必须单占一行。
+- `*` **不跨 `/`**：`__pycache__/` 与 `*.py[cod]` 只挡仓库根一层，嵌套的 `apps/`、`core/` 下的 `__pycache__`（实测 145 个条目）照旧进镜像；跨层得写 `**/__pycache__`。
+- **CI 绿灯不代表 `.dockerignore` 对**：被 `.gitignore` 排除的文件（`.env`、`project_files/**/prod.json`、`dev.json`、`remind.py`）根本不在 GitHub checkout 里，所以排除规则写漏了 CI 也永远不会暴露——只在开发机本地 build 时暴露。**交付镜像一律优先用 CI 产物（§2.2 路 A）**，本地 build 只当调试用。
+- 租户配置是宿主目录 bind-mount 进 `/app/project_files/${PROJECT_DIR}` 的，**只挂当前租户**；镜像里多带的其他租户配置既是死重又是跨租户泄露面。
+
 **设计侧（改动前必读）**
 
 - **执行序 ≠ spec 表格序**：`S0→S1→S2→S3→S5→S6→S4→S7→S8→S9→S10`。S6 必须先于 S4——postgres 块靠 `env_file` 插值，且 `POSTGRES_PASSWORD`/`THIS_DB_PASSWORD` 只在首次 initdb 生效，晚一步就是不可补救的口令/数据卷错配。
@@ -317,6 +348,25 @@ spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmism
 - boot.env 的键必须是 `.env.example` 的子集（S6 透传按基线存在性过滤，不在基线的告警忽略）；新增配置项先补 `.env.example`。
 - om 重建纪律：容器内只允许 `docker compose up -d --no-deps app`，禁止全量 `up -d`（会联动重建中间件）。
 - 产包传的 git ref **只是标签，不会 checkout**（细节见 §2.2）：版本溯源一旦写错不可事后发现。
+
+### 8.1 仓库内现有明文凭据（2026-12-28 扫描，待人工决策）
+
+扫的是 `git ls-files` 的 tracked 文本文件，已排除库代码误报（swagger/xlsx  bundle、`os.environ.get("ADMIN_PASSWORD")` 这种变量名）与占位值。以下四处是**真硬编码字面量**，它们不在 `.dockerignore` 管辖范围内（文件本身入库），所以必须单独处理；**它们已经随 `:master`/`:bd77a6b` 发布到镜像仓库，换文件不等于泄密结束，得轮换**：
+
+| 位置 | 内容 | 处理建议 |
+| :--- | :--- | :--- |
+| `apps/data_opt/components/kingdee_k3.py:84` | `PASSWORD = "88…88"`（8 位）——写在业务代码里的金蝶 K3 默认口令 | 改成从 `PROJECT_JSON_FILE`/环境变量读；得先确认没有部署依赖这个默认值 |
+| `project_files/WXZJJX/auth_sign.py:153` | `access_key = "2E…83"`（32 位）——**入库的租户密钥**，每个镜像都带着 | 外提到不入库的配置，并轮换 |
+| `project_files/ZONE/_keytools.ipynb:287` | 一条 517 字的畅捷通 JWT（`iss=chanjet`）连同 refresh_token 被存进 notebook 输出 | 清输出或直接 untrack（它只是调试工具，无代码引用） |
+| `apps/data_opt/utils/bomchecker.py:936` | 已注释掉但 `app_key='60…5a'` 字面量仍在源码 | 删掉 |
+
+已处理一半的：`project_files/ZONE/cache.json`。它是个 `env` 快照 dump（`THIS_DB_HOST` 的值是字符串 `'None'`，真当 `PROJECT_JSON` 用会连不上库），已加入 `.gitignore` 与 `.dockerignore`。**但文件仍被 git 跟踪**，要真正下库需你执行（我没动 index）：
+
+```bash
+git rm --cached project_files/ZONE/cache.json
+```
+
+而且 untrack 只能阻止未来入库，**历史 commit 与已发布镜像里仍读得到那份口令**，所以 `1.13.184.21:3333` 上 `MYAPS` 账户的口令必须轮换；彻底清理需要 `filter-repo` + force push，那是单独一次授权。
 
 ---
 

@@ -11,9 +11,33 @@
 
 ## 使用方法
 
-两侧分工：**准备机**产一个 tar.gz（唯一需要外网/工具链的环节），**客户机**解包后跑一条命令。
+两侧分工：**准备机**产一个 tar.gz（唯一需要工具链的环节），**客户机**解包后跑一条命令。
 
 ### 一、准备机产包
+
+app 镜像有两条来源，**优先第一条**：
+
+#### 路 A（推荐）：用 CI 已构建的镜像，准备机只负责打包
+
+`ci.yml` 的 `build-artifacts` 会把镜像推到 Gitea registry，tag 就是 commit 短 sha：
+
+```bash
+cd /path/to/myaps_api
+git fetch origin && git checkout <sha> && git status --short   # 让包内 scripts/bootstrap/ 也与该 ref 一致
+docker pull gitea.chaoge.xyz/chaoge/myaps-api:<sha>
+TENANT=ZEST ARCH=x86_64 SKIP_BUILD=1 bash scripts/bootstrap/prepare/build_deliverable.sh <sha>
+```
+
+实测成本：pull **7 秒**；对比本机从零构建的 2~10 分钟。
+
+为什么优先它，两条理由都不是“省时间”这么轻：
+
+1. **版本真相由流水线盖章**。镜像 label `org.opencontainers.image.revision` 是构建时的完整 40 位 sha，而这个 sha 来自 `actions/checkout`，不可能跟代码不符——下面 ⚠ 那条人工约束在这条路上自动成立。
+2. **本地 build 会把工作区里“CI 没有”的东西一起封进镜像并交付给客户**。已经踩过：`.env` 长期不在 `.dockerignore` 里（GitHub checkout 根本没这个文件，所以 CI 永远碰不到），在某开发机本地构建一次，交付包就带着真口令了。
+
+redis / postgres / uptime-kuma 不在 CI 里，仍取准备机本地镜像（本地已有则 P2 跳过 pull）；`tenant.tar.gz` 也**只能**在准备机本地打——`project_files/**/dev.json` 既不入库也不入镜像，流水线看不到它。
+
+#### 路 B：准备机自己 build（CI 未跑 / 要验未提交的改动时）
 
 ```bash
 cd /path/to/myaps_api
@@ -26,7 +50,7 @@ TENANT=ZEST ARCH=x86_64 DRY_RUN=1 bash scripts/bootstrap/prepare/build_deliverab
 TENANT=ZEST ARCH=x86_64        bash scripts/bootstrap/prepare/build_deliverable.sh 74f52b6
 ```
 
-⚠　**传的 ref 只是个标签，脚本不会 `checkout`**：`docker build` 的内容取自当前工作目录，而 `git_head` 直接记你传的这个值。两者不一致时，交付包与 `deploy_manifest.json` 会“诚实地”记下错误的版本号，而镜像里没 `.git`，**事后无法反查**。宁可省略位置参数（默认取 `HEAD` 短 sha）也别手写一个跟工作区对不上的 ref。
+⚠　**传的 ref 只是个标签，脚本不会 `checkout`**：`docker build` 的内容取自当前工作目录，而 `git_head` 直接记你传的这个值。两者不一致时，交付包与 `deploy_manifest.json` 会“诚实地”记下错误的版本号，而镜像里没 `.git`，**事后无法反查**。宁可省略位置参数（默认取 `HEAD` 短 sha）也别手写一个跟工作区对不上的 ref。走【路 A】时这个风险只残留在 `scripts/bootstrap/` 那一半（包内脚本取自工作区），所以 `git checkout` 那步别省。
 
 产物：`dist/myaps-bootstrap-<ver>-<TENANT>-<ARCH>.tar.gz`，内含 `inbox/`（images/*.tar + tenant.tar.gz + boot.env + manifest.in）与同版本的 `scripts/bootstrap/`。
 
@@ -37,13 +61,13 @@ TENANT=ZEST ARCH=x86_64        bash scripts/bootstrap/prepare/build_deliverable.
 | 位置参数 / `GIT_REF` | `git rev-parse --short HEAD` | **仅作镜像 tag 与 manifest 的 `git_head`，不会 checkout**；构建内容 = 当前工作目录。位置参数优先 |
 | `VER` | =`GIT_REF` | 交付包版本号（进 manifest `[package].ver` 与包名） |
 | `OUT_DIR` | `<项目根>/dist` | 产出目录；`inbox/` 与最终 tar.gz 都落在它下面 |
-| `SKIP_BUILD` | `0` | `1`=复用本机已构建镜像，只重出 tar（换租户/改 boot.env 时用） |
+| `SKIP_BUILD` | `0` | `1`=不构建，复用本机已有镜像（**【路 A】靠它**；换租户/改 boot.env 时也用它） |
 | `WITH_KUMA` | `1` | `0`=不投 uptime-kuma 镜像（省 ~200MB），装配器据此跳过该服务 |
 | `DRY_RUN` | `0` | `1`=只打印命令、不写任何文件 |
 | `APP_IMAGE_REPO` / `REDIS_IMAGE` / `POSTGRES_IMAGE` / `KUMA_IMAGE` / `HOST_OS` | 见脚本头 | **改动必须同步 `docker-compose.yml`**，否则 S0 `_pf_image_names` 直接中止 |
 | `DOCKER_BUILD_ARGS` | 空 | 追加给 `docker build` 的参数，用于切换国内源（见下） |
 
-**墙内准备机必读**：`Dockerfile` 的 `USE_ALIYUN_MIRROR` 和 `PIP_EXTRA_ARGS` 默认关（保持官方源行为），而实测直连 `deb.debian.org` 会大量 `Ign:` 重试直到 `Unable to connect` 退出码 100，`files.pythonhosted.org` 则直接读超时。所以国内准备机要显式传：
+**墙内准备机必读（只关【路 B】）**：`Dockerfile` 的 `USE_ALIYUN_MIRROR` 和 `PIP_EXTRA_ARGS` 默认关（保持官方源行为，CI runner 在海外不需要开），而实测直连 `deb.debian.org` 会大量 `Ign:` 重试直到 `Unable to connect` 退出码 100，`files.pythonhosted.org` 则直接读超时。所以国内机器自己 build 时要显式传：
 
 ```bash
 TENANT=ZEST ARCH=x86_64 \
