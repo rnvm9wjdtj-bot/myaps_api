@@ -11,7 +11,7 @@ git_head=74f52b6
 
 [target]
 # arch: x86_64 | aarch64 —— 容器化后唯一的强绑定项
-# host_os: linux | windows —— 决定是否叠加 docker-compose.windows.yml
+# host_os: 固定 linux —— 本装配器只支持 Linux Docker（S0 与 daemon 的 Server.Os 交叉比对）
 arch=x86_64
 host_os=linux
 
@@ -31,9 +31,8 @@ images/postgres-16-alpine.tar=sha256:0000000000000000000000000000000000000000000
 tenant.tar.gz=sha256:0000000000000000000000000000000000000000000000000000000000000000
 # 宿主骨架（inbox/host-skel/）：客户机为裸机（无仓库工作副本）时由装配器 S1 补齐到部署根
 # （docker-compose.yml / .env.example / 建表脚本；现场已有同名文件时不覆盖；未登记的骨架 S1 不补）
-# HOST_OS=windows 的包会多一条 host-skel/docker-compose.windows.yml（仓库有该文件时 P4.5 才带）
-# 清单是五处同源，改一处要改五处（另四处：build_deliverable.sh 的 HOST_SKEL_FILES、
-# lib/preflight.sh 的 _pf_host_files、selftest/sandbox_selftest.sh 的 sha 回填循环、assemble.ps1 的 $HostRequired）
+# 清单是四处同源，改一处要改四处（另三处：build_deliverable.sh 的 HOST_SKEL_FILES、
+# lib/preflight.sh 的 _pf_host_files、selftest/sandbox_selftest.sh 的 sha 回填循环）
 host-skel/docker-compose.yml=sha256:0000000000000000000000000000000000000000000000000000000000000000
 host-skel/.env.example=sha256:0000000000000000000000000000000000000000000000000000000000000000
 host-skel/scripts/migrate/staging/setup_staging_tables.sh=sha256:0000000000000000000000000000000000000000000000000000000000000000

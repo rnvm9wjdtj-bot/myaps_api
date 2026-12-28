@@ -30,7 +30,6 @@ docs/spec/First-Deploy-Bootstrap-Spec.md
 docs/spec/Bootstrap-Next-Tasks.md
 scripts/bootstrap/README.md
 scripts/bootstrap/assemble.sh
-scripts/bootstrap/assemble.ps1             # 仍是桩，故意保留
 scripts/bootstrap/inbox.example/boot.env
 scripts/bootstrap/inbox.example/manifest.in
 scripts/bootstrap/lib/preflight.sh
@@ -257,7 +256,7 @@ cat /opt/myaps_api/storage/.first_boot && rm -f /opt/myaps_api/storage/.first_bo
 7. **S5 的 `compileall` 用宿主 `python3` 代替镜像内 python**，版本可能与镜像不一致 → 租户脚本的语法校验结果不可信。
 8. **`docker image inspect` 的 `{{.Id}}` 写死**假 sha256，`deploy_manifest.json` 里的 `image_id` 从未验证过真值格式（128 位 hex）。
 9. **端口可被 `PF_REDIS_BIND` / `PF_PG_BIND` 覆盖**（沙箱必需），真机上必须走默认 6379/5432，此时"boot.env 声明端口 ≠ 容器实际绑定"才第一次有机会触发（`portmismatch` 模式只测了 S0 判定，没测真绑定）。
-10. **`docker info` 恒返回 `Server.Os=linux` / `Architecture=x86_64`**，S2 的分支与 Windows override 路径在沙箱里不可达（与 §7 的 B6 后置一致，暂不处理）。
+10. **`docker info` 默认恒返回 `Server.Os=linux` / `Architecture=x86_64`**（可用 `BS_SERVER_OS` / `BS_SERVER_VENDOR` 覆盖）；S2 已无 OS 分支（固定 Linux host 网络），非 Linux daemon 路径由 `osmismatch`（`BS_SERVER_OS=windows`）覆盖，不再是不可达分支。
 11. **沙箱跑在完整开发机上，所以宿主侧的 `tar` / `sha256sum` / `base64` / `df` / `awk` / `dd` 仍是被依赖的**——它们的存在性从未在纯净系统上验证过。→ 待办：真机首跑前按 §2.1 的命令先校一遍（S0 本身不会告诉你“缺 sha256sum”，而是在 `_pf_checksums` 里报一个看起来像摘要不符的错）。
 
 > 改桩纪律：任何新桩分支都必须**只用 KB 级数据**，别在仓库里留下删不掉的大文件。
@@ -318,13 +317,12 @@ journalctl -u myaps-bootstrap.service -f
 
 ---
 
-## 6. T5：三条只能在真机过的验收断言
+## 6. T5：两条只能在真机过的验收断言
 
-spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmismatch` 覆盖，剩下三条：
+spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmismatch` 覆盖，剩下两条：
 
 2. **拔网线**：`assemble.sh` 全程零外部网络。重点看 compose 会不会试图联网拉镜像（镜像名与 manifest 不一致时它**会** pull，这正是要抓的故障）。取证：`docker events` 或 S0 的 `✓` 序列里没有任何 pull 尝试。
 3. **om 升级闭环（G4）**：首次部署完成后，立刻在 om 页用镜像 tar 执行一次升级并成功回到 healthy。这条同时验证 S10 的挂载前提检查（`/app/.env`、`/app/docker-compose.yml`、`/var/run/docker.sock` 三条按**挂载目标**判定）是否真的成立。
-5. （若将来做 B6 才有）Windows 侧浏览器能打 `http://<ip>:8000/docs`，不止 `compose ps` 为 Up。
 
 补充人工验收三步（README「三、产物与验收」）：浏览器开 `http://<本机IP>:8000/monitor/om.html` → om 页"当前镜像"与 `deploy_manifest.json` 一致 → 校对监控表数量与 `TRUNON_SCHEDULER`（默认关，验收后再开）。
 
@@ -335,10 +333,9 @@ spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmism
 | 项 | 处理 |
 | :--- | :--- |
 | **arm64 / aarch64 实机产包与部署** | 按本批指示排除。代码里的 `ARCH=aarch64` → `linux/arm64` 分支（buildx + `_assert_platform`）**保留不删**，它不产生维护成本，删了反而要重写；只是不列入待办，也**不要向客户交付 arm 包** |
-| **B6 Windows**（`docker-compose.windows.yml` + `assemble.ps1`） | 后置。现状：`docker-compose.windows.yml` **文件不存在**，`assemble.ps1` 的 S1–S10 仍是注释 + `Stop-Step` 抛出（已按“Windows 裸机也没 git”补上 host-skel 判定与 override 回退，见 §9 本轮行）。**spec §13 排序理由 2 的禁令仍然有效**：未做 B6 不得把 Linux 装配器卖给 Windows 客户（故障形态"容器全 Up 但页面打不开"最难自查）——现在这条不再只靠纪律：`_pf_target_os` 在 S0 就比 `manifest [target].host_os` 与 daemon `Server.Os`，错配直接中止 |
+| **B6 Windows**（原 `docker-compose.windows.yml` + `assemble.ps1`） | 已取消：Windows 情形已整体移除，只支持 Linux Docker。`assemble.ps1` 与 `selftest/ps1_skel_selftest.ps1` 已删，`docker-compose.windows.yml` override 与 `HOST_OS` 参数已删，manifest `[target].host_os` 固定 `linux`；`_pf_target_os` 只允许 `linux`（非 linux 包/daemon 在 S0 直接中止，沙箱 `osmismatch` 守这条） |
 | B7 激活码（P1） | 需另立项目，见 spec §15 |
 | B8/B9（P2） | 触发条件未到（发布频次/hotfix/客户数），见 spec §13 排序理由 3 |
-| `pf_mysql_container_probe` 的 Windows 分支 | 随 B6 一起 |
 
 ---
 
@@ -385,10 +382,7 @@ spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmism
 - om 重建纪律：容器内只允许 `docker compose up -d --no-deps app`，禁止全量 `up -d`（会联动重建中间件）。
 - 产包传的 git ref **只是标签，不会 checkout**（细节见 §2.2）：版本溯源一旦写错不可事后发现。
 - **裸机能不能补的判据是“manifest 登记”，不是“盘上有同名文件”**：S1 的 `_materialize_host_skel` 只遍历 manifest `[files]` 里登记过的 `host-skel/` 条目，所以 `_pf_host_files` 如果只判 `inbox/host-skel/` 下文件存在，包就会在“骨架齐全但 P5 未回填”的情形下一路 warn 到 rc=0，而部署根始终缺 `docker-compose.yml`（compose 自身要挂进 app 容器供 om 页回读）——S10 又把 inbox 改名成 `inbox.done-*`，骨架那份也找不回来。现已改为：**部署根缺 + （包内无该件 或 未登记）→ S0 fail**（两种成因文案不同），沙箱 `skelunreg` 模式守这条。同 §8 上一条判据：会报绿的静默降级必须在生成侧或 S0 硬失败。
-- **`_pf_windows` 的 compose 预检固定带 `--project-directory "${APP_ROOT}"`**：compose 默认拿第一个 `-f` 所在目录当 base dir，裸机时那是 `inbox/host-skel`，`env_file: .env` 会被解成 `inbox/host-skel/.env` 而凭空多一种失败形状；补上该参数后 S0 的解析基准与 S1 补齐后真正 `up` 时一致。注意这条只做到参数级：本机无 Compose V2 插件、Linux 沙箱的 `_server_os` 也不是 windows，所以 windows 分支仍属 B6 未经实机验证（`env_file: - .env` 无 `required: false`，首次部署 S0 时 `.env` 尚未生成，这个先有性问题本轮未动）。
-- **宿主骨架清单是五处同源**：`build_deliverable.sh` 的 `HOST_SKEL_FILES` 数组（P0 断源 + P4.5 打包 + P5 登记）、`inbox.example/manifest.in` 的 `host-skel/` 条目、`lib/preflight.sh` 里 `_pf_host_files` 的 `required` 清单、`selftest/sandbox_selftest.sh` 里 baremetal/skelunreg 的 sha 回填循环（兼 baremetal 断言的比对清单）、`assemble.ps1` 的 `$HostRequired`（Windows 裸机同一套前提）。新增一个宿主依赖文件漏改任一处的后果：包里有但不登记（S0 中止）、登记了但没打包（S0 报“manifest 登记了但 inbox 里不存在”）、只改 bash 侧没改 ps1 侧（Windows 裸机照旧假设客户机有仓库）、或沙箱测不到它。
-- **PowerShell 把中文弯引号当字符串定界符**：在双引号串里写 `“跑绿却缺件”` 会让解析器在 `“` 处提前结束字符串，报 `Unexpected token …`（本轮首次在容器里跑 `assemble.ps1` 就是这么挂的）。ps1 的字符串里要引用概念一律用 `「」`；bash 侧没这个毛病，所以同一句文案从 sh 拷到 ps1 时必须换引号。
-- **PowerShell 函数调用里逗号是数组运算符不是参数分隔符**：`Ok($cond, '描述')` 会把整个 `(cond, '描述')` 当**一个**数组塞给第一个参数，于是 `$desc` 永远为空——断言输出只剩一个 `❌` / `✓` 而看不出是哪条、测了什么。本轮自建的 22 条断言头一遍就是这么跑的（看起来“全失败”其实根本没读到 desc）。写法必为 `Ok (<cond>) '<desc>'`（空格分隔），最好用 `param()` 具名参数声明。
+- **宿主骨架清单是四处同源**：`build_deliverable.sh` 的 `HOST_SKEL_FILES` 数组（P0 断源 + P4.5 打包 + P5 登记）、`inbox.example/manifest.in` 的 `host-skel/` 条目、`lib/preflight.sh` 里 `_pf_host_files` 的 `required` 清单、`selftest/sandbox_selftest.sh` 里 baremetal/skelunreg 的 sha 回填循环（兼 baremetal 断言的比对清单）。新增一个宿主依赖文件漏改任一处的后果：包里有但不登记（S0 中止）、登记了但没打包（S0 报“manifest 登记了但 inbox 里不存在”）、或沙箱测不到它。
 
 ### 8.1 仓库内现有明文凭据（2026-12-28 扫描，待人工决策）
 
@@ -409,13 +403,6 @@ spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmism
 
 ---
 
-### 8.2 pwsh 容器夹具的两个环境坑
-
-- 把 `scripts/bootstrap` 单独挂成 `/w` 时，`assemble.ps1` 推导 `AppRoot` 会上溯三级：`/w` → `/` → **空串**，`Split-Path -Parent ""` 直接抛 `Cannot bind argument to parameter 'Path'`（表面看像是点源失败，其实是被测脚本的路径推导撞上了容器挂载布局）。跑 ps1 自检要**挂仓库根**（`-v $PWD:/w:ro`）。
-- “只加载函数”的守卫（`MYAPS_PS1_LIB_ONLY`）必须放在**函数定义之后、执行流之前**——放在文件最前面会连函数一起挡掉（实测：自检报“未导出函数”）。上层脚本取自身目录优先用 `$PSScriptRoot`（本轮实测点源时它可靠）；旧写法 `$MyInvocation.MyCommand.Path` 只当兼容分支留着，它在被点源时不保证有值（本轮没能单独构造出那个场景，所以这句算写法约定而不是实测结论）。
-
----
-
 ## 9. 实测记录（做完就填，别另开文件）
 
 | 任务 | 日期 | 机器/OS | 结果 | 失败原文位置 |
@@ -433,6 +420,7 @@ spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmism
 | ↳ 产包侧落盘 + 边界单测（方案 C） | 同上 | 同上（容器内夹具：`main "$@"` 打桩成 `:` 后 source，`TENANT=ZEST OUT_DIR=/fixture/dist GIT_REF=testref` 真写文件） | ✅ P0 报「宿主骨架源文件齐全：…（4 个）」，P4.5 打包 4 文件 → `inbox/host-skel/`，`manifest.in` 写出 4 条 `host-skel/...=sha256:<真值>`（复算一致）、骨架与源逐字节一致、`boot.env` 身份字段 `PROJECT_DIR=ZEST`/`PROJECT_JSON=dev`；删源 `docker-compose.yml` 后 `check_host_skel_src` rc=1 中止（原文 `宿主骨架源文件不存在：/fixture/docker-compose.yml（裸机客户机装配依赖它补齐）`）。`_materialize_host_skel` 边界单测：现场 `docker-compose.yml` 不被覆盖、缺失的 `.env.example` 从骨架补齐、manifest 里 `host-skel/../../evil` 与 `host-skel//tmp/evil2` 两条均告警「跳过」且不落盘（`/tmp/evil2` 不存在、穿越源未被改动）。`bash -n` 四脚本全过 | — |
 | G1/G3 修复（方案 C 复查后） | 2026-12-28 | 本开发机 Ubuntu 24.04（沙箱可原生跑，无需容器；awk 对照用 gawk/mawk/busybox 三家） | ✅ **G1**：`_pf_host_files` 的“能补”判据从“包内有文件”改为“已登记 manifest `[files]` + 包内确有其件”（grep 用 `-Fxc` 整行匹配，实测 `host-skel/docker-compose.yml` 不会被 `host-skel/docker-compose.windows.yml` 吃掉），两种成因文案分开；新增沙箱模式 `skelunreg`（删掉 `host-skel/docker-compose.yml=` 那行）实测：修前该包 rc=0、S1 只补 3 件、跑完 inbox 改名后部署根永远没有 compose；修后原文 `宿主文件缺失：部署根没有 docker-compose.yml，包内 inbox/host-skel/docker-compose.yml 在位但未登记进 manifest [files]——S1 只补登记过的条目…` → `S0 preflight 未通过，已中止（无任何副作用）`、`assemble rc=1`，5 条断言全 ✓（部署根未被写、无 `.env`、inbox 未改名）。**G3**：`_pf_windows` 的 config 调用改为 `docker compose --project-directory "${APP_ROOT}" -f … -f … config`，桩 docker 记录参数实测得到 `compose --project-directory <root> -f <root>/inbox/host-skel/docker-compose.yml -f <root>/inbox/host-skel/docker-compose.windows.yml config`（仅参数级：本机无 Compose V2 插件，windows 分支整体仍是 B6 未实机验证）。**回归**：17 模式全绿（`run`…`setmismatch`/`baremetal`/`skelunreg`），`❌` 计数全 0，各模式 `assemble rc=` 与上轮逐项一致（放行 0：`run`/`plan`/`omwarn`/`jsonenv`/`baremetal`，`idempotent`/`pwkeep` 两遍 0，`rerun` 0→1；拦截 1：`portmismatch`/`authfail`/`badpy`/`s9db`/`s9app`/`nosource`/`pwplaceholder`/`setmismatch`/`skelunreg`）；`bash -n` 四脚本全过。本次未改产包侧与 `assemble.sh`（仅 preflight.sh + selftest + 文档） | — |
 | Windows 裸机加固（默认客户机没 git） | 2026-12-28 | 本开发机 Ubuntu 24.04（bash 侧原生跑；ps1 侧用容器 `mcr.microsoft.com/powershell:7.4-alpine-3.20`，digest `c2bee73a…`） | ✅ **ps1 侧**：`assemble.ps1` 新增 `Get-ManifestFileKey`/`Test-HostSkeleton`/`Resolve-HostSkeleton`/`Resolve-ComposeOverride` 四个函数与 `$HostRequired` 清单，S0 接入只读判定与 override 回退（现场优先、缺则 `inbox/host-skel`），前提文案从“只有 Docker + git”改为“只需 Docker”。`selftest/ps1_skel_selftest.ps1` 在容器内真跑 **22 条断言全 ✓**：裸机判为待补齐 4 项且判定不写盘、有仓库副本时只算 3 项、骨架未登记→文案含「未登记进 manifest」、包内无骨架→文案含「旧包需客户机备有仓库工作副本」、补齐 3 件含嵌套目录、现场 `onsite:` 文件不被覆盖、`host-skel/../../evil_parent` 与 `host-skel//tmp/evil_abs` 两键均跳过且部署根外无落盘、override 三级回退。端到端又用一个带 `docker` 桩的夹具目录跑 `assemble.ps1 -Plan`：输出 `✓ 宿主仓库文件 4 项缺失，S1 将从 inbox/host-skel 补齐…` + `· override：/fix/inbox/host-skel/docker-compose.windows.yml` 后停在 `Stop-Step 'S0'`（`ps1 rc=1`，部署根仍只有 `bin/inbox/scripts`）——写操作依旧被拦；删掉包里 `docker-compose.windows.yml` → `缺少 docker-compose.windows.yml（部署根与 inbox/host-skel/ 都没有）`；删 manifest 那行登记 → 同样中止。**bash 侧**：新增 `_pf_target_os`（插在 `_pf_arch_match` 后）+ 沙箱模式 `osmismatch`（桩支持 `BS_SERVER_OS`），实测 `✗ 交付包目标系统 host_os=linux 与 docker daemon 的 Server.Os=windows 不一致…` → `S0 中止于 _pf_target_os（前面 2 项已通过）`、`assemble rc=1`、零副作用（未生成 `.env`、inbox 未改名）；`BS_SERVER_VENDOR="Docker Desktop" run` 得到 `! daemon 跑在 Docker Desktop…` 告警且 `rc=0`；`run` 正常路径输出 `✓ 目标系统匹配：host_os=linux = Server.Os=linux`。**回归**：18 模式全绿（新增 `osmismatch`），`❌` 计数全 0，各模式 `assemble rc=` 与上轮逐项一致（放行 0：`run`/`plan`/`omwarn`/`jsonenv`/`baremetal`；`idempotent`/`pwkeep` 两遍 0；`rerun` 0→1；拦截 1：`portmismatch`/`authfail`/`badpy`/`s9db`/`s9app`/`nosource`/`pwplaceholder`/`setmismatch`/`skelunreg`/`osmismatch`）；`bash -n` 全过。未验：真 Windows 主机上的 pwsh（盘符路径/权限/编码）、`Resolve-HostSkeleton` 尚未被 S1 调用（写操作阶段仍未实现）、`docker compose config` 仍无真插件可用 | — |
+| 移除 Windows 情形（仅保留 Linux + Docker） | 2026-12-28 | 本开发机 Ubuntu 24.04（`sandbox_selftest.sh`，桩 docker） | ✅ 删除 `assemble.ps1` 与 `selftest/ps1_skel_selftest.ps1`；`_pf_target_os` 改 Linux-only（`want` 非 linux 或 `got` 非 linux 均直接中止），删除 `_pf_windows` 与 windows 分支/早退（上一行 G3 的 `--project-directory` 修复随 `_pf_windows` 一并移除）；`assemble.sh` S2 固定 `HOST_OS=linux`、`OVERRIDES=-f docker-compose.yml`、中间件地址 `localhost`；`build_deliverable.sh` 删 `HOST_OS` 参数与 `docker-compose.windows.yml` 打包/校验条件，manifest 固定 `host_os=linux`；`osmismatch` 语义改为非 Linux daemon 拦截（`BS_SERVER_OS=windows`），断言 `Server.Os=windows 不被支持`（原文「✗ docker daemon 的 Server.Os=windows 不被支持——本装配器只支持 Linux Docker 场景（Linux 包在 Windows 容器下 host 网络与挂载路径都不成立）」）+ `S0 中止于 _pf_target_os` + 零副作用，4 条断言全 ✓、`assemble rc=1`。**回归**：`bash -n` 四脚本全过；18 模式全绿 `❌` 计数全 0，各模式 `assemble rc=` 与上轮逐项一致（放行 0：`run`/`plan`/`omwarn`/`jsonenv`/`baremetal`；`idempotent`/`pwkeep` 两遍 0；`rerun` 0→1；拦截 1：`portmismatch`/`authfail`/`badpy`/`s9db`/`s9app`/`nosource`/`pwplaceholder`/`setmismatch`/`skelunreg`/`osmismatch`）。取证：`run` 输出 `✓ 目标系统匹配：Linux Docker（host_os=linux，Server.Os=linux）`、`S2 Server.Os=linux → HOST_OS=linux，中间件地址=localhost/localhost，compose 参数：-f docker-compose.yml`，`deploy_manifest.json` 为 `"host_os": "linux"` / `"network_mode": "host"`；`BS_SERVER_VENDOR="Docker Desktop" run` 仍出告警且 `rc=0`。上一行 Windows 裸机加固随本轮整体移除 | — |
 | T1 真机首跑 | | | | |
 | T2 桩收紧（逐条） | | | | |
 | T3 B4 om 识别 | | | | |

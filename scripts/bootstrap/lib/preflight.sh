@@ -312,7 +312,7 @@ _listening_ports() {
 
 # ---- 已实现 ----
 #   宿主文件 / docker 可用性 / 架构匹配 / sha256 完整性 / 镜像名一致性 / 端口占用 / MySQL 可达 /
-#   资源余量 / 权限可写性 / Windows 专项 / om 交接前提
+#   资源余量 / 权限可写性 / om 交接前提
 #   辅助入口：pf_mysql_container_probe（S3 后的认证级复检）、om_handoff_probe（S9/S10 后端视角对账）
 
 # 容器名从 compose 的 app 服务块 container_name 取（默认 myaps_api，下划线）
@@ -443,31 +443,33 @@ _pf_checksums() {
     _pf_ok "完整性校验完成（${n_ok} 个通过，${n_warn} 条告警）"
 }
 
-# ---- 断言：交付包目标系统 与 docker daemon 实际系统 一致 ----
-# 裸机客户机没有仓库工作副本，也就没有“换一份脚本重跑”的第二条路：包装错机器只能在这里停。
-# 最阴的一种是 host_os=linux 的包放到 Windows 容器 daemon 上：Linux 路径不叠加 override，
-# network_mode: host 在 Windows 下静默无效 → 容器全 Up 但页面打不开（spec §13 B6 禁令的故障形态）
+# ---- 断言：本装配器只支持 Linux Docker（包侧 host_os 与 daemon Server.Os 都必须是 linux）----
+# 裸机客户机没有仓库工作副本，也就没有“换一份脚本重跑”的第二条路：装错机器只能在这里停。
+# Windows Docker 没有 host 网络语义（network_mode: host 静默无效），host 网络与 Linux 挂载路径都不成立，
+# 本装配器只保留 Linux + Docker 场景，非 Linux 包/daemon 在 S0 直接中止
 _pf_target_os() {
     local want got vend
     want="$(_manifest_get target host_os | tr '[:upper:]' '[:lower:]')"
     if [ -z "${want}" ]; then
-        _pf_warn "manifest [target].host_os 未声明，跳过目标系统匹配断言（产包侧由 HOST_OS 写入）"
-        return 0
+        _pf_warn "manifest [target].host_os 未声明（旧包/手写包），跳过包侧系统声明检查（本装配器只支持 Linux Docker）"
+    elif [ "${want}" != "linux" ]; then
+        _pf_fail "交付包目标系统 host_os=${want} 不被支持——本装配器只支持 Linux Docker（Windows Docker 不支持 host 网络）"
+        return $?
     fi
     got="$(_server_os)"
     if [ -z "${got}" ] || [ "${got}" = "unknown" ]; then
-        _pf_warn "docker info 没报出 Server.Os，跳过目标系统匹配断言（host_os=${want}）"
+        _pf_warn "docker info 没报出 Server.Os，跳过 daemon 系统匹配断言（host_os=${want:-未声明}）"
         return 0
     fi
-    if [ "${want}" != "${got}" ]; then
-        _pf_fail "交付包目标系统 host_os=${want} 与 docker daemon 的 Server.Os=${got} 不一致——这包不是给这台机器产的。Windows 客户机得走 assemble.ps1 + docker-compose.windows.yml（spec §6.1），Linux 包在 Windows 容器下 host 网络与挂载路径都不成立"
+    if [ "${got}" != "linux" ]; then
+        _pf_fail "docker daemon 的 Server.Os=${got} 不被支持——本装配器只支持 Linux Docker 场景（Linux 包在 Windows 容器下 host 网络与挂载路径都不成立）"
         return $?
     fi
-    _pf_ok "目标系统匹配：host_os=${want} = Server.Os=${got}"
-    # Docker Desktop 跑 Linux 容器时 Server.Os 也是 linux，host 网络同样不等价，只能从 daemon 厂商串给提示
+    _pf_ok "目标系统匹配：Linux Docker（host_os=${want:-未声明}，Server.Os=${got}）"
+    # Docker Desktop 跑 Linux 容器时 Server.Os 也是 linux，虚拟化网络下 host 网络同样不等价，只能从 daemon 厂商串给提示
     vend="$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)"
     case "${vend}" in
-        *"Docker Desktop"*) _pf_warn "daemon 跑在 Docker Desktop（${vend}）：Windows/macOS 宿主上 network_mode: host 不等价，8000 端口可达性必须实测" ;;
+        *"Docker Desktop"*) _pf_warn "daemon 跑在 Docker Desktop（${vend}）：虚拟化网络下 network_mode: host 不等价，8000 端口可达性必须实测" ;;
     esac
     return 0
 }
@@ -490,7 +492,7 @@ _pf_host_files() {
         if [ -f "${APP_ROOT}/${rel}" ]; then
             continue
         fi
-        # -x 整行匹配，避免 docker-compose.yml 被 docker-compose.windows.yml 那行吃掉
+        # -x 整行匹配，避免 docker-compose.yml 被同前缀的更长键名（如 docker-compose.old.yml）吃掉
         if [ -f "${HOST_SKEL_DIR}/${rel}" ] \
             && printf '%s\n' "${registered}" | grep -Fxc "host-skel/${rel}" >/dev/null 2>&1; then
             missing="${missing} ${rel}"; n=$((n + 1)); continue
@@ -577,14 +579,13 @@ _pf_image_names() {
 # ---- 断言：外部业务库 MySQL（MYAPS_DB_*）可达，从容器网络视角而非宿主视角（spec §7）----
 # 注意区分：MYAPS_DB_* = 客户侧外部业务库（多账套），预检必预；
 #           THIS_DB_* = 本项目自起的 PostgreSQL 容器，S4 前根本不存在，不得在此探测。
-# Linux host 网络：容器与宿主同一 netns，主机探测即容器视角，有效
-# Windows 容器：host 网络不生效，主机探测会假通过 → 必须转容器内复检
+# 本装配器只支持 Linux host 网络：容器与宿主同一 netns，主机探测即容器视角，有效
 _pf_mysql_reach() {
     if [ ! -f "${BOOT_ENV}" ]; then
         _pf_warn "未找到 ${BOOT_ENV}：无法预检业务库连接（S6 渲染 .env 时会再验）"; return 0
     fi
 
-    local host port dbset maindb server_os dbpw
+    local host port dbset maindb dbpw
     _tenant_json_prepare || true
     host="$(    _boot_get MYAPS_DB_HOST || true)"
     port="$(    _boot_get MYAPS_DB_PORT || true)"
@@ -641,8 +642,7 @@ _pf_mysql_reach() {
         _pf_warn "账套配置取自租户 json，壳侧不解析值，故未做“主账套∈账套集”预检"
     fi
 
-    server_os="$(_server_os)"
-    # boot.env 填了地址才探；留空时 host 不在壳侧解析（交给容器内 python 合并），跳过探测
+    # boot.env 填了地址才探；留空时 host 不在壳侧解析（交给容器内 python 合并） ，跳过探测
     if [ -n "${host}" ] && [ -n "${port}" ]; then
         if ! _tcp_probe "${host}" "${port}" 3; then
             local hint=""
@@ -655,10 +655,6 @@ _pf_mysql_reach() {
         _pf_ok "业务库端口可达：${host}:${port}"
     fi
 
-    if [ "${server_os}" = "windows" ]; then
-        _pf_warn "Windows 容器下 host 网络不生效，上述结果只代表宿主视角——必须在 S3 后用 pf_mysql_container_probe 复检（spec §6.1 #1/#2）"
-        return 0
-    fi
     _pf_warn "口令与账套库存在性尚未验证（需 app 镜像，S3 后由 pf_mysql_container_probe 做认证级复检）"
 }
 
@@ -668,7 +664,7 @@ _pf_mysql_reach() {
 _PF_DB_EFF_HOST=""; _PF_DB_EFF_PORT=""; _PF_DB_EFF_ACCOUNTS=""; _PF_DB_EFF_MAIN=""
 
 # 用法：pf_mysql_container_probe "<已 load 的 app 镜像名>"
-# 返回：0 通过 / 2 失败 / 3 条件不足（镜像未 load 或 Windows 下不适用）
+# 返回：0 通过 / 2 失败 / 3 条件不足（镜像未 load 或前置条件不足）
 pf_mysql_container_probe() {
     local img="${1:-}"
     [ -n "${img}" ] || return 3
@@ -702,13 +698,6 @@ pf_mysql_container_probe() {
     # 得说清探的是哪份文件：重跑时 .env 已存在，探的是 .env 现值而不是 boot.env，
     # 不写这行，S3 的失败会被当成“boot.env 写错”去改，而真因是两边不一致
     _pf_warn "容器复检取值来源：${srcfile}（该文件里留空/缺失的键由租户 json 兜底）"
-
-    if [ "$(_server_os)" = "windows" ]; then
-        # TODO §6.1：Windows 需 --network nat + host.docker.internal，且验证 File sharing
-        _pf_warn "Windows 容器级复检未实现（P0.5）：此项不得当作已检"
-        rm -f "${envf}" 2>/dev/null || true
-        return 3
-    fi
 
     local probe_out=""
     probe_out="$(docker run --rm -i --network host --env-file "${envf}" ${jmnt[@]+"${jmnt[@]}"} --entrypoint python "${img}" - <<'PY'
@@ -820,9 +809,6 @@ PY
 _PF_REDIS_BIND="${PF_REDIS_BIND:-6379}"
 _PF_PG_BIND="${PF_PG_BIND:-5432}"
 _pf_ports() {
-    if [ "$(_server_os)" = "windows" ]; then
-        _pf_warn "Windows 容器为 bridge 网络，宿主端口与应用监听不等价，本项由 assemble.ps1 处理"; return 0
-    fi
     local listening; listening="$( _listening_ports || true )"
     [ -n "${listening}" ] || { _pf_warn "取不到宿主机 LISTEN 端口（/proc/net/tcp 不可读且无 ss/netstat），跳过端口断言"; return 0; }
 
@@ -931,43 +917,7 @@ _pf_permission() {
     _pf_ok "权限检查完成"
 }
 
-# ---- 断言：Windows 专项（仅当 daemon 跑的是 Windows 容器；Linux 上直接跳过）----
-_pf_windows() {
-    if [ "$(_server_os)" != "windows" ]; then
-        _pf_ok "非 Windows 容器环境，跳过 §6.1 专项（由 assemble.ps1 承担）"
-        return 0
-    fi
 
-    local override="${APP_ROOT}/docker-compose.windows.yml"
-    if [ ! -f "${override}" ] && [ -f "${HOST_SKEL_DIR}/docker-compose.windows.yml" ]; then
-        override="${HOST_SKEL_DIR}/docker-compose.windows.yml"
-    fi
-    [ -f "${override}" ] || { _pf_fail "Server.Os=windows 但缺少 ${override}（不补 override 的话 host 网络不生效，端口不通）"; return $?; }
-
-    local cfg err=""
-    # --project-directory 必须给：裸机时 -f 指向 inbox/host-skel，compose 默认拿第一个 -f 所在目录当 base dir，
-    # env_file 与相对挂载会去解 inbox/host-skel/.env 而凭空多一种失败；S1 补齐后实际跑的是部署根为 base dir
-    cfg="$(docker compose --project-directory "${APP_ROOT}" -f "${COMPOSE_FILE}" -f "${override}" config 2>"${STORAGE_DIR:-/tmp}/.composecfg.err")" || err="present"
-    if [ -n "${err}" ]; then
-        _pf_fail "compose 合并校验失败：$(head -3 "${STORAGE_DIR:-/tmp}/.composecfg.err" | tr '\n' ' ')"
-        rm -f "${STORAGE_DIR:-/tmp}/.composecfg.err" 2>/dev/null || true
-        return $?
-    fi
-    rm -f "${STORAGE_DIR:-/tmp}/.composecfg.err" 2>/dev/null || true
-    _pf_ok "override 合并后 compose config 有效"
-
-    # override 的目的就是去掉 host 网络 + 显式发布端口，这里验证它真的做到了
-    if printf '%s' "${cfg}" | awk '/^  app:/{f=1;next} f && /^  [A-Za-z0-9_.-]+:/{f=0} f && /network_mode: host/{found=1} END{exit !found}'; then
-        _pf_fail "合并结果里 app 仍是 network_mode: host——Windows 下该写法不生效，必须改自定义 bridge"
-        return $?
-    fi
-    if ! printf '%s' "${cfg}" | awk '/^  app:/{f=1;next} f && /^  [A-Za-z0-9_.-]+:/{f=0} f && /published: "8000"/{found=1} END{exit !found}'; then
-        _pf_warn "app 服务未看到 8000 的 published 端口——Windows 侧浏览器很可能连不上"
-    fi
-    # Windows 上 /var/run/docker.sock 不保证可用，后端有 auto_available:false 兜底，故不阻断
-    _pf_warn "Windows 下 docker.sock 挂载与 File sharing 授权无法在 bash 侧断言，需 assemble.ps1 实测（spec §6.1 #3/#4）"
-    _pf_ok "Windows 专项完成"
-}
 
 # ---- 断言：om 交接前提（S0 只能查静态挂载，全部只告警不中止）----
 # 这三条挂载缺任何一条，后续升级链路不是报错而是静默失效，最难查
@@ -1007,7 +957,7 @@ _pf_om_handoff() {
             && _pf_ok "docker.sock 可访问" \
             || _pf_warn "docker.sock 存在但当前用户不可读写 → 容器内 om 会降级为手动升级"
     else
-        _pf_warn "/var/run/docker.sock 不存在（rootless 或 Windows）→ 容器内 om 降级为手动，后端会返回 auto_available:false"
+        _pf_warn "/var/run/docker.sock 不存在（rootless 或 daemon 未暴露 sock）→ 容器内 om 降级为手动，后端会返回 auto_available:false"
     fi
 
     # 部署时才能完成的对账，提供函数入口给 S9/S10（详见 om_handoff_probe）
@@ -1102,7 +1052,6 @@ preflight_all() {
         _pf_mysql_reach
         _pf_resources
         _pf_permission
-        _pf_windows
         _pf_om_handoff
     )
     local rc todo=0 done_=0 c

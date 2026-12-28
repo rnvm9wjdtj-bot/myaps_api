@@ -180,9 +180,9 @@ s1_layout() {
 }
 
 # ------------------------------------------------------------
-# S2 网络模式判定（只读探测）
-# 两个取值直接决定 app 能不能连上中间件：host 网络下 localhost 指本机，
-# bridge 网络下 localhost 指容器自己，必须改指 compose 服务名（spec §6.1 #2）
+# S2 网络模式固定（只读探测）
+# 本装配器只支持 Linux Docker（host 网络）：localhost 指宿主机，中间件地址固定 localhost；
+# 包/daemon 非 linux 的情况已在 S0 的 _pf_target_os 直接中止
 # ------------------------------------------------------------
 s2_network_mode() {
     command -v docker >/dev/null 2>&1 || die "客户机未提供 docker CLI"
@@ -190,13 +190,9 @@ s2_network_mode() {
     # || true：docker daemon 不可用时不能让 set -e 静默退出（S0 已有明确断言）
     server_os="$(docker info --format '{{.Server.Os}}' 2>/dev/null | tr -d '[:space:]' || true)"
     [ -n "${server_os}" ] || server_os="unknown"
-    case "${server_os}" in
-        windows) HOST_OS="windows"; OVERRIDES="-f docker-compose.yml -f docker-compose.windows.yml"
-                 REDIS_HOST="redis"; PG_HOST="postgres" ;;
-        *)       HOST_OS="linux";   OVERRIDES="-f docker-compose.yml"
-                 REDIS_HOST="localhost"; PG_HOST="localhost" ;;
-    esac
-    # 存在性 + 可合并性已在 S0 的 _pf_windows 断言（含“app 已脱离 host 网络”），此处不重复
+    HOST_OS="linux"
+    OVERRIDES="-f docker-compose.yml"
+    REDIS_HOST="localhost"; PG_HOST="localhost"
     log "S2 Server.Os=${server_os} → HOST_OS=${HOST_OS}，中间件地址=${REDIS_HOST}/${PG_HOST}，compose 参数：${OVERRIDES}"
 }
 
@@ -349,7 +345,7 @@ s3_load_images() {
     case "${prc}" in
         0) log "S3 业务库 TCP+认证+账套 三级复检通过" ;;
         2) die "S3 业务库复检未通过，已中止（尚未启动任何服务，无残留）——按上方探针的取值来源与错误行定位，MAIN_OUT_OF_SET/AUTH_FAIL/DB_MISSING 各有不同成因" ;;
-        *) log "S3 容器级复检条件不足（镜像不可用或 Windows），由 S9 健康失败分类兜底" ;;
+        *) log "S3 容器级复检条件不足（镜像不可用或前置条件不足），由 S9 健康失败分类兜底" ;;
     esac
 }
 
@@ -616,7 +612,7 @@ s4_start_middleware() {
 # S7 起 app
 # ------------------------------------------------------------
 s7_start_app() {
-    _step_plan "S7" "compose up -d app（Windows 追加 override）" && return 0
+    _step_plan "S7" "compose up -d app" && return 0
     [ -n "${APP_IMAGE}" ] || die "S7 APP_IMAGE 未确定——S3 没跑成？"
 
     _compose up -d app || {
@@ -724,7 +720,7 @@ s10_handoff() {
         "${pdir}" "${pj}" "${APP_IMAGE}" "${APP_IMAGE_ID}" \
         "$( _manifest_get package git_head || true )" \
         "${HOST_DEPLOY_DIR}" "${HOST_OS}" \
-        "$([ "${HOST_OS}" = windows ] && echo bridge || echo host)" \
+        "host" \
         "${port}" "${_PF_PG_BIND}" "${_PF_REDIS_BIND}" "${kuma}" \
         "${handoff}" > "${DEPLOY_MANIFEST}" || die "S10 写 ${DEPLOY_MANIFEST} 失败"
     chmod 600 "${DEPLOY_MANIFEST}" 2>/dev/null || true
@@ -762,7 +758,7 @@ write_report() {
         printf -- '- 镜像：%s（%s）\n' "${APP_IMAGE}" "${APP_IMAGE_ID:0:19}"
         printf -- '- 租户：%s / %s.json\n' "$(_env_val PROJECT_DIR || true)" "$(_env_val PROJECT_JSON || true)"
         printf -- '- 网络：%s，app=%s，uptime-kuma=%s，redis=%s，postgres=%s\n' \
-            "$([ "${HOST_OS}" = windows ] && echo bridge || echo host)" "${port}" "${kuma}" "${_PF_REDIS_BIND}" "${_PF_PG_BIND}"
+            "host" "${port}" "${kuma}" "${_PF_REDIS_BIND}" "${_PF_PG_BIND}"
         printf -- '- 业务库：%s:%s 账套=%s 主账套=%s%s\n' "${dbh}" "${dbp}" "${dbs}" "${dbm}" "${dbnote}"
         printf -- '- 自检：preflight 全部通过；om 交接对账=%s\n' "${handoff}"
         printf -- '- app 容器：%s\n' "${appcid:-未知}"

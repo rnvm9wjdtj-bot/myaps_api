@@ -52,8 +52,6 @@ REDIS_IMAGE="${REDIS_IMAGE:-redis:7-alpine}"
 POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:16-alpine}"
 KUMA_IMAGE="${KUMA_IMAGE:-louislam/uptime-kuma:1.23.13}"
 
-HOST_OS="${HOST_OS:-linux}"                  # windows 客户仍需单独的 override 检查（spec §6.1）
-
 case "${ARCH}" in
     x86_64)  PLATFORM="linux/amd64" ;;
     aarch64) PLATFORM="linux/arm64" ;;       # 需 buildx / QEMU，见 spec §12
@@ -69,12 +67,9 @@ MANIFEST_TPL="${APP_ROOT}/scripts/bootstrap/inbox.example/manifest.in"
 OUT_TARBALL="${OUT_DIR}/myaps-bootstrap-${VER}-${TENANT}-${ARCH}.tar.gz"
 
 # 宿主骨架（inbox/host-skel/）：装配器在宿主机上真正依赖的仓库文件（spec §4.1/§6 S1）
-# 裸机（无仓库工作副本）时由 S1 从这里补齐；docker-compose.windows.yml 仓库暂无（B6 未做），存在才带
+# 裸机（无仓库工作副本）时由 S1 从这里补齐
 HOST_SKEL_DIR="${INBOX}/host-skel"
 HOST_SKEL_FILES=(docker-compose.yml .env.example scripts/migrate/staging/setup_staging_tables.sh scripts/migrate/staging/staging_tables.sql)
-if [ -f "${APP_ROOT}/docker-compose.windows.yml" ]; then
-    HOST_SKEL_FILES+=(docker-compose.windows.yml)
-fi
 
 log()  { printf '[build] %s\n' "$*"; }
 die()  { printf '\033[0;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
@@ -274,7 +269,7 @@ step_write_manifest() {
         printf 'built_at=%s\n' "${built_at}"
         printf 'builder=prepare/build_deliverable.sh\n'
         printf 'git_head=%s\n' "${GIT_REF}"
-        printf '\n[target]\narch=%s\nhost_os=%s\n' "${ARCH}" "${HOST_OS}"
+        printf '\n[target]\narch=%s\nhost_os=linux\n' "${ARCH}"
         printf '\n[image]\n'
         printf 'app=%s\nplatform=%s\n' "${APP_IMAGE}" "${PLATFORM}"
         printf 'redis=%s\npostgres=%s\n' "${REDIS_IMAGE}" "${POSTGRES_IMAGE}"
@@ -372,8 +367,6 @@ main() {
     if [ -n "${compose_default}" ] && [ "${compose_default}" != "${APP_IMAGE}" ]; then
         log "提示：compose 默认值 ${compose_default} 不在本包内，靠 S6 写 DOCKER_IMAGE 兜住（离线机若 .env 丢失会 pull 失败）"
     fi
-    [ -f "docker-compose.windows.yml" ] || [ "${HOST_OS}" != "windows" ] \
-        || die "HOST_OS=windows 但仓库缺 docker-compose.windows.yml（spec §6.1）"
 
     log "租户=${TENANT} 架构=${ARCH}(${PLATFORM}) ref=${GIT_REF} ver=${VER} 输出=${OUT_DIR}"
     [ "${DRY_RUN}" = "1" ] && log "DRY_RUN=1：只打印命令，不落盘" || mkdir -p "${INBOX}/images"

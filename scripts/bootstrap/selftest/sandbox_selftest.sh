@@ -18,7 +18,7 @@
 #   setmismatch  只在租户 json 里把主账套写歪（MAIN_DB 不在 SET 内）：S0 看不见，S3 合并后必须拦
 #   baremetal    裸机（无仓库工作副本）：部署根无宿主文件，S0 用骨架 compose 预检、S1 从 inbox/host-skel 补齐
 #   skelunreg    裸机 + 包内有骨架但 manifest 未登记 compose：S1 只按登记条目补齐，这种包必须 S0 中止（不能只 warn）
-#   osmismatch   包装错机器：host_os=linux 的包碰上 Server.Os=windows 的 daemon，必须 S0 中止（裸机没有第二条路）
+#   osmismatch   非 Linux daemon：host_os=linux 的包碰上 Server.Os=windows 的 daemon，必须 S0 中止（本装配器只支持 Linux Docker）
 set -uo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"   # 项目根
 SB="${SRC}/.bs_sandbox"
@@ -362,7 +362,7 @@ case "${MODE}" in
     omwarn)
         export BS_OM=fail ;;
     osmismatch)
-        # 交付包写的是 host_os=linux（模板默认），把 daemon 换成 windows 容器形状
+        # 交付包写的是 host_os=linux（模板默认），把 daemon 换成非 Linux 形状 → S0 必须中止
         export BS_SERVER_OS=windows ;;
     portmismatch)
         # S0 断言项：boot.env 声明的中间件端口 ≠ 容器实际绑定（host 网络无改端口通道）
@@ -519,12 +519,12 @@ if [ "${MODE}" = "skelunreg" ]; then
         && echo "✓ 零副作用：inbox 未改名" || echo "❌ 已跑到 S10"
 fi
 if [ "${MODE}" = "osmismatch" ]; then
-    echo "===== osmismatch 断言（host_os=linux 的包碰上 windows daemon）====="
-    grep -E 'host_os=linux 与 docker daemon|S0 preflight 未通过' "${SB_OUT}" | head -3 | sed 's/\x1b\[[0-9;]*m//g'
-    grep -q 'Server.Os=windows 不一致' "${SB_OUT}" \
-        && echo "✓ S0 拦住了包装错机器（不再往下走 host 网络分支）" || echo "❌ 目标系统错配未拦住"
-    grep -q '_pf_windows\|非 Windows 容器环境' "${SB_OUT}" \
-        && echo "❌ 错配包还跑到了 Windows 分支" || echo "✓ 在错配处就中止，后面的断言不再产生噪声"
+    echo "===== osmismatch 断言（非 Linux daemon 必须被 S0 拦截）====="
+    grep -E 'Server.Os=windows 不被支持|S0 preflight 未通过' "${SB_OUT}" | head -3 | sed 's/\x1b\[[0-9;]*m//g'
+    grep -q 'Server.Os=windows 不被支持' "${SB_OUT}" \
+        && echo "✓ S0 拦住了非 Linux daemon（本装配器只支持 Linux Docker）" || echo "❌ 非 Linux daemon 未拦住"
+    grep -q 'S0 中止于 _pf_target_os' "${SB_OUT}" \
+        && echo "✓ 在 _pf_target_os 处中止，后面的断言不再产生噪声" || echo "❌ 中止位置不对（应停在 _pf_target_os）"
     [ ! -f "${SB}/.env" ] && echo "✓ 零副作用：未生成 .env" || echo "❌ S0 中止后仍渲染了 .env"
     [ -z "$(find "${SB}" -maxdepth 1 -name 'inbox.done-*')" ] \
         && echo "✓ 零副作用：inbox 未改名" || echo "❌ 已跑到 S10"
