@@ -168,7 +168,9 @@ step_pack_tenant() {
         [ "${njson}" -gt 0 ] || die "${src} 下没有 *.json 配置文件（boot.env 的 PROJECT_JSON 将无处取值）"
     fi
     # dev.json 必须进包：.dockerignore 把它排除在镜像外，客户机只能从宿主机挂载拿
-    run tar -czf "${TENANT_PKG}" -C project_files "${TENANT}"
+    # 但编译缓存不能进包：工作区的 __pycache__ 是本地跑出来的 .pyc，跟源码版本无关地跟着交付物走
+    # （tar 的 --exclude 默认 no-anchored，`__pycache__` 能命中任意层级的该目录，命中即整目录跳过）
+    run tar -czf "${TENANT_PKG}" --exclude='__pycache__' --exclude='*.py[co]' -C project_files "${TENANT}"
     log "P4 租户包：${src} → $(basename "${TENANT_PKG}")"
 }
 

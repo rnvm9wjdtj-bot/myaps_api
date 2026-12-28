@@ -351,22 +351,20 @@ spec §13「关键验收断言」中 1、4 已由沙箱 `idempotent` / `portmism
 
 ### 8.1 仓库内现有明文凭据（2026-12-28 扫描，待人工决策）
 
-扫的是 `git ls-files` 的 tracked 文本文件，已排除库代码误报（swagger/xlsx  bundle、`os.environ.get("ADMIN_PASSWORD")` 这种变量名）与占位值。以下四处是**真硬编码字面量**，它们不在 `.dockerignore` 管辖范围内（文件本身入库），所以必须单独处理；**它们已经随 `:master`/`:bd77a6b` 发布到镜像仓库，换文件不等于泄密结束，得轮换**：
+扫的是 `git ls-files` 的 tracked 文本文件，已排除库代码误报（swagger/xlsx  bundle、`os.environ.get("ADMIN_PASSWORD")` 这种变量名）与占位值。以下四处是**真硬编码字面量**，它们不在 `.dockerignore` 管辖范围内（文件本身入库），所以必须单独处理。
+
+> 处置口径：**不要把“轮换口令”列为待办**。这些凭据指向的外部库/接口在服务商侧受 **IP 白名单**约束，离开可信网络拿到值也连不上，所以轮换收益低、而断连面（要同步改所有使用方）很大。下面的处理建议只针对“降低扩散”：把值移出仓库、清掉历史里的附带副本。
 
 | 位置 | 内容 | 处理建议 |
 | :--- | :--- | :--- |
 | `apps/data_opt/components/kingdee_k3.py:84` | `PASSWORD = "88…88"`（8 位）——写在业务代码里的金蝶 K3 默认口令 | 改成从 `PROJECT_JSON_FILE`/环境变量读；得先确认没有部署依赖这个默认值 |
-| `project_files/WXZJJX/auth_sign.py:153` | `access_key = "2E…83"`（32 位）——**入库的租户密钥**，每个镜像都带着 | 外提到不入库的配置，并轮换 |
+| `project_files/WXZJJX/auth_sign.py:153` | `access_key = "2E…83"`（32 位）——**入库的租户密钥**，每个镜像都带着 | 外提到不入库的配置 |
 | `project_files/ZONE/_keytools.ipynb:287` | 一条 517 字的畅捷通 JWT（`iss=chanjet`）连同 refresh_token 被存进 notebook 输出 | 清输出或直接 untrack（它只是调试工具，无代码引用） |
 | `apps/data_opt/utils/bomchecker.py:936` | 已注释掉但 `app_key='60…5a'` 字面量仍在源码 | 删掉 |
 
-已处理一半的：`project_files/ZONE/cache.json`。它是个 `env` 快照 dump（`THIS_DB_HOST` 的值是字符串 `'None'`，真当 `PROJECT_JSON` 用会连不上库），已加入 `.gitignore` 与 `.dockerignore`。**但文件仍被 git 跟踪**，要真正下库需你执行（我没动 index）：
+`project_files/ZONE/cache.json`：它是个 `env` 快照 dump（`THIS_DB_HOST` 的值是字符串 `'None'`，真当 `PROJECT_JSON` 用会连不上库），已加入 `.gitignore` 与 `.dockerignore`，并已在 `fb0cb55` 以 `git rm --cached` 下库（磁盘上那份保留，不在镜像里也不入库）。
 
-```bash
-git rm --cached project_files/ZONE/cache.json
-```
-
-而且 untrack 只能阻止未来入库，**历史 commit 与已发布镜像里仍读得到那份口令**，所以 `1.13.184.21:3333` 上 `MYAPS` 账户的口令必须轮换；彻底清理需要 `filter-repo` + force push，那是单独一次授权。
+剩下的只是历史维度：untrack 不抹旧账，**历史 commit 与 `bd77a6b` 及更早的已发布镜像里仍读得到它**（所以 `myaps-bootstrap-bd77a6b-*.tar.gz` 判定为**不可交付**，用 `fb0cb55` 重产的那份）。彻底清历史需要 `filter-repo` + force push，那是单独一次授权；而 IP 白名单已限制实际可连范围，所以这一步按“按需”而不是“必须”。
 
 ---
 
