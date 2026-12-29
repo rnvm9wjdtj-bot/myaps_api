@@ -65,8 +65,8 @@ REDIS_PASSWORD = os.getenv("REDIS_PASSWORD") or json_env_config.get("REDIS_PASSW
 
 
 # 定时任务执行时间
-SCHEDULER_HOUR = os.getenv("SCHEDULER_HOUR") or json_env_config.get("SCHEDULER_HOUR") or "6,8,10,12,14,16"
-SCHEDULER_MINUTE = os.getenv("SCHEDULER_MINUTE") or json_env_config.get("SCHEDULER_MINUTE") or "55"
+SCHEDULER_HOUR = os.getenv("SCHEDULER_HOUR") or json_env_config.get("SCHEDULER_HOUR") or "6,12,18"
+SCHEDULER_MINUTE = os.getenv("SCHEDULER_MINUTE") or json_env_config.get("SCHEDULER_MINUTE") or "00"
 
 
 def get_timezone_name(timezone_str):

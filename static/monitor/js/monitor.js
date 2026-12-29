@@ -5209,16 +5209,14 @@ function updateSchedulerDetailDisplay(data) {
         return;
     }
     
-    // 将系统级任务置顶显示
+    // 项目级任务优先显示，系统级任务排在最后
     // 任务级别由后端 get_jobs_info 下发 is_project_job 字段（job_id 以 project_files. 前缀判定），
     // 不再依赖前端 environment 缓存，避免缓存过期/被清空时所有任务误判为系统级
     jobs.sort((a, b) => {
         const aIsProjectTask = !!a.is_project_job;
         const bIsProjectTask = !!b.is_project_job;
-        const aIsSystem = !aIsProjectTask;
-        const bIsSystem = !bIsProjectTask;
-        if (aIsSystem && !bIsSystem) return -1;
-        if (!aIsSystem && bIsSystem) return 1;
+        if (aIsProjectTask && !bIsProjectTask) return -1;   // 项目级排前
+        if (!aIsProjectTask && bIsProjectTask) return 1;    // 系统级排后
         return 0;
     });
 
