@@ -107,22 +107,30 @@ class ApsEvent:
 
 
     def _send_request_with_control(self, event_type: DbEventType, event_data: List[Dict]):
+        # 全链路追踪：消息级 trace_id（一批一个），消费端整批 bind 还原。
+        # flush 回调运行在复用的线程池线程上，contextvar 不跨批次自动清空，
+        # 发送结束必须 clear() 防止残留串号。
+        from globalobjects.trace import new_trace_id, clear as clear_trace
+        msg_trace_id = new_trace_id()
         try:
-            log_config.info(f"准备发送事件到消息队列: {event_type.value}")
+            log_config.info(f"准备发送事件到消息队列: {event_type.value} (trace_id={msg_trace_id})")
             event_message = {
                 'event_type': event_type.value,
                 'data': event_data,
-                'timestamp': time.time()
+                'timestamp': time.time(),
+                'trace_id': msg_trace_id,
             }
             message_json = json.dumps(event_message)
             pool_manager = get_redis_pool_manager()
             success = pool_manager.lpush_safe('db_events', message_json)
             if success:
-                log_config.info(f"事件已发送到消息队列: {event_type.value}")
+                log_config.info(f"事件已发送到消息队列: {event_type.value} (trace_id={msg_trace_id})")
             else:
-                log_config.warning(f"事件已写入本地缓冲: {event_type.value}")
+                log_config.warning(f"事件已写入本地缓冲: {event_type.value} (trace_id={msg_trace_id})")
         except Exception as e:
             log_config.error(f"发送事件到消息队列失败: {e}")
+        finally:
+            clear_trace()
 
 
     def db_event_distributor(self, event_data: List[Dict]):
@@ -154,11 +162,8 @@ class ApsEvent:
                 return [convert_datetime(item) for item in obj]
             return obj
 
-        # 全链路追踪：事件级快照当前 trace_id（攒批不影响归属）
-        # 跨 Redis 边界由消费端逐条 bind 还原，不能依赖跨边界的 contextvars
-        from globalobjects.trace import current_trace_id
-        event_data = {**event_data, "trace_id": current_trace_id()}
-
+        # trace_id 由发送端 _send_request_with_control 以消息级（一批一个）统一打戳，
+        # 此处不再逐条快照 item 级 trace_id（消费端已不读取）
         cleaned_data = convert_datetime(event_data)
         EVENT_AGGREGATOR.add(event_type=self.event_type, event=cleaned_data)
 
@@ -186,8 +191,6 @@ else:
 @binlog_listener.on_update_for_table("t_supply", database=MYAPS_MAIN_DB)
 def handle_update_supply(database: str, table: str, data: dict, data_diff: dict):
     """处理t_supply表的更新事件"""
-    from globalobjects.trace import new_trace_id
-    new_trace_id()  # 全链路追踪：binlog 事件驱动链路打戳
     try:
         data_before = dict_to_lower_keys(data['old'])
         type_before = data_before['type']
@@ -224,8 +227,6 @@ def handle_update_supply(database: str, table: str, data: dict, data_diff: dict)
 @binlog_listener.on_insert_for_table("t_batchlog", database=MYAPS_MAIN_DB)
 def handle_insert_batchlog(database: str, table: str, data: dict):
     """处理t_batchlog表的插入事件"""
-    from globalobjects.trace import new_trace_id
-    new_trace_id()  # 全链路追踪：binlog 事件驱动链路打戳
     try:
         new_data = dict_to_lower_keys(data['new'])
         task = new_data['task']
@@ -239,8 +240,6 @@ def handle_insert_batchlog(database: str, table: str, data: dict):
 @binlog_listener.on_insert_for_table("t_mat_wc", database=MYAPS_MAIN_DB)
 def handle_insert_mat_wc(database: str, table: str, data: dict):
     """处理t_mat_wc表的插入事件"""
-    from globalobjects.trace import new_trace_id
-    new_trace_id()  # 全链路追踪：binlog 事件驱动链路打戳
     try:
         new_data = dict_to_lower_keys(data['new'])
         aps_mat_wc_insert_event.add_event(new_data)
@@ -251,8 +250,6 @@ def handle_insert_mat_wc(database: str, table: str, data: dict):
 @binlog_listener.on_insert_for_table("t_workcenter", database=MYAPS_MAIN_DB)
 def handle_insert_workcenter(database: str, table: str, data: dict):
     """处理t_workcenter表的插入事件"""
-    from globalobjects.trace import new_trace_id
-    new_trace_id()  # 全链路追踪：binlog 事件驱动链路打戳
     try:
         new_data = dict_to_lower_keys(data['new'])
         aps_workcenter_insert_event.add_event(new_data)

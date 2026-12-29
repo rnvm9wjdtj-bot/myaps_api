@@ -947,8 +947,9 @@ async def lifespan(app):
                         event_data = json.loads(message.decode('utf-8'))
                         event_type = event_data.get('event_type')
                         data = event_data.get('data')
+                        msg_trace_id = event_data.get('trace_id')  # 消息级 trace_id（一批一个）
                         log_config.info(f"从消息队列接收到事件: {event_type}")
-                        asyncio.create_task(handle_redis_event(event_type, data))
+                        asyncio.create_task(handle_redis_event(event_type, data, msg_trace_id))
                 except (redis.ConnectionError, redis.TimeoutError) as e:
                     log_config.warning(f"Redis 连接断开或超时，尝试重新获取连接: {e}")
                     await asyncio.sleep(1)
@@ -963,8 +964,14 @@ async def lifespan(app):
             log_config.error(f"Redis 消费者启动失败: {e}")
 
 
-    async def handle_redis_event(event_type: str, event_data):
-        """处理从 Redis 消息队列接收的事件"""
+    async def handle_redis_event(event_type: str, data, msg_trace_id: str = None):
+        """处理从 Redis 消息队列接收的事件
+
+        Args:
+            event_type: 事件类型
+            data: 事件数据列表（一批 N 条）
+            msg_trace_id: 消息级 trace_id（一批一个，由生产端 _send_request_with_control 打戳）
+        """
         log_config.info(f"开始处理事件: {event_type}")
         try:
             import importlib
@@ -973,47 +980,31 @@ async def lifespan(app):
             if not PROJECT_DIR_VALUE:
                 log_config.warning("PROJECT_DIR 环境变量未设置，无法处理 Redis 事件")
                 return
-            
+
             project_module = importlib.import_module(f'project_files.{PROJECT_DIR_VALUE}.client')
             event_handler_name = f"batch_handle_{event_type}"
             event_handler = getattr(project_module, event_handler_name, None)
-            
+
             if event_handler:
                 log_config.info(f"找到事件处理器: {event_handler_name}")
                 # 创建独立的线程池，避免阻塞主事件循环
                 loop = asyncio.get_event_loop()
 
-                # 全链路追踪：消费端按 trace_id 分组 rebind（攒批场景下同批事件可能来自不同 trace_id）
-                # - 不能整批共用一个 context：会串号，审计时查出同一批所有数据
-                # - 也不能逐条拆批调用 handler：batch_handle_* 依赖整批契约（批内去重 / create_batch / 聚合告警）
-                # 因此按 trace_id 分组，同 trace 的事件仍整批传给 handler，组间各自 bind
+                # 全链路追踪：消费端整批 bind 一次消息级 trace_id
+                # - 不按 trace_id 分组：攒批就是一次业务推送的自然单元（N 个 MO 一起推 T+），
+                #   按批审计才是正确粒度；分组会导致整批契约被破坏（create_batch 拆成逐条、聚合提醒变单条）
+                # - 无 trace_id 时就地 new，保证每条后台链路独立 trace
                 from globalobjects.trace import bind, new_trace_id
-                items = event_data if isinstance(event_data, list) else [event_data]
-
-                groups = []   # [(trace_id 或 None, 同组事件列表)]，保持事件原顺序
-                index = {}    # trace_id -> groups 下标
-                for item in items:
-                    tid = item.get('trace_id') if isinstance(item, dict) else None
-                    if tid:
-                        if tid not in index:
-                            index[tid] = len(groups)
-                            groups.append((tid, []))
-                        groups[index[tid]][1].append(item)
-                    else:
-                        # 无 trace_id：逐条独立成组并就地 new，保证每条后台链路独立 trace
-                        groups.append((None, [item]))
+                bind(msg_trace_id or new_trace_id())
 
                 with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
-                    for tid, events in groups:
-                        bind(tid or new_trace_id())  # 无 trace_id 就地 new，保证每条链路独立
-                        # 保持 handler 接收 list 的契约不变（event_data 非 list 时传原对象）
-                        payload = events if isinstance(event_data, list) else events[0]
-                        if inspect.iscoroutinefunction(event_handler):
-                            # 对于协程函数，在事件循环中执行
-                            await event_handler(payload)
-                        else:
-                            # 对于同步函数，在线程池中执行
-                            await loop.run_in_executor(executor, event_handler, payload)
+                    # 保持 handler 接收 list 的契约不变（event_data 非 list 时传原对象）
+                    if inspect.iscoroutinefunction(event_handler):
+                        # 对于协程函数，在事件循环中执行
+                        await event_handler(data)
+                    else:
+                        # 对于同步函数，在线程池中执行
+                        await loop.run_in_executor(executor, event_handler, data)
                 log_config.info(f"事件处理成功: {event_type}")
             else:
                 log_config.debug(f"⚠️ 未找到事件处理器: {event_handler_name}")
