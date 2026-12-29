@@ -512,6 +512,49 @@ _pf_host_files() {
     return 0
 }
 
+# ---- 断言：租户配置包形态（把 S5 才会暴露的错包拦在只读阶段）----
+# tenant.tar.gz 有两种合法形态，与 S5 的两个解包分支一一对应：
+#   A. project_files/<PROJECT_DIR>/...   → S5 解到部署根
+#   B. <PROJECT_DIR>/...（可带 ./ 前缀） → S5 解到 project_files/
+# 且包内必须有 <PROJECT_DIR>/<PROJECT_JSON>.json；否则 S3 白 load 完镜像，到 S5 才失败
+_pf_tenant_pkg() {
+    local pkg="${INBOX_DIR}/tenant.tar.gz" pdir pj list top
+    [ -f "${pkg}" ] || { _pf_fail "S0 缺少 ${pkg}（租户配置包）"; return 2; }
+
+    pdir="$(_boot_get PROJECT_DIR || true)"
+    [ -n "${pdir}" ] || { _pf_fail "boot.env 缺 PROJECT_DIR，S5 无法确定租户目录"; return 2; }
+    # 与 build_deliverable.sh / _tenant_json_prepare / S5 同源：路径分隔符或元字符会拼出错误路径
+    [[ "${pdir}" =~ ^[A-Za-z0-9_-]+$ ]] || { _pf_fail "boot.env 的 PROJECT_DIR 含非法字符：${pdir}"; return 2; }
+    pj="$(_boot_get PROJECT_JSON || true)"; pj="${pj:-dev}"
+    [[ "${pj}" =~ ^[A-Za-z0-9_-]+$ ]] || { _pf_fail "boot.env 的 PROJECT_JSON 含非法字符：${pj}"; return 2; }
+
+    # 包只含配置文件（KB 级），一次列全避免反复读盘；tr 去掉手工包可能带的 CR
+    list="$(tar -tzf "${pkg}" 2>/dev/null | tr -d '\r' || true)"
+    [ -n "${list}" ] || { _pf_fail "tenant.tar.gz 读不出目录项（包损坏或不是 gzip tar）"; return 2; }
+    # 首个真实成员（跳过 "./" 自身条目）决定 S5 走哪个解包分支，判定必须与 S5 的 case "${top}" 同口径
+    top="$(printf '%s\n' "${list}" | awk '$0 != "./" && $0 != "." { print; exit }' || true)"
+    [ -n "${top}" ] || { _pf_fail "tenant.tar.gz 是空包（没有任何租户文件）"; return 2; }
+
+    case "${top}" in
+        project_files/*)
+            # 顶层可能是 project_files/ 目录项本身（tar -C . project_files 形态），不能只比 project_files/<pdir>/
+            if ! printf '%s\n' "${list}" | awk -v m="project_files/${pdir}/${pj}.json" '$0 == m { f = 1 } END { exit !f }'; then
+                _pf_fail "tenant.tar.gz 顶层=${top}（带 project_files 前缀），但包内没有 project_files/${pdir}/${pj}.json（PROJECT_DIR=${pdir} / PROJECT_JSON=${pj}）——S5 解包后找不到租户目录或配置"
+                return 2
+            fi
+            _pf_ok "tenant.tar.gz 顶层=${top}，与 PROJECT_DIR=${pdir} 一致（带 project_files 前缀），含 ${pj}.json" ;;
+        "${pdir}/"*|"./${pdir}/"*)
+            if ! printf '%s\n' "${list}" | awk -v a="${pdir}/${pj}.json" -v b="./${pdir}/${pj}.json" '$0 == a || $0 == b { f = 1 } END { exit !f }'; then
+                _pf_fail "tenant.tar.gz 顶层=${top}，但包内没有 ${pdir}/${pj}.json（PROJECT_JSON=${pj}）"
+                return 2
+            fi
+            _pf_ok "tenant.tar.gz 顶层=${top}，与 PROJECT_DIR=${pdir} 一致（裸租户名形态），含 ${pj}.json" ;;
+        *)
+            _pf_fail "tenant.tar.gz 顶层=${top}，既不匹配 ${pdir}/ 也不匹配 project_files/${pdir}/——S5 无法解出 project_files/${pdir}（包内租户名与 boot.env 的 PROJECT_DIR 不一致）"
+            return 2 ;;
+    esac
+}
+
 # ---- 断言：compose image 引用 与 交付包镜像名 一致性（spec §7）----
 # 失败方向：compose 写死了交付包里没有的 tag → docker compose up 会联网 pull，离线机直接卡死
 _pf_image_names() {
@@ -808,6 +851,31 @@ PY
 # APP_PORT 被占 → 只算备选（PROPOSED_APP_PORT）并告警，由 S6 写 .env（S0 保持只读）
 _PF_REDIS_BIND="${PF_REDIS_BIND:-6379}"
 _PF_PG_BIND="${PF_PG_BIND:-5432}"
+
+# 端口占用者提示（仅诊断用）：/proc 只能给端口不能给进程名，报错里带一句占用者
+# 能省掉“先清 docker”一轮误判。非 root 看不到他人进程的 users 字段、或客户机没装 ss 时返回空串，
+# 调用方退回原文案——这里绝不能因为诊断失败改变断言结果
+_port_owner_hint() {
+    local port="$1"
+    command -v ss >/dev/null 2>&1 || return 0
+    ss -ltnp 2>/dev/null | awk -v p=":${port}" '
+        NR > 1 && $4 ~ (p "$") && /users:\(\(/ {
+            line = $0
+            out = ""
+            while (match(line, /"[^"]+",pid=[0-9]+/)) {
+                seg = substr(line, RSTART, RLENGTH)
+                split(seg, parts, "\"")
+                name = parts[2]
+                pid = seg; sub(/^.*pid=/, "", pid)
+                if (out != "") out = out ", "
+                out = out name "(pid=" pid ")"
+                line = substr(line, RSTART + RLENGTH)
+            }
+            if (out != "") print out
+            exit
+        }' || true
+}
+
 _pf_ports() {
     local listening; listening="$( _listening_ports || true )"
     [ -n "${listening}" ] || { _pf_warn "取不到宿主机 LISTEN 端口（/proc/net/tcp 不可读且无 ss/netstat），跳过端口断言"; return 0; }
@@ -825,10 +893,12 @@ _pf_ports() {
     # 仅在 _pf_ports 内使用：依赖外层动态作用域的 listening 变量，勿当全局函数调
     _port_taken() { printf '%s\n' "${listening}" | grep -qx "${1}"; }
 
-    local p
+    local p hint
     for p in "${_PF_REDIS_BIND}" "${_PF_PG_BIND}"; do
         if _port_taken "${p}"; then
-            _pf_fail "中间件端口 ${p} 已被占用（host 网络下 compose 无法改绑，redis/postgres 端口写死在交付物里）"
+            hint="$(_port_owner_hint "${p}")"
+            [ -z "${hint}" ] || hint="；占用者：${hint}"
+            _pf_fail "中间件端口 ${p} 已被占用（host 网络下 compose 无法改绑，redis/postgres 端口写死在交付物里）${hint}"
             return $?
         fi
     done
@@ -1003,6 +1073,9 @@ try:
     sig = hmac.new(pwd.encode(), nonce.encode(), hashlib.sha256).hexdigest()
     token = req("/monitor/api/om/auth/login", {"nonce": nonce, "hmac": sig}).get("token", "")
     cur = req("/monitor/api/deploy/current", token=token)
+    # 后端统一响应把字段包在 data 里，顶层直取会得到 mode=None / docker_image="" / permission_ok=false，
+    # 于是部署报告里出现“DOCKER_IMAGE 与交付包不一致”的假告警（实际 .env 与运行镜像都是对的）
+    cur = cur.get("data") or cur
     print("mode=%s" % cur.get("mode"))
     print("docker_image=%s" % (cur.get("docker_image") or ""))
     print("permission_ok=%s" % str(bool(cur.get("permission_ok"))).lower())
@@ -1047,6 +1120,7 @@ preflight_all() {
         _pf_target_os
         _pf_checksums
         _pf_host_files
+        _pf_tenant_pkg
         _pf_image_names
         _pf_ports
         _pf_mysql_reach

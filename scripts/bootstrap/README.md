@@ -120,7 +120,7 @@ vi /opt/myaps_api/inbox/boot.env          # 值不含特殊字符，普通编辑
   `COMPOSE_PROJECT_NAME`、`TIMEZONE`、`UPTIME_KUMA_PORT`。透传前提是该键存在于基线配置，否则告警忽略（避免“写了不生效”）。
 - **禁止写**（装配器推导/生成，写了告警并忽略）：`HOST_DEPLOY_DIR`、`HOST_LOG_DIR`、`REDIS_HOST`、`THIS_DB_HOST/PORT`、`POSTGRES_PASSWORD`、`THIS_DB_PASSWORD`。
 - **值里不要放空格**（装配器读 boot.env 时会剔掉），`#` 只有前面带空白才算行尾注释起点——所以 `Real#Pass==1` 这类口令能完整透传，但 `Real #1` 会被当成“值 + 注释”而变成 `Real`。
-- `ADMIN_PASSWORD` 留空则随机生成，明文只落 `storage/.first_boot`（600）。
+- `ADMIN_PASSWORD` 留空则默认 `111111`（六个 1），明文只落 `storage/.first_boot`（600）。
 
 ### 三、产物与验收
 
@@ -129,7 +129,7 @@ vi /opt/myaps_api/inbox/boot.env          # 值不含特殊字符，普通编辑
 | 产物 | 用途 |
 | :--- | :--- |
 | `.env`（600，写前有 `.env.bak-<ts>`） | 运行配置，S6 渲染 |
-| `storage/.first_boot`（600） | 本轮随机生成的口令明文，**留存后立即删除** |
+| `storage/.first_boot`（600） | 本轮生成或默认的口令明文，**留存后立即删除** |
 | `storage/deploy_manifest.json` | 版本真相：镜像名/image_id/git_head/端口/三项 checks |
 | `storage/first_deploy_report.md` | 人类可读报告（含“下一步”清单） |
 | `inbox.done-<ts>/` | 装配完自动改名，防重复触发 |

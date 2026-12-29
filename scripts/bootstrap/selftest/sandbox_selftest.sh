@@ -396,7 +396,9 @@ echo "--- 产物 ---"
 if [ -f "${SB}/.env" ]; then
     echo ".env 权限=$(stat -c %a "${SB}/.env")"
     grep -E '^(HOST_DEPLOY_DIR|REDIS_HOST|THIS_DB_HOST|THIS_DB_PORT|PROJECT_DIR|PROJECT_JSON|PORT|DOCKER_IMAGE|MYAPS_DB_HOST|MYAPS_DB_PORT|MYAPS_DB_SET|MYAPS_MAIN_DB|LOG_LEVEL|TRUNON_SCHEDULER|NOT_IN_BASE)=' "${SB}/.env" | sed "s|${SB}|<SB>|g"
-    grep -cE '^(ADMIN_PASSWORD|THIS_DB_PASSWORD)=[A-Za-z0-9]{8,}' "${SB}/.env" | sed 's/^/已生口令条数: /'
+    grep -cE '^THIS_DB_PASSWORD=[A-Za-z0-9]{8,}' "${SB}/.env" | sed 's/^/已生口令条数: /'
+    grep -qE '^ADMIN_PASSWORD=111111$' "${SB}/.env" \
+        && echo "ADMIN_PASSWORD 留空默认 111111 ✓" || echo "❌ ADMIN_PASSWORD 未落到默认 111111"
 fi
 if [ -f "${SB}/storage/.first_boot" ]; then
     echo ".first_boot 权限=$(stat -c %a "${SB}/storage/.first_boot") 键=$(cut -d= -f1 "${SB}/storage/.first_boot" | tr '\n' ' ')"

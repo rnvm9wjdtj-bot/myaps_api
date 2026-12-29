@@ -169,7 +169,7 @@ host-skel/scripts/migrate/staging/staging_tables.sql=sha256:...
 | `THIS_DB_NAME` / `THIS_DB_USER` | ❌ | 默认沿用 `.env.example`（`appsmith` / `postgres`） | 不填则不改基线值；填了走 S6 透传（前提：该键已在 `.env.example` 里） |
 | `HOST_DEPLOY_DIR` | 🚫 **禁止人工填写** | **装配器由脚本自身路径推导** | 沿用 `dev_server.sh` 已有的 `$(cd "$(dirname "$0")/.." && pwd)` 惯用法，消灭 #3 类故障 |
 | `REDIS_HOST` / `THIS_DB_HOST` | 🚫 禁止人工填写 | S2 固定推导为 `localhost`（Linux host 网络） | 装配后断言：不得出现宿主机 IP |
-| `ADMIN_PASSWORD` | ❌ | 未提供则随机生成 | 见 §10.3 |
+| `ADMIN_PASSWORD` | ❌ | 留空则默认 `111111`（六个 1） | 见 §10.3 |
 | `APP_PORT` / `UPTIME_KUMA_PORT` | ❌ | 默认 8000 / 3001；boot.env 里用 `APP_PORT` 输入，**S6 写入 `.env` 时映射为 `PORT`**（与 compose/后端的实际读法对齐）；preflight 探到占用后用 `PROPOSED_APP_PORT` 替代 | 改动写回 `.env` 并记入报告 |
 | 其余（`TRUNON_SCHEDULER`、`TURNON_BINLOG_LISTENER`、`LOG_LEVEL`、`GUNICORN_*` 等） | ❌ | 吃 `.env.example` 默认值；boot.env 里填了则 **S6 透传** | 透传仅允许命中基线已有的键，否则告警忽略（并提示先补 `.env.example`）；客户专属差异由 `tenant.tar.gz` 内的租户 json 承担 |
 
@@ -278,7 +278,7 @@ Unit=myaps-bootstrap.service
 
 ### 10.3 管理员密码
 
-`ADMIN_PASSWORD` 未提供时随机生成，控制台打印一次并落盘 `storage/.first_boot`（权限 600），同时写进报告。避免出现"om 页 401 无限弹登录框"却又无人知道密码的局面。裸进程/无 om 页场景不受影响。
+`ADMIN_PASSWORD` 留空（或仍是示例占位）时默认 `111111`（六个 1），落盘 `storage/.first_boot`（权限 600）并在报告中给出路径；已有真值沿用不轮换。避免出现"om 页 401 无限弹登录框"却又无人知道密码的局面。裸进程/无 om 页场景不受影响。
 
 ## 11. P1 拉模式（激活码自举）概要
 
@@ -344,7 +344,7 @@ Unit=myaps-bootstrap.service
 |---|---|---|---|
 | ~~Q1~~ | ~~裸进程客户机是否有 Docker~~ | — | **已关闭**：客户机统一有 Docker（仓库副本可选，新包 `host-skel` 已覆盖裸机），中间件全部容器化，S4 分叉消失 |
 | ~~Q2~~ | ~~Windows 无 Docker 时的 Redis 发行~~ | — | **已关闭**：Memurai / redis-windows / EDB 二进制 zip 全部不再需要 |
-| Q3 | 装配器随机生成的 `THIS_DB_PASSWORD` / `ADMIN_PASSWORD` 如何交回运维 | 全离线 + 无人值守时，密码只存在于客户机本地文件 | 建议写入 `storage/.first_boot`（0600）并在报告中给出路径；若 B5 无人值守，需配一个可离线取值的编码（如打印 QR 码，项目已有 `qrcode` 依赖） |
+| Q3 | 装配器生成的 `THIS_DB_PASSWORD` / `ADMIN_PASSWORD` 如何交回运维 | 全离线 + 无人值守时，密码只存在于客户机本地文件 | 建议写入 `storage/.first_boot`（0600）并在报告中给出路径；若 B5 无人值守，需配一个可离线取值的编码（如打印 QR 码，项目已有 `qrcode` 依赖） |
 | Q4 | 客户机 Docker 矩阵：Engine 版本、是否含 compose V2 插件、是否需要 arm64 | 决定 B1 要产几套交付包（Windows 情形已移除，仅 Linux Docker） | 建议交付前问卷固定三项：架构 / `docker version` / `docker compose version` |
 | Q5 | P2 若落地，代码外置的挂载点如何选 | 现有 compose 已把 `logs`、`storage`（还含 `/app/apps/storage`、`/app/apps/data_opt/storage` 两个额外路径）、`.env`、`docker-compose.yml`、`project_files/${PROJECT_DIR}` 挂到 `/app` 子路径；整仓再挂 `/app` 会形成嵌套 bind mount | 要么依赖「更具体路径后挂载」的覆盖顺序（需在 B8 首次实测），要么只挂代码子目录清单（`apps/` `core/` `globalobjects/` `project_files/` `main.py`），后者清单必须与 `.dockerignore` 保持一致，避免又出现 dev.json 那类"以为在镜像里其实没有"的坑 |
 | R1 | 挂载 `docker.sock` 等于把宿主机 root 交给 app 容器 | 首次部署自动化会放大这条既有风险的触达面 | 保持现有约束：仅限内网部署、8000 不暴露公网（`docker-compose.yml` 注释已记录该取舍）；sock 不可用（rootless 等）时后端以 `auto_available: false` 降级 |

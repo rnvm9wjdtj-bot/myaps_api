@@ -280,6 +280,20 @@ _first_boot_put() {
     chmod 600 "${fb}" 2>/dev/null || true
 }
 
+# 管理员密码：留空或仍是示例占位时默认 111111（六个 1），已有真值沿用不轮换
+_env_default_admin_password() {
+    local k="ADMIN_PASSWORD" cur=""
+    cur="$(grep -E "^[[:space:]]*${k}[[:space:]]*=" "${ENV_TMP}" | tail -1 | cut -d= -f2- | tr -d '[:space:]' || true)"
+    if ! _env_is_placeholder "${cur}"; then
+        _env_set "${k}" "${cur}"
+        log "S6 ${k} 沿用现有值（不轮换，存量配置依赖它）"
+        return 0
+    fi
+    _env_set "${k}" "111111"
+    _first_boot_put "${k}" "111111"
+    log "S6 ${k} 留空，使用默认值（明文见 ${STORAGE_DIR}/.first_boot）"
+}
+
 # ------------------------------------------------------------
 # S3 加载离线镜像（已实现）
 # 幂等判据是“目标 tag 已在本地”，不是一律重跑 docker load；同 tag 重导会移动 image ID，
@@ -376,13 +390,30 @@ s5_tenant_config() {
     fi
 
     mkdir -p "${APP_ROOT}/project_files"
-    # 兼容两种打包形态：`project_files/ZEST/...` 与 `ZEST/...`
+    # sudo 下新建目录属主是 root，而 tar 以 root 身份解包会保留包内原属主：目录不归位的话，
+    # 非 root 用户既清不掉根下残留也改不了目录名（碰过的坑：必须提权才能收拾的属主死角）
+    # 只归位目录、不递归改子文件：dev.json 含明文口令，子文件权限保持收紧
+    if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+        chown "$(id -u "${SUDO_USER}")":"$(id -g "${SUDO_USER}")" "${APP_ROOT}/project_files" 2>/dev/null || true
+    fi
+    # 兼容两种打包形态：`project_files/ZEST/...` 与 `ZEST/...`（build_deliverable.sh P4 用的是 `-C project_files "${TENANT}"`，产出后者）
+    # 剥层数必须按“剥掉到 project_files 为止”算：裸租户名形态的顶层就是租户目录，
+    # 这里再加 --strip-components=1 剥掉的就是租户名本身 → 文件平铺进 project_files/ 根，
+    # 下面的目录断言必然失败（表现为“包内目录名与 PROJECT_DIR 不一致”，与真因无关）
     case "${top}" in
         project_files/*) tar -xzf "${pkg}" -C "${APP_ROOT}" || die "S5 解包失败" ;;
-        *)               tar --strip-components=1 -xzf "${pkg}" -C "${APP_ROOT}/project_files" || die "S5 解包失败" ;;
+        *)               tar -xzf "${pkg}" -C "${APP_ROOT}/project_files" || die "S5 解包失败" ;;
     esac
-    [ -d "${APP_ROOT}/project_files/${pdir}" ] \
-        || die "S5 解包后仍找不到 project_files/${pdir}——包内目录名与 boot.env 的 PROJECT_DIR 不一致"
+    if [ ! -d "${APP_ROOT}/project_files/${pdir}" ]; then
+        # 根下已有平铺文件 = 剥层剥错（解包分支与包内形态不匹配）；根下空 = 租户名与 PROJECT_DIR 真不一致
+        local flat
+        flat="$(find "${APP_ROOT}/project_files" -maxdepth 1 -type f 2>/dev/null | head -3 | tr '\n' ' ' || true)"
+        flat="${flat% }"
+        if [ -n "${flat}" ]; then
+            die "S5 解包异常：文件被平铺进 project_files/ 根（${flat}），租户目录 ${pdir} 未生成——解包剥层与包内形态不匹配（包内 top=${top}）"
+        fi
+        die "S5 解包后仍找不到 project_files/${pdir}——包内目录名与 boot.env 的 PROJECT_DIR 不一致（包内 top=${top}）"
+    fi
 
     local pj; pj="$(_boot_get PROJECT_JSON || true)"; pj="${pj:-dev}"
     [[ "${pj}" =~ ^[A-Za-z0-9_-]+$ ]] || die "S5 PROJECT_JSON 含非法字符：${pj}"
@@ -488,7 +519,7 @@ s6_render_env() {
     acn="$( _boot_get APP_CONTAINER_NAME || true)";   [ -n "${acn}" ] && _env_set APP_CONTAINER_NAME "${acn}"
     ukp="$( _boot_get UPTIME_KUMA_PORT || true)";     [ -n "${ukp}" ] && _env_set UPTIME_KUMA_PORT "${ukp}"
     _env_ensure_secret THIS_DB_PASSWORD 24
-    _env_ensure_secret ADMIN_PASSWORD 16
+    _env_default_admin_password
 
     # 6）透传：上面未逐项列出的 boot.env 键（如 TRUNON_SCHEDULER / LOG_LEVEL / THIS_DB_NAME）
     # 只允许覆盖基线里已存在的键，否则“写了不生效”比“拒收”更难排查
@@ -763,7 +794,7 @@ write_report() {
         printf -- '- 自检：preflight 全部通过；om 交接对账=%s\n' "${handoff}"
         printf -- '- app 容器：%s\n' "${appcid:-未知}"
         if [ -f "${fb}" ]; then
-            printf -- '- 随机生成的口令（请立即留存后删除 %s）：%s\n' "${fb}" "$(cut -d= -f1 "${fb}" | tr '\n' ' ')"
+            printf -- '- 首启口令（请立即留存后删除 %s）：%s\n' "${fb}" "$(cut -d= -f1 "${fb}" | tr '\n' ' ')"
         fi
         printf -- '- 遗留：PROPOSED_APP_PORT=%s\n' "${PROPOSED_APP_PORT:-无}"
         printf '\n## 下一步\n\n1. 浏览器打开 http://<本机IP>:%s/monitor/om.html 验证运维页\n2. 在 om 页确认“当前镜像”与本报告一致\n3. 校对监控表数量与定时任务开关（TRUNON_SCHEDULER 默认 false）\n' "${port}"
@@ -771,8 +802,41 @@ write_report() {
     log "S10 部署报告：${REPORT_FILE}"
 }
 
+# ------------------------------------------------------------
+# 现场赋权命令：只打印不执行（放宽 .env / project_files 等敏感文件的权限属现场决策）
+# 目标用户优先取 SUDO_USER（sudo 调用装配器时的登录用户），否则取当前用户
+# ------------------------------------------------------------
+print_perm_commands() {
+    local user="${SUDO_USER:-}" group
+    if [ -z "${user}" ] || [ "${user}" = "root" ] || ! id -u "${user}" >/dev/null 2>&1; then
+        user="$(id -un 2>/dev/null || echo root)"
+    fi
+    group="$(id -gn "${user}" 2>/dev/null || echo "${user}")"
+
+    printf '\n'
+    printf '现场赋权命令（按需复制执行；脚本只打印不执行）：\n'
+    printf '  cd %q\n' "${APP_ROOT}"
+    printf '  # 完全权限：.env、docker-compose.yml、project_files（含所有子目录与子文件）\n'
+    printf '  sudo chown -R %s:%s .env docker-compose.yml project_files\n' "${user}" "${group}"
+    printf '  sudo chmod -R u+rwX project_files\n'
+    printf '  sudo chmod u+rw .env docker-compose.yml\n'
+    printf '  # 读权限：logs、storage（含所有子文件）\n'
+    printf '  sudo chmod -R a+rX logs storage\n'
+}
+
 main() {
-    [ -f "${MANIFEST_IN}" ] || die "未找到 ${MANIFEST_IN} —— 请先投递 bootstrap 交付包（spec §4.1）"
+    if [ ! -f "${MANIFEST_IN}" ]; then
+        # S10 正常结束会把 inbox 改名为 inbox.done-<时间戳>（防 systemd path 单元重复触发）；
+        # 直接重跑只会报缺 manifest，看不出“上次已装完、需要先把归档改回 inbox”这层原因
+        local done_dir=""
+        if [ ! -d "${INBOX_DIR}" ] || [ -z "$(ls -A "${INBOX_DIR}" 2>/dev/null || true)" ]; then
+            done_dir="$(find "${APP_ROOT}" -maxdepth 1 -type d -name 'inbox.done-*' 2>/dev/null | sort | tail -1 || true)"
+        fi
+        if [ -n "${done_dir}" ]; then
+            die "未找到 ${MANIFEST_IN}——inbox/ 不存在或为空，且发现上次归档 $(basename "${done_dir}")；重跑前先恢复：mv \"${done_dir}\" \"${INBOX_DIR}\""
+        fi
+        die "未找到 ${MANIFEST_IN} —— 请先投递 bootstrap 交付包（spec §4.1）"
+    fi
     [ "${RUN_MODE}" = plan ] && log "plan 模式：以下动作均不执行"
 
     [ "${RUN_MODE}" = plan ] || acquire_lock
@@ -794,6 +858,7 @@ main() {
     else
         release_lock
         log "装配完成，后续升级走 om 页（spec §10）"
+        print_perm_commands
     fi
 }
 
