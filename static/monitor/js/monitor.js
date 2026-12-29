@@ -747,7 +747,9 @@ async function fetchSystemInfo() {
         const data = await resp.json();
         const el = document.getElementById('resource-badge-text');
         if (!el || !data.platform) return;
-        const platform = data.platform;
+        // 优先使用后端返回的 os_detail（如 "Ubuntu 22.04 LTS (Server)"），
+        // 缺失时回退到粗粒度 platform（"Linux" / "Windows"）
+        const platform = data.os_detail || data.platform;
         const cpu = data.cpu_count ? `${data.cpu_count}C` : '';
         const ram = data.memory_total != null ? `${data.memory_total}GB RAM` : '';
         // 开机时刻：YYYY-MM-DD HH:mm:ss（本地时区，跨平台）
@@ -759,7 +761,7 @@ async function fetchSystemInfo() {
                 boot = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
             } catch (_) {}
         }
-        // 紧凑格式：Linux · 2C · 3.42GB RAM · 2026-12-21 08:15:03
+        // 紧凑格式：Ubuntu 22.04 LTS (Server) · 8C · 15.62GB RAM · 2026-07-29 02:23:49
         // （emoji 🖥️ 已拆为独立的 #om-entry-emoji span，此处只写文字部分）
         el.textContent = `${[platform, cpu, ram, boot].filter(Boolean).join(' · ')}`;
     } catch (_) {

@@ -4,6 +4,8 @@
 采集 CPU、内存、线程等系统资源指标
 """
 
+import os
+import re
 import time
 import platform
 import psutil
@@ -34,6 +36,163 @@ def _get_loop_lag_snapshot():
         return snap if snap.get("running") else None
     except Exception:
         return None
+
+
+# ---------------------------------------------------------------------------
+# OS 详细信息采集（跨平台）
+# ---------------------------------------------------------------------------
+
+def _detect_linux_server_or_desktop() -> str:
+    """
+    启发式判定 Linux 是 Server 还是 Desktop。
+
+    判定规则（命中任一即视为 Desktop）：
+    1. /etc/systemd/system/default.target 指向 graphical.target
+    2. 存在活跃的 X/Wayland/GUI 桌面进程（精确名或子串匹配）
+
+    返回：'Server' / 'Desktop' / 'Unknown'（探测失败时）
+    """
+    # 规则 1：systemd 默认 target
+    try:
+        target_link = '/etc/systemd/system/default.target'
+        if os.path.islink(target_link):
+            resolved = os.readlink(target_link)
+            if 'graphical' in resolved:
+                return 'Desktop'
+            if 'multi-user' in resolved:
+                return 'Server'
+    except Exception:
+        pass
+
+    # 规则 2：扫描活跃进程名，匹配常见 GUI 桌面进程
+    # 精确名（如传统 X 服务进程名就叫 'X'）
+    exact_names = {'Xorg', 'Xwayland', 'X', 'plasmashell', 'gnome-shell'}
+    # 子串标记（覆盖 kwin_x11 / kwin_wayland / xfce4-session / mate-session 等带后缀变体）
+    substr_markers = ('kwin', 'xfce4', 'mate-session', 'cinnamon', 'lxsession')
+    try:
+        for proc in psutil.process_iter(['name']):
+            name = (proc.info.get('name') or '').strip()
+            if not name:
+                continue
+            if name in exact_names or name.lower().startswith(substr_markers):
+                return 'Desktop'
+    except Exception:
+        pass
+
+    # 未命中任何 Desktop 特征 → 默认 Server（绝大多数服务器场景）
+    return 'Server'
+
+
+# OS 版本信息在进程生命周期内基本不变，模块级缓存避免每次采集重复探测
+# （尤其 Linux 分支的进程扫描），首次调用后直接返回缓存结果
+_os_detail_cache: Optional[str] = None
+
+# Windows Server 内核 build 号 → 产品年份映射（桌面版不需要：release 字段即 '10'/'11'）
+_WIN_SERVER_BUILD_MAP = {
+    14393: '2016',
+    17763: '2019',
+    20348: '2022',
+    25398: '2023',  # Server 2022 Azure Edition
+    26100: '2025',
+}
+
+
+def _compute_os_detail() -> str:
+    """
+    实际探测 OS 详细版本信息，返回适合 badge 显示的简短字符串。
+    仅供 _get_os_detail 缓存包装调用，业务代码请勿直接使用。
+
+    Returns:
+        跨平台简短版本描述，例如：
+        - 'Ubuntu 22.04 LTS (Server)'
+        - 'Windows Server 2022'
+        - 'Windows 11'
+        - 'macOS 12.6'
+        探测失败时回退到 platform.system()
+    """
+    system = platform.system()
+
+    if system == 'Linux':
+        try:
+            # Python 3.10+ 提供 freedesktop_os_release，返回 /etc/os-release 解析结果
+            info = platform.freedesktop_os_release()
+            pretty = info.get('PRETTY_NAME', '') or ''
+            # 去掉补丁号（如 "22.04.3 LTS" → "22.04 LTS"）以缩短显示
+            pretty = re.sub(r'^([\w\s]+)\s+(\d+\.\d+)\.\d+', r'\1 \2', pretty).strip()
+            if pretty:
+                flavor = _detect_linux_server_or_desktop()
+                if flavor == 'Desktop':
+                    return f"{pretty} (Desktop)"
+                elif flavor == 'Server':
+                    return f"{pretty} (Server)"
+                return pretty
+        except Exception:
+            pass
+        # 回退：uname + release
+        try:
+            return f"Linux {platform.release()}"
+        except Exception:
+            return 'Linux'
+
+    if system == 'Windows':
+        try:
+            ver = platform.win32_ver()  # (release, version, csd, pttype)
+            release, version = ver[0], ver[1]
+            edition = platform.win32_edition() or ''
+            # Server vs Desktop：edition 以 'Server' 开头即 Server 版
+            is_server = edition.lower().startswith('server')
+            if is_server:
+                # Server 内核版本号停在 10.0，无法表达产品年份；
+                # 按 build 号映射为产品年份（如 build 20348 → '2022'），未知 build 回退内核版本号
+                try:
+                    build = int(version.split('.')[2]) if version else 0
+                except (ValueError, IndexError):
+                    build = 0
+                year = _WIN_SERVER_BUILD_MAP.get(build)
+                if year:
+                    return f"Windows Server {year}"
+                major_minor = '.'.join(version.split('.')[:2]) if version else release
+                return f"Windows Server {major_minor}"
+            # 桌面版：release 字段即产品大版本（'10' / '11'），比内核版本号更友好
+            if release and release in ('10', '11'):
+                return f"Windows {release}"
+            major_minor = '.'.join(version.split('.')[:2]) if version else release
+            return f"Windows {major_minor}"
+        except Exception:
+            return 'Windows'
+
+    if system == 'Darwin':
+        try:
+            ver = platform.mac_ver()  # (release, versioninfo, machine)
+            if ver[0]:
+                return f"macOS {ver[0]}"
+        except Exception:
+            pass
+        return 'macOS'
+
+    # 其它平台（FreeBSD 等）回退
+    return system
+
+
+def _get_os_detail() -> str:
+    """
+    采集 OS 详细版本信息（带模块级缓存，结果进程生命周期内不变）。
+
+    Returns:
+        跨平台简短版本描述，例如：
+        - 'Ubuntu 22.04 LTS (Server)'
+        - 'Windows Server 2022'
+        - 'Windows 11'
+        - 'macOS 12.6'
+        探测失败时回退到 platform.system()
+    """
+    global _os_detail_cache
+    if _os_detail_cache is None:
+        try:
+            _os_detail_cache = _compute_os_detail() or platform.system()
+        except Exception:
+            _os_detail_cache = platform.system()
+    return _os_detail_cache
 
 
 def check_resource_thresholds(metrics: Dict[str, Any], thresholds: Optional[Dict[str, float]] = None) -> list:
@@ -322,6 +481,7 @@ class ResourceCollector:
                 boot_ts = None
             return {
                 "platform": platform.system(),
+                "os_detail": _get_os_detail(),  # 跨平台详细版本（如 Ubuntu 22.04 LTS (Server)）
                 "cpu_count": self._cpu_count,
                 "cpu_freq": psutil.cpu_freq()._asdict() if psutil.cpu_freq() else None,
                 "memory_total": round(psutil.virtual_memory().total / 1024 / 1024 / 1024, 2),
