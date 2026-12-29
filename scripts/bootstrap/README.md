@@ -13,6 +13,35 @@
 
 两侧分工：**准备机**产一个 tar.gz（唯一需要工具链的环节），**客户机**解包后跑一条命令。
 
+### 快速上手：路 A 四步链路（推荐）
+
+> 准备机执行 1–2，再传包给客户机执行 3–4；`<sha>` 换成已推到 GitHub 并跑完 CI 的提交短 sha（镜像 tag 同它）。
+
+```bash
+# 1) 准备机：拉取 myaps-api 镜像（工作区切到同一 ref，包内 scripts/bootstrap/ 才与镜像一致）
+cd /path/to/myaps_api
+git fetch origin && git checkout <sha> && git status --short
+docker pull gitea.chaoge.xyz/chaoge/myaps-api:<sha>
+
+# 2) 准备机：路 A 产包（SKIP_BUILD=1 复用上面拉到的镜像；租户有多份 json 时必须显式给 PROJECT_JSON）
+TENANT=ZEST ARCH=x86_64 SKIP_BUILD=1 bash scripts/bootstrap/prepare/build_deliverable.sh <sha>
+# 生产配置示例：TENANT=JYHDXS PROJECT_JSON=prod ARCH=x86_64 SKIP_BUILD=1 bash scripts/bootstrap/prepare/build_deliverable.sh <sha>
+# 产物：dist/myaps-bootstrap-<sha>-ZEST-x86_64.tar.gz
+
+# 3) 客户机：解包到部署目录（裸机建空目录即可；已有仓库则解到仓库根）
+scp dist/myaps-bootstrap-<sha>-ZEST-x86_64.tar.gz root@<客户机IP>:/tmp/   # 在准备机执行：先传包
+ssh root@<客户机IP>
+mkdir -p /opt/myaps_api
+tar -xzf /tmp/myaps-bootstrap-<sha>-ZEST-x86_64.tar.gz -C /opt/myaps_api
+vi /opt/myaps_api/inbox/boot.env          # 唯一人工输入：填业务库等 5~8 项
+
+# 4) 客户机：真实装配（可先 --plan 干跑看 S0–S10 计划，再真装配）
+/opt/myaps_api/scripts/bootstrap/assemble.sh --plan
+/opt/myaps_api/scripts/bootstrap/assemble.sh
+```
+
+> 客户机前提：`docker compose version` 可跑通（Compose V2 插件）且为 Linux Docker；参数与限制详见下文「路 A」与「客户机首次部署」。
+
 ### 一、准备机产包
 
 app 镜像有两条来源，**优先第一条**：
