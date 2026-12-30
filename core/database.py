@@ -788,6 +788,13 @@ async def ensure_sqlite_monitor_tables() -> bool:
         _ensure_column_exists(cursor, "db_server_status_snapshots", "roll_aborted_connect_ratio", "REAL")
         _ensure_column_exists(cursor, "db_server_status_snapshots", "roll_sample_eligible", "INTEGER")
 
+        # 增量列迁移：db_server_status_snapshots 补充 TCP 层探针噪声剔除列（幂等）
+        # Connection_errors_peer_address 为「TCP 握手阶段未获取到对端地址」的连接数
+        # （典型为 SLB 健康检查探针半握手 RST），中止率计算时分子分母同步扣除
+        _ensure_column_exists(cursor, "db_server_status_snapshots", "peer_address_errors_total", "BIGINT")
+        _ensure_column_exists(cursor, "db_server_status_snapshots", "peer_address_errors_delta", "BIGINT")
+        _ensure_column_exists(cursor, "db_server_status_snapshots", "roll_peer_address_errors_delta", "BIGINT")
+
         conn.commit()
 
         conn.close()

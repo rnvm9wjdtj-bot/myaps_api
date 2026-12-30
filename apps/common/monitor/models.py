@@ -356,6 +356,14 @@ class DbServerStatusSnapshot(Model):
     roll_aborted_connects_delta = fields.IntField(null=True, description="滚动窗口内中止连接尝试增量")
     roll_aborted_connect_ratio = fields.FloatField(null=True, description="滚动窗口 Aborted_connects/Connections；样本不足为 null")
     roll_sample_eligible = fields.BooleanField(null=True, description="滚动窗口新连接数是否达到最小分母")
+
+    # TCP 层探针噪声剔除：Connection_errors_peer_address 记录「TCP 握手阶段未获取到对端地址」
+    # 的连接（典型为 SLB 健康检查探针半握手即 RST），这类连接同时计入 Aborted_connects 与
+    # Connections。计算中止率时分子分母同步扣除该增量，探针噪声不再触发告警；
+    # 完成三次握手的真异常（认证失败、协议错误等）不进该计数器，仍正常计率告警
+    peer_address_errors_total = fields.BigIntField(null=True, description="Connection_errors_peer_address 累计值")
+    peer_address_errors_delta = fields.BigIntField(null=True, description="单轮窗口 TCP 层中止连接增量")
+    roll_peer_address_errors_delta = fields.BigIntField(null=True, description="滚动窗口 TCP 层中止连接增量")
     questions_delta = fields.BigIntField(null=True)
     questions_rate = fields.FloatField(null=True, description="窗口 Questions/s")
     slow_queries_delta = fields.BigIntField(null=True)

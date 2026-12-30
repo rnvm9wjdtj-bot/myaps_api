@@ -7781,20 +7781,40 @@ function dbSrvHm(ts) {
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+// 比率最小分母阈值（与后端 DB_ABORTED_MIN_CONNECTIONS 默认值一致）
+const DBSRV_MIN_SAMPLE = 20;
+
+// TCP 层探针噪声剔除：Connection_errors_peer_address 增量是「TCP 半握手即断」的连接
+// （典型为 SLB 健康检查探针），同时计入 Aborted_connects 与 Connections；计算中止率时
+// 分子分母同步扣除。完成三次握手的真异常（认证失败等）不进该计数器，仍正常计率。
+// 旧快照无 peer 字段时按 0 处理，口径退回原始值（向后兼容）。
+function dbSrvEffectiveWindow(s) {
+    if (!s) return null;
+    const useRoll = (s.roll_connections_delta !== null && s.roll_connections_delta !== undefined);
+    const connRaw = Number(useRoll ? s.roll_connections_delta : s.connections_delta);
+    const abortedRaw = Number(useRoll ? s.roll_aborted_connects_delta : s.aborted_connects_delta);
+    const peerRaw = Number(useRoll
+        ? (s.roll_peer_address_errors_delta ?? 0)
+        : (s.peer_address_errors_delta ?? 0));
+    if (Number.isNaN(connRaw) || Number.isNaN(abortedRaw) || Number.isNaN(peerRaw)) return null;
+    const peer = Math.max(0, peerRaw);
+    return {
+        conn: Math.max(0, connRaw - peer),
+        aborted: Math.max(0, abortedRaw - peer),
+        peer: peer,
+    };
+}
+
 function dbSrvRatioPercent(status) {
     if (!status) return null;
-    // 优先使用滚动窗口比率（10 分钟累计，长连接池下样本量天然充足）
-    // 仅当滚动字段不可用时回退到单轮窗口比率（兼容旧版本快照）
-    if (status.roll_sample_eligible === true
-        && status.roll_aborted_connect_ratio !== null
-        && status.roll_aborted_connect_ratio !== undefined) {
-        const pct = Number(status.roll_aborted_connect_ratio) * 100;
+    // 剔除探针噪声后按有效样本量重新判定最小分母闸门（探针会虚增原始分母）
+    const eff = dbSrvEffectiveWindow(status);
+    if (!eff) return null;
+    if (eff.conn >= DBSRV_MIN_SAMPLE) {
+        const pct = (eff.aborted / eff.conn) * 100;
         return Number.isNaN(pct) ? null : pct;
     }
-    if (status.ratio_sample_eligible !== true) return null;
-    if (status.aborted_connect_ratio === null || status.aborted_connect_ratio === undefined) return null;
-    const pct = Number(status.aborted_connect_ratio) * 100;
-    return Number.isNaN(pct) ? null : pct;
+    return null;
 }
 
 // 初始化实例指标趋势图（柱：窗口新建连接；线：运行线程 / 窗口中止率双轴）
@@ -7898,17 +7918,9 @@ function renderDbServerTrend() {
     });
     datasets[1].data = rows.map((r) => (r.threads_running === null || r.threads_running === undefined) ? null : r.threads_running);
     const ratioValues = rows.map((r) => {
-        // 优先用滚动窗口比率（10 分钟累计，样本量充足）
-        if (r.roll_sample_eligible === true
-            && r.roll_aborted_connect_ratio !== null && r.roll_aborted_connect_ratio !== undefined) {
-            const pct = Number(r.roll_aborted_connect_ratio) * 100;
-            return Number.isNaN(pct) ? null : Number(pct.toFixed(3));
-        }
-        // 回退单轮窗口比率（兼容旧快照）
-        if (r.ratio_sample_eligible !== true) return null;
-        if (r.aborted_connect_ratio === null || r.aborted_connect_ratio === undefined) return null;
-        const pct = Number(r.aborted_connect_ratio) * 100;
-        return Number.isNaN(pct) ? null : Number(pct.toFixed(3));
+        // 剔除探针噪声后的有效中止率（与卡片/徽章同口径），样本不足的点为 null 断线
+        const pct = dbSrvRatioPercent(r);
+        return (pct === null || pct === undefined || Number.isNaN(pct)) ? null : Number(pct.toFixed(3));
     });
     // 整个时间窗内都没有合格比率点（低流量实例常见）时，隐藏中止率数据集与右侧 % 轴，避免空轴误导
     const hasRatio = ratioValues.some((v) => v !== null);
@@ -7952,9 +7964,10 @@ function updateDbServerCards(data) {
     const pct = dbSrvRatioPercent(s);
     if (ratioEl) {
         if (pct === null) {
-            // 滚动窗口或单轮窗口：取实际可用的 Δ 值用于「样本不足」提示
-            const cDelta = Number(s.roll_connections_delta ?? s.connections_delta ?? 0);
-            const aDelta = Number(s.roll_aborted_connects_delta ?? s.aborted_connects_delta ?? 0);
+            // 样本不足分支：用剔除探针后的有效 Δ 值判断（探针噪声不参与结论），eff 缺失时回退原口径
+            const eff = dbSrvEffectiveWindow(s);
+            const cDelta = eff ? eff.conn : Number(s.roll_connections_delta ?? s.connections_delta ?? 0);
+            const aDelta = eff ? eff.aborted : Number(s.roll_aborted_connects_delta ?? s.aborted_connects_delta ?? 0);
             if (aDelta === 0) {
                 // 零中止：0% 是确定结论，按正常大字渲染，与其他比率卡片字号字重对齐
                 ratioEl.classList.remove('metric-value--note');
@@ -7980,8 +7993,11 @@ function updateDbServerCards(data) {
         ? s.roll_aborted_connects_delta : s.aborted_connects_delta;
     const rollWindowSec = (s.roll_window_seconds !== null && s.roll_window_seconds !== undefined)
         ? s.roll_window_seconds : s.interval_seconds;
+    // 探针噪声透明化：滚动/单轮窗口存在 peer 增量时附加 ΔProbe，提示红值来源可解释
+    const effNote = dbSrvEffectiveWindow(s);
     _setCardText('db-srv-abort-note',
-        `ΔAborted ${dbSrvNum(rollAbortedDelta)} / ΔConn ${dbSrvNum(rollConnDelta)} · ${dbSrvNum(rollWindowSec, 0)}s`);
+        `ΔAborted ${dbSrvNum(rollAbortedDelta)} / ΔConn ${dbSrvNum(rollConnDelta)} · ${dbSrvNum(rollWindowSec, 0)}s`
+        + (effNote && effNote.peer > 0 ? ` · ΔProbe ${dbSrvNum(effNote.peer)}` : ''));
 
     _setCardText('db-srv-threads', `${dbSrvNum(s.threads_running)} / ${dbSrvNum(s.threads_connected)}`);
     _setCardText('db-srv-threads-note',
@@ -8062,7 +8078,7 @@ function updateDbServerBadge(data) {
         // 版本号移入 tooltip（徽章空间有限）；不在 tooltip 展示实例 host:port（内网连接坐标不外泄）
         s.db_version ? `MySQL ${s.db_version}` : '',
         `${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null
-            ? dbSrvT('monitor.status.insufficient_sample_hint_with_conn', '样本不足（窗口新建 {n} / 阈值 20）').replace('{n}', dbSrvNum(s.connections_delta))
+            ? dbSrvT('monitor.status.insufficient_sample_hint_with_conn', '样本不足（窗口新建 {n} / 阈值 20）').replace('{n}', dbSrvNum((dbSrvEffectiveWindow(s) || {}).conn ?? s.connections_delta))
             : pct.toFixed(2) + '%'}`,
         `${dbSrvT('monitor.digest.tab_recent', '近24h告警候选')}: ${data.recent_slow_count || 0}`,
         s.managed_schemas ? `managed: ${s.managed_schemas}` : ''
@@ -8142,7 +8158,7 @@ function updateDbServerMiniBadge(data) {
         // tooltip 不展示实例 host:port（内网连接坐标不应随悬停/截图外泄）；仅保留非敏感的版本号
         if (s.db_version) tipLines.push(`MySQL ${s.db_version}`);
         tipLines.push(`${dbSrvT('monitor.metric.abort_ratio', '窗口中止连接率')}: ${pct === null
-            ? dbSrvT('monitor.status.insufficient_sample_hint_with_conn', '样本不足（窗口新建 {n} / 阈值 20）').replace('{n}', dbSrvNum(s.connections_delta))
+            ? dbSrvT('monitor.status.insufficient_sample_hint_with_conn', '样本不足（窗口新建 {n} / 阈值 20）').replace('{n}', dbSrvNum((dbSrvEffectiveWindow(s) || {}).conn ?? s.connections_delta))
             : pct.toFixed(2) + '%'}`);
         tipLines.push(`${dbSrvT('monitor.digest.tab_recent', '近24h告警候选')}: ${data.recent_slow_count || 0}`);
     }

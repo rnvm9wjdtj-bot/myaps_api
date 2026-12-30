@@ -100,6 +100,7 @@ def compute_status_deltas(
             "connections_delta": None,
             "aborted_connects_delta": None,
             "aborted_clients_delta": None,
+            "peer_address_errors_delta": None,
             "aborted_connect_ratio": None,
             "ratio_sample_eligible": None,
             "questions_delta": None,
@@ -114,6 +115,10 @@ def compute_status_deltas(
     connections_delta = _counter_delta(cur.get("connections"), prev.get("connections"))
     aborted_connects_delta = _counter_delta(cur.get("aborted_connects"), prev.get("aborted_connects"))
     aborted_clients_delta = _counter_delta(cur.get("aborted_clients"), prev.get("aborted_clients"))
+    # TCP 层中止连接增量（Connection_errors_peer_address）：TCP 握手阶段未获取到对端地址
+    # 即断开的连接，典型为 SLB/健康检查探针半握手 RST；该类连接同时计入
+    # Aborted_connects 与 Connections，中止率计算时分子分母同步扣除
+    peer_address_errors_delta = _counter_delta(cur.get("peer_address_errors"), prev.get("peer_address_errors"))
     questions_delta = _counter_delta(cur.get("questions"), prev.get("questions"))
     slow_queries_delta = _counter_delta(cur.get("slow_queries"), prev.get("slow_queries"))
     deadlocks_delta = _counter_delta(cur.get("deadlocks"), prev.get("deadlocks"))
@@ -137,6 +142,7 @@ def compute_status_deltas(
         "connections_delta": connections_delta,
         "aborted_connects_delta": aborted_connects_delta,
         "aborted_clients_delta": aborted_clients_delta,
+        "peer_address_errors_delta": peer_address_errors_delta,
         "aborted_connect_ratio": ratio,
         "ratio_sample_eligible": eligible,
         "questions_delta": questions_delta,
@@ -155,8 +161,9 @@ def compute_roll_window_deltas(
 ) -> Dict[str, Any]:
     """基于环形缓冲（最近 N 轮累计计数器快照）计算滚动窗口差分与比率。
 
-    history: 按时间升序的 (mono_ts, connections, aborted_connects) 元组列表，
+    history: 按时间升序的 (mono_ts, connections, aborted_connects, peer_address_errors) 元组列表，
              仅保留「当前累计值」字段（差分在调用方通过首尾相减完成）。
+             兼容旧 3 元组（无 peer_address_errors 时按 None 处理，差分输出 None）。
     语义：当前累计值 - 最早一条历史累计值 = 整个滚动窗口内的增量。
     """
     if not history or len(history) < 2:
@@ -164,16 +171,21 @@ def compute_roll_window_deltas(
             "roll_window_seconds": None,
             "roll_connections_delta": None,
             "roll_aborted_connects_delta": None,
+            "roll_peer_address_errors_delta": None,
             "roll_aborted_connect_ratio": None,
             "roll_sample_eligible": None,
         }
 
-    (start_ts, start_conn, start_aborted) = history[0]
-    (end_ts, end_conn, end_aborted) = history[-1]
+    (start_ts, start_conn, start_aborted) = history[0][0], history[0][1], history[0][2]
+    (end_ts, end_conn, end_aborted) = history[-1][0], history[-1][1], history[-1][2]
+    # 兼容旧 3 元组：无 peer_address_errors 时差分为 None，前端回退原口径
+    start_peer = history[0][3] if len(history[0]) > 3 else None
+    end_peer = history[-1][3] if len(history[-1]) > 3 else None
 
     window_seconds = (end_ts - start_ts) if end_ts > start_ts else None
     conn_delta = _counter_delta(end_conn, start_conn)
     aborted_delta = _counter_delta(end_aborted, start_aborted)
+    peer_delta = _counter_delta(end_peer, start_peer)
 
     eligible = conn_delta is not None and conn_delta >= min_connection_sample
     roll_ratio = None
@@ -184,6 +196,7 @@ def compute_roll_window_deltas(
         "roll_window_seconds": round(window_seconds, 3) if window_seconds else None,
         "roll_connections_delta": conn_delta,
         "roll_aborted_connects_delta": aborted_delta,
+        "roll_peer_address_errors_delta": peer_delta,
         "roll_aborted_connect_ratio": roll_ratio,
         "roll_sample_eligible": eligible,
     }
@@ -479,6 +492,12 @@ class DbServerMetricsCollector:
             "connections": _to_int(status.get("connections")),
             "aborted_connects": _to_int(status.get("aborted_connects")),
             "aborted_clients": _to_int(status.get("aborted_clients")),
+            # TCP 层探针噪声计数器：中止率分子分母扣除的噪声类型。
+            # 追加新噪声类型的模板（采集 → 单轮差分 → 滚动窗口 → 落库列 → 前端扣除）
+            # 见 docs/maintenance/mysql-aborted-connects-troubleshooting.md 第 9 节；
+            # 候选仅限 Connection_errors_* 家族（保证 ⊆ Connections 分母），
+            # Connection_errors_accept 为服务器自身故障、Aborted_clients 为应用侧信号，均不得剔除
+            "peer_address_errors": _to_int(status.get("connection_errors_peer_address")),
             "questions": _to_int(status.get("questions")),
             "slow_queries": _to_int(status.get("slow_queries")),
             # INNODB_METRICS 优先，缺失时回退 STATUS
@@ -499,7 +518,12 @@ class DbServerMetricsCollector:
         # 先把本轮累计值推进环形缓冲，再做滚动窗口差分：
         # 窗口为「最早一轮 - 当前轮」= [N-roll_window_rounds, N]，恰好覆盖
         # 最近 roll_window_rounds 个采样区间且包含当前轮，数据不滞后
-        self._roll_history.append((now_mono, cur_counters["connections"], cur_counters["aborted_connects"]))
+        self._roll_history.append((
+            now_mono,
+            cur_counters["connections"],
+            cur_counters["aborted_connects"],
+            cur_counters["peer_address_errors"],
+        ))
         # 仅保留最近 N 轮：超过窗口即弹出最早一条
         while len(self._roll_history) > self.roll_window_rounds + 1:
             self._roll_history.pop(0)
@@ -529,6 +553,7 @@ class DbServerMetricsCollector:
             "connections_total": cur_counters["connections"],
             "aborted_connects_total": cur_counters["aborted_connects"],
             "aborted_clients_total": cur_counters["aborted_clients"],
+            "peer_address_errors_total": cur_counters["peer_address_errors"],
             "questions_total": cur_counters["questions"],
             "slow_queries_total": cur_counters["slow_queries"],
             "data_pending_fsyncs": _to_int(status.get("innodb_data_pending_fsyncs")),
@@ -669,8 +694,10 @@ STATUS_FIELDS: Tuple[str, ...] = (
     "managed_schemas", "threads_connected", "threads_running", "max_used_connections", "max_connections",
     "connections_total", "aborted_connects_total", "aborted_clients_total", "questions_total",
     "slow_queries_total", "interval_seconds", "connections_delta", "aborted_connects_delta",
-    "aborted_clients_delta", "aborted_connect_ratio", "ratio_sample_eligible",
+    "aborted_clients_delta", "peer_address_errors_total", "peer_address_errors_delta",
+    "aborted_connect_ratio", "ratio_sample_eligible",
     "roll_window_seconds", "roll_connections_delta", "roll_aborted_connects_delta",
+    "roll_peer_address_errors_delta",
     "roll_aborted_connect_ratio", "roll_sample_eligible",
     "questions_delta", "questions_rate", "slow_queries_delta", "deadlocks_delta", "lock_timeouts_delta",
     "row_lock_waits_delta", "buffer_pool_wait_free_delta", "data_pending_fsyncs",
@@ -686,8 +713,10 @@ DIGEST_FIELDS: Tuple[str, ...] = (
 
 HISTORY_FIELDS: Tuple[str, ...] = (
     "timestamp", "interval_seconds", "connections_delta", "aborted_connects_delta",
-    "aborted_clients_delta", "aborted_connect_ratio", "ratio_sample_eligible",
+    "aborted_clients_delta", "peer_address_errors_delta",
+    "aborted_connect_ratio", "ratio_sample_eligible",
     "roll_window_seconds", "roll_connections_delta", "roll_aborted_connects_delta",
+    "roll_peer_address_errors_delta",
     "roll_aborted_connect_ratio", "roll_sample_eligible",
     "questions_rate", "threads_connected", "threads_running", "deadlocks_delta", "lock_timeouts_delta",
     "row_lock_waits_delta", "buffer_pool_wait_free_delta", "data_pending_fsyncs",
