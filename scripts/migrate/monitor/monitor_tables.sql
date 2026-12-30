@@ -3,6 +3,17 @@
 -- 版本: V001
 -- 生成时间: 自动生成
 -- 说明: 可重入脚本，支持重复执行和增量更新
+--
+-- 约定（重要）：
+--   本脚本只负责 CREATE TABLE（含基础列），所有「后续新增列」及其索引
+--   一律由 core/database.py 的 ensure_sqlite_monitor_tables() 通过
+--   _ensure_column_exists + CREATE INDEX IF NOT EXISTS 幂等补齐。
+--
+--   原因：本脚本通过 cursor.executescript() 在老库上整体执行，是一个隐式事务。
+--   若此处写入「引用后续新增列的索引」（如 trace_id / request_timestamp），
+--   老库首次执行时该列尚不存在 → "no such column" → 整个 executescript 回滚，
+--   连原本应新建的表（如 db_server_status_snapshots）也一起建不出来。
+--   新增列 / 新索引请务必只在 core/database.py 里维护。
 -- =====================================================
 
 -- =====================================================
@@ -40,7 +51,9 @@ CREATE INDEX IF NOT EXISTS idx_api_requests_is_slow ON api_requests(is_slow);
 CREATE INDEX IF NOT EXISTS idx_api_requests_is_error ON api_requests(is_error);
 CREATE INDEX IF NOT EXISTS idx_api_requests_is_internal ON api_requests(is_internal);
 CREATE INDEX IF NOT EXISTS idx_api_requests_request_id ON api_requests(request_id);
-CREATE INDEX IF NOT EXISTS idx_api_requests_trace_id ON api_requests(trace_id);
+-- 注：trace_id 是后续通过 ALTER TABLE 增量补列的字段，老库在首次执行本脚本时该列尚不存在，
+-- 若在此处创建索引会触发 "no such column: trace_id" 并导致整个 executescript 回滚。
+-- 该索引由 core/database.py 的 ensure_sqlite_monitor_tables() 在补列完成后幂等创建。
 CREATE INDEX IF NOT EXISTS idx_api_requests_client_ip ON api_requests(client_ip);
 CREATE INDEX IF NOT EXISTS idx_api_requests_method ON api_requests(method);
 CREATE INDEX IF NOT EXISTS idx_api_requests_timestamp_status ON api_requests(timestamp, status_code);
@@ -72,8 +85,9 @@ CREATE TABLE IF NOT EXISTS outbound_api_requests (
 
 -- 索引（幂等创建）
 CREATE INDEX IF NOT EXISTS idx_outbound_timestamp ON outbound_api_requests(timestamp);
-CREATE INDEX IF NOT EXISTS idx_outbound_request_timestamp ON outbound_api_requests(request_timestamp);
-CREATE INDEX IF NOT EXISTS idx_outbound_trace_id ON outbound_api_requests(trace_id);
+-- 注：request_timestamp / trace_id 是后续通过 ALTER TABLE 增量补列的字段，老库首次执行本脚本时列尚不存在，
+-- 在此创建索引会触发 "no such column" 并导致整个 executescript 回滚。
+-- 对应索引由 core/database.py 的 ensure_sqlite_monitor_tables() 在补列完成后幂等创建。
 CREATE INDEX IF NOT EXISTS idx_outbound_module ON outbound_api_requests(module);
 CREATE INDEX IF NOT EXISTS idx_outbound_status_code ON outbound_api_requests(status_code);
 CREATE INDEX IF NOT EXISTS idx_outbound_is_error ON outbound_api_requests(is_error);
@@ -103,7 +117,9 @@ CREATE TABLE IF NOT EXISTS system_logs (
 
 -- 索引（幂等创建）
 CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON system_logs(timestamp);
-CREATE INDEX IF NOT EXISTS idx_logs_trace_id ON system_logs(trace_id);
+-- 注：system_logs.trace_id 是后续通过 ALTER TABLE 增量补列的字段，老库首次执行本脚本时列尚不存在，
+-- 在此创建索引会触发 "no such column: trace_id" 并导致整个 executescript 回滚。
+-- idx_logs_trace_id 由 core/database.py 的 ensure_sqlite_monitor_tables() 在补列完成后幂等创建。
 CREATE INDEX IF NOT EXISTS idx_logs_level ON system_logs(level);
 CREATE INDEX IF NOT EXISTS idx_logs_module ON system_logs(module);
 CREATE INDEX IF NOT EXISTS idx_logs_function ON system_logs(function);
