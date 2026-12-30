@@ -7787,21 +7787,25 @@ const DBSRV_MIN_SAMPLE = 20;
 // TCP 层探针噪声剔除：Connection_errors_peer_address 增量是「TCP 半握手即断」的连接
 // （典型为 SLB 健康检查探针），同时计入 Aborted_connects 与 Connections；计算中止率时
 // 分子分母同步扣除。完成三次握手的真异常（认证失败等）不进该计数器，仍正常计率。
-// 旧快照无 peer 字段时按 0 处理，口径退回原始值（向后兼容）。
+// peerKnown 标记字段是否真实存在：旧快照/旧部署（采集库未迁移出 peer 列）时为 false，
+// 此时 peer 按 0 处理（口径退回原始值），但调用方须显式提示「未剔除探针」，避免把
+// 含健康检查探针噪声的原始比率当真值染红告警。
 function dbSrvEffectiveWindow(s) {
     if (!s) return null;
     const useRoll = (s.roll_connections_delta !== null && s.roll_connections_delta !== undefined);
     const connRaw = Number(useRoll ? s.roll_connections_delta : s.connections_delta);
     const abortedRaw = Number(useRoll ? s.roll_aborted_connects_delta : s.aborted_connects_delta);
-    const peerRaw = Number(useRoll
-        ? (s.roll_peer_address_errors_delta ?? 0)
-        : (s.peer_address_errors_delta ?? 0));
+    const peerField = useRoll ? s.roll_peer_address_errors_delta : s.peer_address_errors_delta;
+    // 字段缺失（null/undefined）与字段值为 0 严格区分：前者为旧库未迁移，后者为真无探针
+    const peerKnown = peerField !== null && peerField !== undefined;
+    const peerRaw = Number(peerKnown ? peerField : 0);
     if (Number.isNaN(connRaw) || Number.isNaN(abortedRaw) || Number.isNaN(peerRaw)) return null;
     const peer = Math.max(0, peerRaw);
     return {
         conn: Math.max(0, connRaw - peer),
         aborted: Math.max(0, abortedRaw - peer),
         peer: peer,
+        peerKnown: peerKnown,
     };
 }
 
@@ -7918,7 +7922,10 @@ function renderDbServerTrend() {
     });
     datasets[1].data = rows.map((r) => (r.threads_running === null || r.threads_running === undefined) ? null : r.threads_running);
     const ratioValues = rows.map((r) => {
-        // 剔除探针噪声后的有效中止率（与卡片/徽章同口径），样本不足的点为 null 断线
+        // 剔除探针噪声后的有效中止率（与卡片/徽章同口径），样本不足的点为 null 断线；
+        // peer 字段缺失的旧快照（peerKnown=false）原口径比率不可信，与卡片降级语义一致，断线处理
+        const eff = dbSrvEffectiveWindow(r);
+        if (eff && eff.peerKnown === false) return null;
         const pct = dbSrvRatioPercent(r);
         return (pct === null || pct === undefined || Number.isNaN(pct)) ? null : Number(pct.toFixed(3));
     });
@@ -7982,8 +7989,16 @@ function updateDbServerCards(data) {
             }
         } else {
             ratioEl.classList.remove('metric-value--note');
-            ratioEl.textContent = `${pct.toFixed(2)}%`;
-            ratioEl.style.color = pct >= 5 ? 'var(--error-color)' : pct >= 1 ? 'var(--warning-color)' : 'var(--success-color)';
+            // peer 字段缺失（旧库未迁移/旧部署）：当前比率未剔除健康检查探针噪声，
+            // 不得按真实异常染红告警，降级为次级色并附「含探针」提示，避免误导
+            const effRatio = dbSrvEffectiveWindow(s);
+            const probeUnknown = effRatio && effRatio.peerKnown === false;
+            ratioEl.textContent = probeUnknown
+                ? `${pct.toFixed(2)}% · ${dbSrvT('monitor.status.abort_ratio_probe_unknown', '含探针(未剔除)')}`
+                : `${pct.toFixed(2)}%`;
+            ratioEl.style.color = probeUnknown
+                ? 'var(--text-secondary)'
+                : pct >= 5 ? 'var(--error-color)' : pct >= 1 ? 'var(--warning-color)' : 'var(--success-color)';
         }
     }
     // 注释小字：优先展示滚动窗口 Δ 值与跨度，回退单轮（兼容旧快照）
@@ -7993,11 +8008,14 @@ function updateDbServerCards(data) {
         ? s.roll_aborted_connects_delta : s.aborted_connects_delta;
     const rollWindowSec = (s.roll_window_seconds !== null && s.roll_window_seconds !== undefined)
         ? s.roll_window_seconds : s.interval_seconds;
-    // 探针噪声透明化：滚动/单轮窗口存在 peer 增量时附加 ΔProbe，提示红值来源可解释
+    // 探针噪声透明化：滚动/单轮窗口存在 peer 增量时附加 ΔProbe，提示红值来源可解释；
+    // peer 字段缺失时标注「未剔除探针」口径提示，与卡片大字保持一致
     const effNote = dbSrvEffectiveWindow(s);
+    const probeUnknownNote = effNote && effNote.peerKnown === false;
     _setCardText('db-srv-abort-note',
         `ΔAborted ${dbSrvNum(rollAbortedDelta)} / ΔConn ${dbSrvNum(rollConnDelta)} · ${dbSrvNum(rollWindowSec, 0)}s`
-        + (effNote && effNote.peer > 0 ? ` · ΔProbe ${dbSrvNum(effNote.peer)}` : ''));
+        + (effNote && effNote.peer > 0 ? ` · ΔProbe ${dbSrvNum(effNote.peer)}` : '')
+        + (probeUnknownNote ? ` · ${dbSrvT('monitor.status.abort_ratio_probe_unknown', '含探针(未剔除)')}` : ''));
 
     _setCardText('db-srv-threads', `${dbSrvNum(s.threads_running)} / ${dbSrvNum(s.threads_connected)}`);
     _setCardText('db-srv-threads-note',
@@ -8047,8 +8065,13 @@ function updateDbServerBadge(data) {
     }
     const pct = dbSrvRatioPercent(s);
     let cls = 'healthy';
-    if (pct !== null && pct >= 5) cls = 'error';
-    else if (pct !== null && pct >= 1) cls = 'warning';
+    // peer 字段缺失时比率未剔除探针噪声，不作为真实告警依据，徽章强制按 healthy 避免误红
+    const badgeEff = dbSrvEffectiveWindow(s);
+    const probeUnknown = badgeEff && badgeEff.peerKnown === false;
+    if (!probeUnknown) {
+        if (pct !== null && pct >= 5) cls = 'error';
+        else if (pct !== null && pct >= 1) cls = 'warning';
+    }
     badge.className = `badge ${cls}`;
 
     // 宿主机编译目标 OS·架构（纯 MySQL 协议可得，静态元数据不落库，后端从采集器内存缓存附带）：
@@ -8115,8 +8138,13 @@ function updateDbServerMiniBadge(data) {
         let srvCls = 'healthy';
         if (pct !== null) {
             mainText = `MySQL ${pct.toFixed(2)}%`;
-            if (pct >= 5) srvCls = 'error';
-            else if (pct >= 1) srvCls = 'warning';
+            // peer 字段缺失时比率未剔除探针噪声，不作为真实告警依据，不升级告警级别
+            const miniEff = dbSrvEffectiveWindow(s);
+            const probeUnknown = miniEff && miniEff.peerKnown === false;
+            if (!probeUnknown) {
+                if (pct >= 5) srvCls = 'error';
+                else if (pct >= 1) srvCls = 'warning';
+            }
         } else {
             mainText = `MySQL ${dbSrvNum(s.threads_running)}/${dbSrvNum(s.threads_connected)}`;
         }

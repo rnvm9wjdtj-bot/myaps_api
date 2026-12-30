@@ -304,6 +304,7 @@ window.__i18n_en_US__ = {
     'monitor.status.insufficient_sample_with_conn': 'Insufficient sample ({n} new connections in window)',
     'monitor.status.insufficient_sample_hint_with_conn': 'Insufficient sample (window new {n} / threshold 20)',
     'monitor.status.collect_failed': 'Collection error',
+    'monitor.status.abort_ratio_probe_unknown': 'incl. probes (not excluded)',
     'monitor.status.unavailable': 'Unavailable',
     'monitor.chart.abort_ratio': 'Aborted rate (%)',
     'monitor.chart.threads_running': 'Threads running',

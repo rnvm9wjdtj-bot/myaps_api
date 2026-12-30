@@ -305,6 +305,7 @@ window.__i18n_zh_CN__ = {
     'monitor.status.insufficient_sample_with_conn': '样本不足（窗口仅新建 {n} 条连接）',
     'monitor.status.insufficient_sample_hint_with_conn': '样本不足（窗口新建 {n} / 阈值 20）',
     'monitor.status.collect_failed': '采集异常',
+    'monitor.status.abort_ratio_probe_unknown': '含探针(未剔除)',
     'monitor.status.unavailable': '不可用',
     'monitor.chart.abort_ratio': '窗口中止率(%)',
     'monitor.chart.threads_running': '运行线程',

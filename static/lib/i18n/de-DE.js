@@ -305,6 +305,7 @@ window.__i18n_de_DE__ = {
     'monitor.status.insufficient_sample_with_conn': 'Unzureichende Stichprobe (nur {n} neue Verbindungen im Fenster)',
     'monitor.status.insufficient_sample_hint_with_conn': 'Unzureichende Stichprobe (Fenster neu {n} / Schwellwert 20)',
     'monitor.status.collect_failed': 'Erfassungsfehler',
+    'monitor.status.abort_ratio_probe_unknown': 'inkl. Probes (nicht bereinigt)',
     'monitor.status.unavailable': 'Nicht verfügbar',
     'monitor.chart.abort_ratio': 'Abbrechrate (%)',
     'monitor.chart.threads_running': 'Aktive Threads',
