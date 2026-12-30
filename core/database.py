@@ -655,6 +655,7 @@ REQUIRED_SQLITE_TABLES = [
     "schema_version",
     "db_server_status_snapshots",
     "db_digest_snapshots",
+    "db_bruteforce_source_snapshots",
 ]
 
 

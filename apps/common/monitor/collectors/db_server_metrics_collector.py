@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from globalobjects import logger as log_config
 from globalobjects.db_manager import get_db_managers
 from core.settings import MYAPS_MAIN_DB, MYAPS_DBSET_LIST
-from ..models import DbServerStatusSnapshot, DbDigestSnapshot
+from ..models import DbServerStatusSnapshot, DbDigestSnapshot, DbBruteforceSourceSnapshot
 
 logger = log_config.get_logger(__name__)
 
@@ -295,6 +295,9 @@ class DbServerMetricsCollector:
         self.enabled = _env_bool("DB_SERVER_METRICS_ENABLED", True)
         self.interval = max(15, _env_int("DB_SERVER_METRICS_INTERVAL", 60))
         self.digest_interval = max(60, _env_int("DB_DIGEST_INTERVAL", 300))
+        # 撞库扫描源 IP 榜：host_cache 按来源 IP 聚合认证失败，低频采集（独立于 digest 间隔）
+        self.bruteforce_interval = max(60, _env_int("DB_BRUTEFORCE_INTERVAL", 300))
+        self.bruteforce_top = max(5, min(50, _env_int("DB_BRUTEFORCE_TOP", 10)))
         self.digest_top = max(5, min(100, _env_int("DB_DIGEST_TOP", 20)))
         self.digest_min_count = max(1, _env_int("DB_DIGEST_MIN_COUNT", 1))
         self.min_connection_sample = max(1, _env_int("DB_ABORTED_MIN_CONNECTIONS", 20))
@@ -309,6 +312,10 @@ class DbServerMetricsCollector:
         # 用于滚动窗口差分；实例重启时整体清空，与单轮基线重建同语义
         self._roll_history: list = []
         self._last_digest_ts: float = 0.0
+        # 撞库扫描源 IP 榜：低频采集时间戳 + 上轮 auth_errors 基线（差分用）
+        # 首次启动时必须显式初始化，否则首轮 collect_once 走到撞库分支会 AttributeError 被吞
+        self._last_bruteforce_ts: float = 0.0
+        self._prev_bruteforce: Dict[str, int] = {}
         self._running = False
         self._task: Optional[asyncio.Task] = None
 
@@ -420,6 +427,23 @@ class DbServerMetricsCollector:
             item["rank_sum"] = rank
 
         return list(merged.values())
+
+    async def _fetch_bruteforce(self, manager) -> List[Dict[str, Any]]:
+        """host_cache 中存在认证失败记录的来源 Top-N（按累计认证失败降序）。
+
+        host_cache 行为 MySQL 实例启动以来的按来源 IP 聚合累计，实例重启/TRUNCATE 后清零，
+        host_cache_size 满后按 LRU 驱逐；差分基线在采集器内存中维护并做负增量钳制。
+        """
+        sql = (
+            "SELECT HOST AS host, SUM_CONNECT_ERRORS AS connect_errors, "
+            "COUNT_AUTHENTICATION_ERRORS AS auth_errors, COUNT_HANDSHAKE_ERRORS AS handshake_errors, "
+            "FIRST_ERROR_SEEN AS first_seen, LAST_ERROR_SEEN AS last_seen, "
+            "TIMESTAMPDIFF(SECOND, LAST_ERROR_SEEN, NOW()) AS last_seen_age_seconds "
+            "FROM performance_schema.host_cache "
+            "WHERE COUNT_AUTHENTICATION_ERRORS > 0 "
+            "ORDER BY COUNT_AUTHENTICATION_ERRORS DESC LIMIT %s"
+        )
+        return await self._native_query(manager, sql, [self.bruteforce_top])
 
     # ---------- 主采集流程 ----------
 
@@ -636,6 +660,64 @@ class DbServerMetricsCollector:
                     )[:2000]
                 await snapshot.save(update_fields=["collect_error"])
 
+        # 5) 撞库扫描源 IP 榜（低频；失败不影响状态快照）
+        #    口径：performance_schema.host_cache 按 HOST 聚合的认证失败（公网撞库扫描观测，
+        #    与 TCP 半握手探针噪声 Connection_errors_peer_address 互为印证的另一构成）
+        bruteforce_count = 0
+        if now_mono - self._last_bruteforce_ts >= self.bruteforce_interval:
+            try:
+                bf_rows = await asyncio.wait_for(self._fetch_bruteforce(manager), timeout=self.collect_timeout)
+                bf_objs: List[DbBruteforceSourceSnapshot] = []
+                next_baseline: Dict[str, int] = {}
+                for row in bf_rows:
+                    host = row.get("host")
+                    if not host:
+                        continue
+                    auth_errors = _to_int(row.get("auth_errors"))
+                    prev_auth = self._prev_bruteforce.get(str(host))
+                    # 与上轮差分；新进入榜单的来源（基线无记录）无法分轮，delta 置 None；
+                    # host_cache 清空/驱逐导致累计回退时钳为 0，避免负增量误导
+                    if prev_auth is None or auth_errors is None:
+                        auth_delta = None
+                    else:
+                        auth_delta = max(0, auth_errors - prev_auth)
+                    bf_objs.append(DbBruteforceSourceSnapshot(
+                        timestamp=sample_dt,
+                        snapshot_id=snapshot.id,
+                        host=str(host)[:255],
+                        auth_errors=auth_errors,
+                        auth_errors_delta=auth_delta,
+                        handshake_errors=_to_int(row.get("handshake_errors")),
+                        connect_errors=_to_int(row.get("connect_errors")),
+                        first_seen=_parse_db_datetime(row.get("first_seen")),
+                        last_seen=_parse_db_datetime(row.get("last_seen")),
+                        last_seen_age_hours=(
+                            round(_to_float(row.get("last_seen_age_seconds")) / 3600.0, 2)
+                            if _to_float(row.get("last_seen_age_seconds")) is not None else None
+                        ),
+                    ))
+                    if auth_errors is not None:
+                        next_baseline[str(host)] = auth_errors
+                if bf_objs:
+                    await DbBruteforceSourceSnapshot.bulk_create(bf_objs)
+                bruteforce_count = len(bf_objs)
+                self._last_bruteforce_ts = now_mono
+                # 基线整体替换：本轮未上榜（被驱逐/清空）的来源同步移除，避免陈旧基线
+                self._prev_bruteforce = next_baseline
+            except Exception as exc:
+                if _is_process_priv_error(exc):
+                    # 与 SHOW GLOBAL STATUS 同一权限问题，已在首次命中时统一 WARNING，不再重复打
+                    snapshot.collect_error = (
+                        (snapshot.collect_error + "; " if snapshot.collect_error else "")
+                        + "bruteforce: 缺少 PROCESS 权限（1227），host_cache 不可用"
+                    )[:2000]
+                else:
+                    logger.fail("MySQL 服务端指标采集", "撞库源 IP 榜", str(exc))
+                    snapshot.collect_error = (
+                        (snapshot.collect_error + "; " if snapshot.collect_error else "") + f"bruteforce: {exc}"
+                    )[:2000]
+                await snapshot.save(update_fields=["collect_error"])
+
         # 提交本轮基线（只有核心 STATUS 成功才推进，保证下轮差分连续）
         self._prev_counters = cur_counters
         self._prev_ts = now_mono
@@ -711,6 +793,12 @@ DIGEST_FIELDS: Tuple[str, ...] = (
     "last_seen_age_hours", "rows_examined", "rows_sent", "no_index_used", "rank_avg", "rank_sum",
 )
 
+BRUTEFORCE_FIELDS: Tuple[str, ...] = (
+    "id", "timestamp", "snapshot_id", "host",
+    "auth_errors", "auth_errors_delta", "handshake_errors", "connect_errors",
+    "first_seen", "last_seen", "last_seen_age_hours",
+)
+
 HISTORY_FIELDS: Tuple[str, ...] = (
     "timestamp", "interval_seconds", "connections_delta", "aborted_connects_delta",
     "aborted_clients_delta", "peer_address_errors_delta",
@@ -734,6 +822,16 @@ def status_to_dict(obj: Optional[DbServerStatusSnapshot]) -> Optional[Dict[str, 
 def digest_to_dict(obj: DbDigestSnapshot) -> Dict[str, Any]:
     result: Dict[str, Any] = {}
     for name in DIGEST_FIELDS:
+        value = getattr(obj, name, None)
+        if name in ("timestamp", "first_seen", "last_seen"):
+            value = _iso_or_none(value)
+        result[name] = value
+    return result
+
+
+def bruteforce_to_dict(obj: DbBruteforceSourceSnapshot) -> Dict[str, Any]:
+    result: Dict[str, Any] = {}
+    for name in BRUTEFORCE_FIELDS:
         value = getattr(obj, name, None)
         if name in ("timestamp", "first_seen", "last_seen"):
             value = _iso_or_none(value)
@@ -766,6 +864,31 @@ async def list_latest_digests(limit: int = 50) -> Tuple[Optional[int], List[Dict
 
     rows = sorted(rows, key=_sort_key)[: max(1, min(200, limit))]
     return snapshot_id, [digest_to_dict(row) for row in rows]
+
+
+async def list_latest_bruteforce(limit: int = 20) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+    """返回最近一轮撞库扫描源 IP 榜（窗口认证失败差分降序，新来源与累计值兜底）。"""
+    latest = await DbBruteforceSourceSnapshot.all().order_by("-id").first()
+    if latest is None:
+        return None, []
+
+    snapshot_id = latest.snapshot_id
+    if snapshot_id is not None:
+        rows = await DbBruteforceSourceSnapshot.filter(snapshot_id=snapshot_id)
+    else:
+        rows = await DbBruteforceSourceSnapshot.filter(timestamp=latest.timestamp)
+    rows = list(rows)
+
+    def _sort_key(obj: DbBruteforceSourceSnapshot):
+        delta = obj.auth_errors_delta
+        return (
+            not (delta is None),                             # 新进入榜单（delta=None）排最前（False<True）
+            -(delta if delta is not None else 0),            # 窗口增量降序
+            -(obj.auth_errors if obj.auth_errors is not None else 0),  # 累计降序兜底
+        )
+
+    rows = sorted(rows, key=_sort_key)[: max(1, min(100, limit))]
+    return _iso_or_none(latest.timestamp), [bruteforce_to_dict(row) for row in rows]
 
 
 async def get_status_history(hours: float = 1.0, limit: int = 2000) -> List[Dict[str, Any]]:

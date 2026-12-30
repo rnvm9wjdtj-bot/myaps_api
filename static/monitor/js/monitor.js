@@ -67,6 +67,7 @@ window.addEventListener('langchange', () => {
     updateDbDetailMergedBadge();
     updateRedisBadge();
     renderDigestTable();
+    renderBruteforceTable();
     refreshStatusIndicatorI18n();
     // 语言切换时重渲染收发请求 badge 小字（含插值文案）
     updateHttpIoBadgeRpm();
@@ -7781,6 +7782,15 @@ function dbSrvHm(ts) {
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+// 月-日 时:分（撞库首次尝试等需跨天区分的场景）
+function dbSrvMdhm(ts) {
+    if (!ts) return '--';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '--';
+    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} `
+        + `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 // 比率最小分母阈值（与后端 DB_ABORTED_MIN_CONNECTIONS 默认值一致）
 const DBSRV_MIN_SAMPLE = 20;
 
@@ -8283,6 +8293,52 @@ function renderDigestTable() {
     });
 }
 
+// 撞库扫描源 IP 榜渲染：host_cache 按来源 IP 聚合的认证失败，Δ 为与上一轮采集的差分
+function renderBruteforceTable() {
+    const tbody = document.getElementById('db-bruteforce-tbody');
+    const empty = document.getElementById('db-bruteforce-empty');
+    if (!tbody) return;
+
+    const rows = !_dbServerLatest ? [] : (_dbServerLatest.bruteforce_sources || []);
+    const countEl = document.getElementById('bruteforce-count-badge');
+    if (countEl) countEl.textContent = String(rows.length);
+
+    tbody.innerHTML = '';
+    if (!rows.length) {
+        if (empty) {
+            empty.style.display = 'block';
+            empty.textContent = dbSrvT('monitor.bruteforce.empty', '无认证失败记录（未观测到撞库扫描）');
+        }
+        return;
+    }
+    if (empty) empty.style.display = 'none';
+
+    rows.forEach((d) => {
+        const tr = document.createElement('tr');
+        tr.className = 'digest-row';
+
+        // null/undefined（新进入榜单，无上一轮基线）归一为 NaN，避免 Number(null)===0 与真实增量 0 混淆
+        const rawDelta = d.auth_errors_delta;
+        const delta = (rawDelta === null || rawDelta === undefined) ? NaN : Number(rawDelta);
+        // 窗口内有新增认证失败（Δ>0）标红提示仍在活跃撞库；累计高但 Δ 无增长保持中性；
+        // Δ 缺失（新进入榜单）显示 — 并以 title 说明
+        const active = Number.isFinite(delta) && delta > 0;
+        const deltaText = Number.isFinite(delta)
+            ? String(delta)
+            : `<span title="${escapeHtml(dbSrvT('monitor.bruteforce.new_source_hint', '新进入榜单的来源，暂无上轮基线'))}">—</span>`;
+
+        tr.innerHTML =
+            `<td class="digest-sql-cell" style="font-family:monospace;">${escapeHtml(String(d.host || '--'))}</td>` +
+            `<td class="digest-num ${active ? 'digest-num-warn' : ''}">${deltaText}</td>` +
+            `<td class="digest-num">${dbSrvNum(d.auth_errors)}</td>` +
+            `<td class="digest-num">${dbSrvNum(d.handshake_errors)}</td>` +
+            `<td class="digest-age">${escapeHtml(dbSrvMdhm(d.first_seen))}</td>` +
+            `<td class="digest-age">${dbSrvFormatAge(d.last_seen_age_hours)}</td>`;
+
+        tbody.appendChild(tr);
+    });
+}
+
 async function fetchDbServerLatest() {
     try {
         const resp = await fetch(DB_SERVER_LATEST_URL);
@@ -8291,6 +8347,7 @@ async function fetchDbServerLatest() {
         updateDbServerCards(_dbServerLatest);
         updateDbServerMiniBadge(_dbServerLatest);
         renderDigestTable();
+        renderBruteforceTable();
     } catch (error) {
         // 瞬时失败保留上一轮数据，避免页面闪烁成空态
         console.error('获取 MySQL 服务端指标失败:', error);

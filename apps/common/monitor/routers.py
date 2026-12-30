@@ -26,6 +26,7 @@ from .models import APIRequest, OutboundAPIRequest, SystemLog
 from .collectors.db_server_metrics_collector import (
     get_latest_status,
     list_latest_digests,
+    list_latest_bruteforce,
     get_status_history,
     status_to_dict,
     filter_recent_slow,
@@ -764,6 +765,12 @@ async def get_db_server_metrics_latest(
         status_obj = await get_latest_status()
         snapshot_id, digests = await list_latest_digests(safe_digest_limit)
         recent_slow = filter_recent_slow(digests, active_hours=safe_active_hours)
+        # 撞库扫描源 IP 榜（host_cache 按来源 IP 聚合认证失败，低频采集）
+        try:
+            bruteforce_updated_at, bruteforce_sources = await list_latest_bruteforce(limit=20)
+        except Exception as bf_exc:
+            logger.warning(f"撞库源 IP 榜读取失败（不影响主指标）: {bf_exc}")
+            bruteforce_updated_at, bruteforce_sources = None, []
         # 宿主机编译目标 OS/架构（静态元数据，不落库）：从采集器内存缓存附带，供前端徽章渲染
         host_meta = {}
         try:
@@ -782,6 +789,8 @@ async def get_db_server_metrics_latest(
             "digests": digests,
             "recent_slow": recent_slow,
             "recent_slow_count": len(recent_slow),
+            "bruteforce_updated_at": bruteforce_updated_at,
+            "bruteforce_sources": bruteforce_sources,
         }
     except Exception as e:
         logger.error(f"获取 MySQL 服务端指标最新快照失败: {e}", exc_info=True)
@@ -792,6 +801,8 @@ async def get_db_server_metrics_latest(
             "digests": [],
             "recent_slow": [],
             "recent_slow_count": 0,
+            "bruteforce_updated_at": None,
+            "bruteforce_sources": [],
             "error": str(e),
         }
 

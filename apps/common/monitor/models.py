@@ -435,6 +435,38 @@ class DbDigestSnapshot(Model):
         ]
 
 
+class DbBruteforceSourceSnapshot(Model):
+    """公网撞库扫描源 IP 快照（performance_schema.host_cache，按来源 IP 聚合认证失败）。
+
+    背景：MySQL 端口经 EIP 直接暴露公网时，互联网扫描器完成 TCP 握手后发送 MySQL
+    协议包以 root/弱口令撞库，认证失败计入 Aborted_connects（不进 TCP 层的
+    Connection_errors_peer_address），是中止连接率中探针噪声之外的第二构成。
+    本表按采集轮次落 host_cache 中 COUNT_AUTHENTICATION_ERRORS > 0 的来源 Top-N。
+    """
+
+    id = fields.IntField(primary_key=True, auto_generate=True)
+    timestamp = fields.DatetimeField(default=lambda: datetime.now(timezone.utc), description="采样时间(UTC)")
+    snapshot_id = fields.IntField(null=True, index=True, description="关联的 db_server_status_snapshots.id")
+
+    host = fields.CharField(max_length=255, description="来源 IP 或主机名（host_cache.HOST）")
+    auth_errors = fields.BigIntField(null=True, description="COUNT_AUTHENTICATION_ERRORS 累计值")
+    auth_errors_delta = fields.BigIntField(null=True, description="与上轮采集的认证失败差分；新进入榜单的来源为 None")
+    handshake_errors = fields.BigIntField(null=True, description="COUNT_HANDSHAKE_ERRORS 累计值")
+    connect_errors = fields.BigIntField(null=True, description="SUM_CONNECT_ERRORS 累计值")
+    first_seen = fields.DatetimeField(null=True, description="FIRST_ERROR_SEEN（MySQL 服务器时区）")
+    last_seen = fields.DatetimeField(null=True, description="LAST_ERROR_SEEN（MySQL 服务器时区）")
+    last_seen_age_hours = fields.FloatField(null=True, description="距采样时 LAST_ERROR_SEEN 的小时数（SQL 内 TIMESTAMPDIFF 计算，避免时区偏差）")
+
+    class Meta:
+        table = "db_bruteforce_source_snapshots"
+        default_connection = SQLITE_FILE
+        indexes = [
+            ("timestamp",),
+            ("host",),
+            ("snapshot_id",),
+        ]
+
+
 # class APILog(Model):
 #     """API 相关日志模型"""
 #     id = fields.IntField(primary_key=True, auto_generate=True)

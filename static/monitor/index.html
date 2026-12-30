@@ -531,6 +531,30 @@
                         </div>
                         <div id="db-digest-empty" class="digest-empty" style="display:none;" data-i18n="monitor.digest.empty">当前榜单暂无记录</div>
                     </div>
+
+                    <div class="digest-section" style="margin-top:14px;">
+                        <div class="digest-header-row">
+                            <h3 style="margin:0;" data-i18n="monitor.card.bruteforce_top">撞库扫描源 IP Top-N</h3>
+                            <span class="digest-count-badge" id="bruteforce-count-badge">0</span>
+                        </div>
+                        <div class="digest-source-hint" data-i18n="monitor.bruteforce.source_hint">口径：performance_schema.host_cache 按来源 IP 聚合的认证失败（公网撞库扫描），中止连接率中探针噪声之外的第二构成。认证失败 Δ 为与上一轮采集的差分，Δ &gt; 0 标红表示仍在活跃撞库。</div>
+                        <div class="db-detail-table-container">
+                            <table class="db-detail-table" id="db-bruteforce-table">
+                                <thead>
+                                    <tr>
+                                        <th data-i18n="monitor.bruteforce.col_source">来源 IP</th>
+                                        <th data-i18n="monitor.bruteforce.col_auth_delta">认证失败 Δ</th>
+                                        <th data-i18n="monitor.bruteforce.col_auth_total">认证失败累计</th>
+                                        <th data-i18n="monitor.bruteforce.col_handshake">握手错误累计</th>
+                                        <th data-i18n="monitor.bruteforce.col_first">首次尝试</th>
+                                        <th data-i18n="monitor.bruteforce.col_last">最近尝试</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="db-bruteforce-tbody"></tbody>
+                            </table>
+                        </div>
+                        <div id="db-bruteforce-empty" class="digest-empty" style="display:none;" data-i18n="monitor.bruteforce.empty">无认证失败记录（未观测到撞库扫描）</div>
+                    </div>
                 </div>
             </section>
         </main>
@@ -1052,6 +1076,6 @@
     </div>
 
     <script src="/static/monitor/js/om-auth.js?v=20261225-trigger1"></script>
-    <script src="/static/monitor/js/monitor.js?v=20261230-abortprobe"></script>
+    <script src="/static/monitor/js/monitor.js?v=20261230-bruteforce1"></script>
 </body>
 </html>

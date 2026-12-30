@@ -10,6 +10,7 @@ from .models import (
     FailedOperation,
     DbServerStatusSnapshot,
     DbDigestSnapshot,
+    DbBruteforceSourceSnapshot,
     HIDDEN_INBOUND_PATH_PREFIXES,
 )
 from globalobjects import logger as log_config
@@ -1147,16 +1148,17 @@ async def clean_all_old_data(days: int = MONITOR_RETENTION_DAYS):
     except Exception as e:
         logger.fail("系统日志记录清理", "", str(e))
 
-    # 清理 MySQL 服务端指标快照（状态快照 + digest 榜单快照，同一保留周期）
+    # 清理 MySQL 服务端指标快照（状态快照 + digest 榜单快照 + 撞库源 IP 快照，同一保留周期）
     try:
         logger.info("开始清理 MySQL 服务端指标快照...")
         cutoff_date = datetime.now(timezone.utc) - timedelta(days=days)
         status_deleted = await DbServerStatusSnapshot.filter(timestamp__lt=cutoff_date).delete()
         digest_deleted = await DbDigestSnapshot.filter(timestamp__lt=cutoff_date).delete()
-        count = (status_deleted or 0) + (digest_deleted or 0)
+        bruteforce_deleted = await DbBruteforceSourceSnapshot.filter(timestamp__lt=cutoff_date).delete()
+        count = (status_deleted or 0) + (digest_deleted or 0) + (bruteforce_deleted or 0)
         deleted_count += count
         logger.success(
-            f"MySQL 服务端指标快照清理（状态 {status_deleted or 0} 条，digest {digest_deleted or 0} 条）"
+            f"MySQL 服务端指标快照清理（状态 {status_deleted or 0} 条，digest {digest_deleted or 0} 条，撞库 {bruteforce_deleted or 0} 条）"
         )
     except Exception as e:
         logger.fail("MySQL 服务端指标快照清理", "", str(e))

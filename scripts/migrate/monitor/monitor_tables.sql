@@ -294,6 +294,26 @@ CREATE INDEX IF NOT EXISTS idx_db_digest_digest ON db_digest_snapshots(digest);
 CREATE INDEX IF NOT EXISTS idx_db_digest_last_seen ON db_digest_snapshots(last_seen);
 CREATE INDEX IF NOT EXISTS idx_db_digest_snapshot ON db_digest_snapshots(snapshot_id);
 
+-- 10. 公网撞库扫描源 IP 快照表（performance_schema.host_cache 按来源 IP 聚合认证失败）
+-- =====================================================
+CREATE TABLE IF NOT EXISTS db_bruteforce_source_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+    snapshot_id INTEGER,
+    host VARCHAR(255) NOT NULL,
+    auth_errors BIGINT,
+    auth_errors_delta BIGINT,
+    handshake_errors BIGINT,
+    connect_errors BIGINT,
+    first_seen DATETIME,
+    last_seen DATETIME,
+    last_seen_age_hours REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_db_bruteforce_ts ON db_bruteforce_source_snapshots(timestamp);
+CREATE INDEX IF NOT EXISTS idx_db_bruteforce_host ON db_bruteforce_source_snapshots(host);
+CREATE INDEX IF NOT EXISTS idx_db_bruteforce_snapshot ON db_bruteforce_source_snapshots(snapshot_id);
+
 -- =====================================================
 -- 完成提示与验证
 -- =====================================================
