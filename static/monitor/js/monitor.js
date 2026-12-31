@@ -161,17 +161,18 @@ async function openOmPage() {
     }
 }
 
-// 绑定隐藏入口：仅 #om-entry-emoji 在 Shift+双击 时触发
-// （用 Shift 而非 Ctrl：macOS 下 Ctrl+单击会被映射为右键菜单，且跨平台行为不一致）
+// 绑定隐藏入口：仅 #om-entry-emoji 在 Shift+Alt+双击 时触发
+// （用 Shift+Alt 双键组合而非单 Shift：进一步提高误触门槛，普通用户即便双击也不会触发；
+//   不用 Ctrl：macOS 下 Ctrl+单击会被映射为右键菜单，且跨平台行为不一致）
 (function bindOmEntry() {
     const emoji = document.getElementById('om-entry-emoji');
     if (!emoji) return;
     emoji.addEventListener('dblclick', (e) => {
-        if (e.shiftKey) {
+        if (e.shiftKey && e.altKey) {
             e.preventDefault();
             openOmPage();
         }
-        // 非 Shift 的双击：什么都不做（保持隐身）
+        // 其他双击（无修饰键 / 仅 Shift / 仅 Alt）：什么都不做（保持隐身）
     });
 })();
 
@@ -1494,13 +1495,31 @@ function updateResourceDisplay(data, networkUpload = 0, networkDownload = 0) {
             fdBar.style.display = '';
             fdBar.style.width = `${Math.min(fd.percent, 100)}%`;
             fdBar.className = `progress-fill ${getProgressClass(fd.percent)}`;
+        } else if (isHandles) {
+            // Windows 句柄数无上限：复用 percent/进度条展示「每线程平均句柄数」
+            // 句柄泄漏的典型信号是 handles 涨而 threads 不涨，比值会显著上升。
+            // 阈值经验值：正常进程 5~50 句柄/线程；超过 100 提示关注，超过 200 视为告警。
+            const threads = Number(data.threads) || 0;
+            const handlesPerThread = threads > 0 ? (Number(fd.current) || 0) / threads : 0;
+            const fmt = (v) => v >= 100 ? v.toFixed(0) : v.toFixed(1);
+            fdPercentEl.textContent = `${fmt(handlesPerThread)}/线程`;
+            fdPercentEl.style.display = '';
+            fdBar.style.display = '';
+            // 进度条按 200 句柄/线程为满格折算
+            const barPercent = Math.min((handlesPerThread / 200) * 100, 100);
+            fdBar.style.width = `${barPercent}%`;
+            // 颜色按句柄/线程阈值分档：<100 绿、100~200 黄、>200 红
+            const barClass = handlesPerThread > 200 ? 'progress-fill error'
+                : handlesPerThread > 100 ? 'progress-fill warning'
+                : 'progress-fill';
+            fdBar.className = barClass;
         } else {
-            // Windows 句柄数无上限 / 无 rlimit：隐藏 percent 与进度条
+            // Linux 拿不到 percent 的降级场景：隐藏 percent 与进度条
             fdPercentEl.style.display = 'none';
             fdBar.style.display = 'none';
         }
         fdUsageEl.title = isHandles
-            ? (typeof i18n !== 'undefined' ? i18n.t('monitor.tip.handles') : 'Windows 进程句柄总数（无每进程软上限，观察趋势即可）')
+            ? (typeof i18n !== 'undefined' ? i18n.t('monitor.tip.handles') : 'Windows 进程句柄总数；右侧为每线程平均句柄数，超过 100 提示关注句柄泄漏趋势')
             : (typeof i18n !== 'undefined'
                 ? i18n.t('monitor.tip.fd', { soft: fd.soft ?? '--', hard: fd.hard ?? '--' })
                 : `软限制: ${fd.soft ?? '--'} / 硬限制: ${fd.hard ?? '--'}`);
@@ -1688,14 +1707,23 @@ function _applyAlignedDivergingScales(yScale, y2Scale, yNegPeak, yPosPeak, y2Neg
     // 且正/反向比例不再因互相拉伸而失真。
     const targetRatio = (ratioY + ratioY2) / 2;
 
-    // 对每个轴：按 targetRatio 分配正负侧，range 取两侧约束的较大值，保证数据不截断
-    const adjustScale = (scale, neg, pos) => {
+    // 对每个轴：按 targetRatio 分配正负侧，range 取两侧约束的较大值，保证数据不截断。
+    // forceInteger=true 时对最终正负量程做 Math.ceil：请求数轴语义是「次数」，
+    // targetRatio 平均后算出的 finalNeg/finalPos 可能是小数（如 2.69），
+    // 会被 _buildDivergingAxisTicks 原样落成刻度（曾渲染出 ±2.7 的小数刻度）。
+    // 字节轴（y2）允许非整数，保持原浮点逻辑。
+    const adjustScale = (scale, neg, pos, forceInteger = false) => {
         const rangeFromNeg = neg / targetRatio;           // 入站侧约束：range 至少要这么大
         const rangeFromPos = pos / (1 - targetRatio);      // 出站侧约束
         const scaleRange = Math.max(rangeFromNeg, rangeFromPos);
 
-        const finalNeg = scaleRange * targetRatio;
-        const finalPos = scaleRange * (1 - targetRatio);
+        let finalNeg = scaleRange * targetRatio;
+        let finalPos = scaleRange * (1 - targetRatio);
+        if (forceInteger) {
+            // 向上取整到整数，保证 limit 本身为整数，下游 step 生成的刻度也必然是整数
+            finalNeg = Math.ceil(finalNeg);
+            finalPos = Math.ceil(finalPos);
+        }
 
         scale.min = -finalNeg;
         scale.max = finalPos;
@@ -1706,8 +1734,9 @@ function _applyAlignedDivergingScales(yScale, y2Scale, yNegPeak, yPosPeak, y2Neg
         };
     };
 
-    adjustScale(yScale, yNeg, yPos);
-    adjustScale(y2Scale, y2Neg, y2Pos);
+    // y = 请求数轴（次数）→ 强制整数量程；y2 = 字节流量轴 → 允许非整数
+    adjustScale(yScale, yNeg, yPos, true);
+    adjustScale(y2Scale, y2Neg, y2Pos, false);
 }
 
 // 延迟阈值颜色（ms）：返回 Chart.js 颜色

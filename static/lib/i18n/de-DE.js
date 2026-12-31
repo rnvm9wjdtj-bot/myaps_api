@@ -80,7 +80,7 @@ window.__i18n_de_DE__ = {
     'monitor.tip.threads_sub': 'Spitze {peak} · Δ {delta}',
     'monitor.metric.fd': 'Dateideskriptoren (Prozess)',
     'monitor.metric.handles': 'Prozess-Handles',
-    'monitor.tip.handles': 'Gesamtzahl der Windows-Prozesshandles (kein Soft-Limit pro Prozess; Trend beobachten)',
+    'monitor.tip.handles': 'Gesamtzahl der Windows-Prozesshandles; rechts wird der Durchschnitt pro Thread angezeigt, >100 deutet auf einen Handle-Leak hin',
     'monitor.metric.disk_io': 'Festplatten-I/O',
     'monitor.tip.metric_disk_io': 'Hauptwert: links = Schreiben (Input) IOPS, rechts = Lesen (Output) IOPS; kleiner Text = mittlere E/A-Latenz (await); Fortschrittsbalken = Festplattenauslastung (%util); Durchsatz im Tooltip. Spiegelt E/A-Last durch Datenimport, -bereinigung und -export wider (Windows/Linux).',
     'monitor.tip.fd': 'Soft-Limit: {soft} / Hard-Limit: {hard}',
