@@ -1212,10 +1212,33 @@ async def vacuum_sqlite_database():
     长事务守护：持全局写锁超过 VACUUM_MAX_HOLD_SECONDS 仍未完成时，主动放弃等待
     （Python 写锁释放，线程任务在后台自然结束，期间 SQLite 层可能短暂 busy），
     避免 VACUUM 被异常膨胀的 WAL 或磁盘拖死时长期阻塞本进程所有 SQLite 读写。
+
+    可观测性：超时分支与后台线程自然结束时，均落日志（库/WAL 文件大小、实际持锁时长），
+    便于在不登生产服务器的前提下，仅靠监控面板时间线判断「VACUUM 跑了多久、是否 WAL 膨胀」。
     """
     import asyncio
+    import os
+    import time
     import sqlite3
     from core.settings import SQLITE_DB_PATH
+
+    def _fmt_size(num_bytes: int) -> str:
+        mb = num_bytes / (1024 * 1024)
+        return f"{mb:.1f}MB"
+
+    def _sizes() -> str:
+        """采集主库与 WAL 文件大小，供超时/收尾日志定位 WAL 膨胀"""
+        main = 0
+        wal = 0
+        try:
+            main = os.path.getsize(str(SQLITE_DB_PATH))
+        except OSError:
+            pass
+        try:
+            wal = os.path.getsize(str(SQLITE_DB_PATH) + "-wal")
+        except OSError:
+            pass
+        return f"db={_fmt_size(main)}, wal={_fmt_size(wal)}"
 
     def _vacuum():
         # 加长锁等待，VACUUM 需独占锁，避免与其它写入并发时过早报 database is locked
@@ -1240,14 +1263,36 @@ async def vacuum_sqlite_database():
     from apps.common.monitor.sqlite_batch_writer import _SQLITE_WRITE_LOCK
 
     async with _SQLITE_WRITE_LOCK:
+        started_at = time.monotonic()
+        # 底层线程 future 独立于 wait_for —— 绝不能把它直接传给 wait_for，否则
+        # 超时会 cancel 这个 future（Python 3.12 实测：fut.cancelled=True），收尾协程
+        # 便无法 await 到真实结束时刻。改用「挂起一个带超时的观察者协程」，底层 future
+        # 全程不被 cancel，后台线程自然跑完后，收尾协程能收到真实结束事件。
+        vacuum_future = asyncio.ensure_future(asyncio.to_thread(_vacuum))
         try:
-            await asyncio.wait_for(asyncio.to_thread(_vacuum), timeout=VACUUM_MAX_HOLD_SECONDS)
+            await asyncio.wait_for(
+                asyncio.shield(vacuum_future), timeout=VACUUM_MAX_HOLD_SECONDS
+            )
+            logger.info(f"SQLite VACUUM 完成，耗时 {time.monotonic() - started_at:.0f}s（{_sizes()}）")
         except asyncio.TimeoutError:
-            # 注意：超时只能放弃协程等待并释放 Python 写锁，无法中止已进入线程池的
-            # VACUUM —— 它会在后台线程跑完后自然结束。期间后续写入在 Python 锁层不再
-            # 排队，但仍可能在 SQLite 层短暂 busy 等待/报错，直至后台 VACUUM 完成。
+            # 超时只能放弃协程等待并释放 Python 写锁，无法中止后台 VACUUM 线程 ——
+            # 它会在 vacuum_future 上自然跑完。派生一个守护协程继续 await 这个原 future，
+            # 等它真正结束时落一条 INFO，把「实际持锁时长」补上，与本 WARNING 拼出完整
+            # 持锁区间，无需登服务器即可还原 VACUUM 真实耗时。
+            async def _await_bg_vacuum_done():
+                try:
+                    await vacuum_future
+                    logger.info(
+                        f"SQLite 后台 VACUUM 线程已自然结束，"
+                        f"实际持锁 {time.monotonic() - started_at:.0f}s（{_sizes()}）"
+                    )
+                except Exception as e:
+                    logger.warning(f"SQLite 后台 VACUUM 线程异常结束: {e}（{_sizes()}）")
+
+            asyncio.ensure_future(_await_bg_vacuum_done())
             logger.warning(
                 f"SQLite VACUUM 持锁超过 {VACUUM_MAX_HOLD_SECONDS:.0f}s，"
                 "已释放进程写锁放弃等待；后台 VACUUM 线程继续执行，"
                 "期间写入可能出现短暂 busy，直至其自然结束"
+                f"（{_sizes()}）"
             )
