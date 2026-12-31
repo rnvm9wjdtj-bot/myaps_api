@@ -4,6 +4,7 @@ from apps.io_api.routers import rt as io_rt
 from apps.data_opt.routers import rt as do_rt
 from apps.data_opt.mds.staging_routers import rt as mds_rt
 from apps.common.monitor.routers import router as monitor_rt
+from apps.common.monitor.db_admin_actions import router as db_admin_rt
 from apps.common.help.routers import router as help_rt
 from apps.data_opt.mds.config_generator import TABLE_DISPLAY_CONFIG
 from apps.data_opt.mds.staging_cleaner import STAGING_TABLE_CONFIG
@@ -132,6 +133,7 @@ def register_routes(app):
     app.include_router(do_rt, prefix="/do", tags=[], include_in_schema=False)
     app.include_router(mds_rt, prefix="/api", tags=["数据清洗"], include_in_schema=False)
     app.include_router(monitor_rt, tags=["monitor"], include_in_schema=False)
+    app.include_router(db_admin_rt, tags=["db-admin"], include_in_schema=False)
     app.include_router(help_rt, tags=["help"], include_in_schema=False)
 
 
@@ -150,6 +152,12 @@ def register_routes(app):
     @app.get("/monitor/history-logs", response_class=HTMLResponse, include_in_schema=False)
     async def history_logs_page():
         file_path = os.path.join(BASE_DIR, "static", "monitor", "history-logs.html")
+        with open(file_path, "r", encoding="utf-8") as f:
+            return f.read()
+
+    @app.get("/monitor/db-admin", response_class=HTMLResponse, include_in_schema=False)
+    async def db_admin_page():
+        file_path = os.path.join(BASE_DIR, "static", "monitor", "db-admin.html")
         with open(file_path, "r", encoding="utf-8") as f:
             return f.read()
 

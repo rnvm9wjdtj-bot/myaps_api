@@ -810,6 +810,13 @@ DBPOOL_MAX_BACKOFF=300.0          # 主动恢复重试退避上限（秒）
 5. **测试覆盖**: 新功能应包含单元测试
 6. **配置管理**: 避免硬编码，使用环境变量和配置对象
 7. **数据库命名**: 表名用snake_case，列名用PascalCase，注意大小写敏感
+8. **修改后端代码后必须重启服务**: 改 `apps/**` 或 `core/**` 后，dev server 不会自动热重载（uvicorn 没开 `--reload`），必须 `./scripts/dev_server.sh restart`，否则前端会看到 403/旧路由不存在的现象。
+9. **Tabulator 在 flex 布局里的高度陷阱**: 表格容器必须满足以下条件，否则会出现"高度爆炸到几万 px"或"无法滚动"：
+   - 父级 `display:flex; flex-direction:column`
+   - 表格容器自身 `flex:1; min-height:0; overflow:hidden`
+   - 若外层是 CSS Grid，必须显式声明 `grid-template-rows: minmax(0, 1fr)`，否则 implicit row 会被内容撑开
+   - 初始化 Tabulator 时不要写死 `height:'100%'`，用 `requestAnimationFrame` 读父容器 `offsetHeight` 后传入
+10. **ORM 主键 vs 业务键是两回事**: Tortoise 的 `_meta.pk` 一般是自增 id，而业务批量操作（如 t_supply 改 Status）的 WHERE 条件要用业务主键（SupplyNo）。项目内统一通过 `DbManager._get_conflict_fields()` 拿到业务键列表，不要用 `_meta.pk.name`。
 
 ## 故障排除
 

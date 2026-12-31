@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>主账套数据管理</title>
+    <link rel="icon" type="image/svg+xml" href="/static/monitor/favicon.svg">
+    <link rel="stylesheet" href="/static/monitor/lib/tabulator_modern.min.css">
+    <style>
+        * { box-sizing: border-box; }
+        html, body { margin: 0; padding: 0; height: 100%; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background-color: #f3f4f8;
+            color: #1f2937;
+            line-height: 1.6;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            padding: 16px 20px;
+            min-height: 0;
+            max-width: 100%;
+        }
+
+        /* Header */
+        .header {
+            background: linear-gradient(135deg, #1d4ed8 0%, #0f2f6f 55%, #0b1220 100%);
+            padding: 14px 24px;
+            border-radius: 8px;
+            box-shadow: 0 4px 16px rgba(11, 18, 32, 0.35);
+            margin-bottom: 12px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            color: #fff;
+            flex-shrink: 0;
+        }
+        .header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+        .header .meta { font-size: 13px; opacity: 0.85; }
+        .header a { color: #67e8f9; text-decoration: none; font-size: 13px; }
+
+        /* 主布局：左表列表 + 右工作区，占满剩余高度 */
+        .layout {
+            flex: 1;
+            display: grid;
+            grid-template-columns: 280px minmax(0, 1fr);
+            grid-template-rows: minmax(0, 1fr);
+            gap: 16px;
+            min-height: 0;
+            min-width: 0;
+        }
+        @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+
+        /* 行号列禁止省略号，完整显示 */
+        .tabulator .row-num-cell {
+            white-space: nowrap !important;
+            overflow: visible !important;
+            text-overflow: unset !important;
+        }
+
+        .card {
+            background: #fff;
+            border-radius: 8px;
+            padding: 16px;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            min-width: 0;
+            overflow: hidden;
+        }
+        .card h3 { margin: 0 0 12px 0; font-size: 14px; color: #374151; flex-shrink: 0; }
+
+        /* 动作列表 */
+        .action-item {
+            padding: 10px 12px;
+            border-radius: 6px;
+            cursor: pointer;
+            border: 1px solid #e5e7eb;
+            margin-bottom: 8px;
+            transition: all 0.15s;
+        }
+        .action-item:hover { background: #f0f7ff; border-color: #93c5fd; }
+        .action-item.active { background: #dbeafe; border-color: #3b82f6; }
+        .action-item .label { font-weight: 600; font-size: 13px; }
+        .action-item .desc { font-size: 12px; color: #6b7280; margin-top: 2px; }
+        .action-item .badge-kind {
+            display: inline-block; font-size: 11px; padding: 1px 6px;
+            border-radius: 4px; margin-right: 6px;
+        }
+        .badge-query { background: #d1fae5; color: #065f46; }
+        .badge-batch_update { background: #fee2e2; color: #991b1b; }
+
+        /* 参数表单 */
+        .form-row { margin-bottom: 12px; display: flex; flex-direction: column; gap: 4px; }
+        .form-row label { font-size: 13px; color: #374151; font-weight: 500; }
+        .form-row select, .form-row input {
+            padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 6px;
+            font-size: 13px; font-family: inherit;
+        }
+        .form-row .req { color: #dc2626; margin-left: 2px; }
+
+        .btn {
+            padding: 8px 16px; border: none; border-radius: 6px;
+            font-size: 13px; cursor: pointer; font-weight: 500;
+            transition: all 0.15s;
+        }
+        .btn-primary { background: #2563eb; color: #fff; }
+        .btn-primary:hover { background: #1d4ed8; }
+        .btn-danger { background: #dc2626; color: #fff; }
+        .btn-danger:hover { background: #b91c1c; }
+        .btn-secondary { background: #e5e7eb; color: #374151; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        .view-tab {
+            padding: 8px 16px; border: none; background: none; cursor: pointer;
+            font-size: 13px; font-weight: 500; color: #6b7280;
+            border-bottom: 2px solid transparent; margin-bottom: -1px;
+        }
+        .view-tab:hover { color: #2563eb; }
+        .view-tab.active { color: #2563eb; border-bottom-color: #2563eb; font-weight: 600; }
+
+        /* 模态框内表单元素暗色适配（参考 om.html 暗色主题） */
+        #action-modal-overlay .form-row label { color: #abb2bf; }
+        #action-modal-overlay .form-row select,
+        #action-modal-overlay .form-row input {
+            background: #21252b; border: 1px solid #3e4451; color: #abb2bf;
+        }
+        #action-modal-overlay .form-row select:focus,
+        #action-modal-overlay .form-row input:focus {
+            outline: none; border-color: #61afef;
+        }
+        #action-modal-overlay .btn-primary { background: #61afef; color: #282c34; }
+        #action-modal-overlay .btn-primary:hover { background: #82c8ff; }
+        #action-modal-overlay .btn-danger { background: #e06c75; color: #282c34; }
+        #action-modal-overlay .btn-danger:hover { background: #e88a92; }
+
+        .result-area { margin-top: 16px; }
+        .result-message {
+            padding: 10px 12px; border-radius: 6px; margin-bottom: 10px;
+            font-size: 13px;
+        }
+        .msg-info { background: #dbeafe; color: #1e40af; }
+        .msg-success { background: #d1fae5; color: #065f46; }
+        .msg-warn { background: #fef3c7; color: #92400e; }
+        .msg-error { background: #fee2e2; color: #991b1b; }
+
+        /* 登录遮罩 */
+        .auth-overlay {
+            position: fixed; inset: 0; background: rgba(11, 18, 32, 0.7);
+            display: flex; align-items: center; justify-content: center; z-index: 1000;
+        }
+        .auth-box {
+            background: #fff; padding: 32px; border-radius: 10px;
+            width: 340px; text-align: center;
+        }
+        .auth-title { font-size: 20px; font-weight: 600; margin-bottom: 4px; }
+        .auth-subtitle { font-size: 13px; color: #6b7280; margin-bottom: 20px; }
+        .auth-input {
+            width: 100%; padding: 10px 12px; border: 1px solid #d1d5db;
+            border-radius: 6px; font-size: 14px; margin-bottom: 12px;
+        }
+        .auth-btn {
+            width: 100%; padding: 10px; background: #2563eb; color: #fff;
+            border: none; border-radius: 6px; font-size: 14px; cursor: pointer;
+        }
+        .auth-error { color: #dc2626; font-size: 12px; margin-top: 8px; min-height: 16px; }
+    </style>
+</head>
+<body>
+    <!-- 登录遮罩 -->
+    <div class="auth-overlay" id="auth-overlay" style="display:none;">
+        <div class="auth-box">
+            <div class="auth-title">🗃 主账套数据管理</div>
+            <div class="auth-subtitle">请输入运维密码（与 OM 运维页相同）</div>
+            <input type="password" class="auth-input" id="auth-password" placeholder="运维密码" onkeydown="if(event.key==='Enter')doLogin()">
+            <button class="auth-btn" onclick="doLogin()">登 录</button>
+            <div class="auth-error" id="auth-error"></div>
+        </div>
+    </div>
+
+    <div class="container">
+        <header class="header">
+            <h1>🗃 主账套数据管理</h1>
+            <div style="display:flex; gap:16px; align-items:center;">
+                <span class="meta" id="main-db-badge">账套：检测中…</span>
+                <a href="/monitor">← 返回监控首页</a>
+            </div>
+        </header>
+
+        <div class="layout">
+            <!-- 左栏：仅表列表 -->
+            <div class="card">
+                <h3>📋 表列表</h3>
+                <input type="text" id="table-filter" placeholder="过滤表名…"
+                       style="width:100%;padding:6px 8px;border:1px solid #d1d5db;border-radius:4px;font-size:12px;margin-bottom:8px;flex-shrink:0;">
+                <div id="table-list" style="flex:1;overflow-y:auto;min-height:0;">加载中…</div>
+            </div>
+
+            <!-- 右栏：表浏览 + 该表的预设动作 -->
+            <div style="display:flex; flex-direction:column; min-height:0;">
+                <div class="card" id="table-detail-card" style="display:none; flex:1; flex-direction:column;">
+                    <!-- 视图切换 Tab：表数据 / 动作结果 -->
+                    <div style="display:flex; gap:0; border-bottom:1px solid #e5e7eb; margin-bottom:12px; flex-shrink:0;">
+                        <button id="tab-pane-table" class="view-tab active" onclick="switchViewTab('table')">📋 表数据</button>
+                        <button id="tab-pane-result" class="view-tab" onclick="switchViewTab('result')">🔍 动作结果 <span id="result-tab-badge" style="display:none; margin-left:4px; background:#2563eb; color:#fff; border-radius:8px; padding:1px 6px; font-size:11px;">0</span></button>
+                    </div>
+
+                    <!-- 动作表单（模态框，参考 om.html deploy-modal 风格） -->
+                    <div id="action-modal-overlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:9999; align-items:center; justify-content:center;">
+                        <div style="background:#282c34; border:1px solid #3e4451; border-radius:8px; padding:24px 28px; width:480px; max-width:90vw; box-shadow:0 8px 32px rgba(0,0,0,0.4);">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+                                <strong id="action-title" style="font-size:15px; font-weight:600; color:#abb2bf;">--</strong>
+                                <button onclick="closeActionPanel()" style="border:none; background:none; cursor:pointer; color:#5c6370; font-size:16px; padding:4px 8px;">✕</button>
+                            </div>
+                            <div id="action-desc" style="font-size:12px; color:#828997; margin-bottom:16px; line-height:1.5;"></div>
+                            <div id="param-form" style="margin-bottom:16px;"></div>
+                            <div style="display:flex; gap:8px;">
+                                <button class="btn btn-primary" id="btn-run" onclick="runAction(false)" style="flex:1;">👁 预览</button>
+                                <button class="btn btn-danger" id="btn-confirm" style="display:none; flex:1;" onclick="runAction(true)">⚠ 确认写入</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Pane 1：表数据视图 -->
+                    <div id="pane-table" style="display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden;">
+                        <!-- 第一行：表名 + 动作按钮 + 翻页控件 + 元信息（同一行） -->
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:12px; flex-shrink:0;">
+                            <h3 id="table-title" style="margin:0; flex-shrink:0;">--</h3>
+                            <div id="action-bar" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; flex:1;">
+                                <span id="action-bar-buttons" style="display:flex; gap:6px; flex-wrap:wrap;"></span>
+                            </div>
+                            <div style="display:flex; gap:6px; align-items:center; font-size:12px; flex-shrink:0;">
+                                <button class="btn btn-secondary" style="padding:2px 8px; font-size:12px;" onclick="gotoTablePage(-1)">◀</button>
+                                <span id="table-page-info">--</span>
+                                <button class="btn btn-secondary" style="padding:2px 8px; font-size:12px;" onclick="gotoTablePage(1)">▶</button>
+                                <span style="font-size:12px;color:#6b7280; margin-left:8px;" id="table-meta">--</span>
+                            </div>
+                        </div>
+                        <!-- 分隔线 -->
+                        <div style="margin-bottom:8px; padding-bottom:8px; border-bottom:1px dashed #e5e7eb; flex-shrink:0;"></div>
+                        <div id="table-browser-message" style="flex-shrink:0;"></div>
+                        <div id="table-browser-table" style="flex:1; min-height:0; overflow:hidden;"></div>
+                    </div>
+
+                    <!-- Pane 2：动作执行结果视图 -->
+                    <div id="pane-result" style="display:none; flex-direction:column; flex:1; min-height:0; overflow:hidden;">
+                        <div id="result-message" style="flex-shrink:0;"></div>
+                        <div id="result-table" style="flex:1; min-height:0;"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>var API_BASE = '/monitor/api';</script>
+    <script src="/static/monitor/js/om-auth.js"></script>
+    <script src="/static/monitor/lib/tabulator.min.js"></script>
+    <script src="/static/monitor/js/db-admin.js"></script>
+</body>
+</html>

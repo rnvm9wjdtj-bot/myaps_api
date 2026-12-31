@@ -1109,15 +1109,15 @@ class ProtoSqlcheck(TortoiseBaseModel):
 
 class ProtoSupply(TortoiseBaseModel):
     # vid = fields.IntField(primary_key=True)
-    materialno = fields.CharField(source_field='MaterialNo', max_length=64)  # Field name made lowercase.
-    supplyno = fields.CharField(source_field='SupplyNo', max_length=64)  # Field name made lowercase.
-    matver = fields.CharField(source_field='MatVer', max_length=32, blank=True, null=True)  # Field name made lowercase.
-    itemno = fields.CharField(source_field='ItemNo', max_length=6)  # Field name made lowercase.
+    materialno = fields.CharField(source_field='MaterialNo', max_length=64, description='物料号')  # Field name made lowercase.
+    supplyno = fields.CharField(source_field='SupplyNo', max_length=64, description='供应单号')  # Field name made lowercase.
+    matver = fields.CharField(source_field='MatVer', max_length=32, blank=True, null=True, description='版本')  # Field name made lowercase.
+    itemno = fields.CharField(source_field='ItemNo', max_length=6, description='项目')  # Field name made lowercase.
     type = fields.CharField(source_field='Type', max_length=64, blank=True, null=True, description='PL/MO')  # Field name made lowercase.
     category = fields.CharField(source_field='Category', max_length=32, blank=True, null=True, description='MTO/MTS')  # Field name made lowercase.
     priority = fields.IntField(source_field='Priority', description='优先级')  # Field name made lowercase.
-    status = fields.CharField(source_field='Status', max_length=32, blank=True, null=True, description='Release, Confirmation')  # Field name made lowercase.
-    avail_qty = fields.FloatField(source_field='Avail_Qty')  # Field name made lowercase.
+    status = fields.CharField(source_field='Status', max_length=32, blank=True, null=True, description='状态')  # Field name made lowercase.
+    avail_qty = fields.FloatField(source_field='Avail_Qty', description='可用数量')  # Field name made lowercase.
     create_date = fields.DatetimeField(source_field='Create_Date', blank=True, null=True)  # Field name made lowercase.
     avail_date = fields.DatetimeField(source_field='Avail_Date')  # Field name made lowercase.
     dt_req = fields.DatetimeField(source_field='DT_Req', blank=True, null=True)  # Field name made lowercase.
