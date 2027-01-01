@@ -589,6 +589,10 @@ class RunRequest(BaseModel):
     # 两段式写入时回传的预览键值集合（dry-run 响应里的 candidate_keys），
     # 每项为 {业务键列: 值} dict，非空时 apply 阶段直接按此集合逐行更新，保证「预览 = 写入」
     keys: List[Dict[str, Any]] = []
+    # query 页签后端分页（page=页码，从 1 开始；每页行数由后端 query 配置 page_size 决定，不由前端传）
+    page: int = 1
+    # query 页签后端 filter（{字段名: 输入值}，列名必须在 filterable 白名单内）
+    filters: Dict[str, str] = {}
 
 
 # ============================================================================
@@ -779,44 +783,81 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
     conn = await _get_conn()
     try:
         if target_action["kind"] == "query":
-            # ---- build 片段化装配：SELECT(columns) + FROM(orm_model) + WHERE(build_where) + ORDER BY + LIMIT ----
+            # ---- build 片段化装配：SELECT(columns) + FROM(orm_model) + WHERE(build_where + 用户filter) + ORDER BY + LIMIT/OFFSET ----
             where_sql, where_args = target_action["build"](params)
             where_sql = (where_sql or "").strip()
             order_by = (target_action.get("order_by") or "").strip()
             page_size = max(1, min(int(target_action.get("page_size") or 100), 2000))
+            page = max(1, int(body.page))
+            offset = (page - 1) * page_size
 
-            # 装配 WHERE 子句
             table_name = target_admin.table_name()
             display_cols = target_admin.resolve_columns(target_action)
             col_list_sql = ", ".join(f"`{c}`" for c in display_cols)
 
-            where_clause = ""
-            if where_sql:
-                where_clause = f"WHERE ({where_sql})"
+            # 装配 build 自身的 WHERE 片段
+            build_where_sql = f"WHERE ({where_sql})" if where_sql else ""
+
+            # ---- 装配用户 filter（列名白名单 = 该 query 的 filterable，参数化 LIKE）----
+            filterable = set(target_action.get("filterable") or [])
+            filter_conds: List[str] = []
+            filter_args: List[Any] = []
+            for col, val in (body.filters or {}).items():
+                if col not in filterable:
+                    raise HTTPException(status_code=400, detail=f"列 [{col}] 不在 query {action_id} 的可过滤白名单内")
+                _check_ident(col, "过滤列名")
+                val = "" if val is None else str(val).strip()
+                if not val:
+                    continue
+                filter_conds.append(f"`{col}` LIKE %s")
+                escaped = val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                filter_args.append(f"%{escaped}%")
+
+            # 合并 build WHERE + filter WHERE
+            all_where_parts = []
+            if build_where_sql:
+                all_where_parts.append(where_sql)
+            if filter_conds:
+                all_where_parts.append(" AND ".join(filter_conds))
+            merged_where = " WHERE " + " AND ".join(f"({p})" for p in all_where_parts) if all_where_parts else ""
+
+            all_args = list(where_args) + filter_args
 
             order_clause = f"ORDER BY {order_by}" if order_by else ""
 
+            # ---- 实时 COUNT（带 filter 与 build WHERE 同口径）----
+            count_sql = f"SELECT COUNT(*) FROM `{table_name}`{merged_where}"
+            async with conn.cursor() as cur:
+                await cur.execute(count_sql, all_args)
+                total = (await cur.fetchone())[0]
+
+            # 页码钳位：total 变小（写库后行退出结果集）或深翻页越界时钳到末页，避免渲染空页 + 大 OFFSET 无底洞扫描
+            if offset >= total and page > 1:
+                page = max(1, -(-total // page_size))   # ceil 除法
+                offset = (page - 1) * page_size
+
+            # ---- 分页查询 ----
             sql = (
                 f"SELECT {col_list_sql} FROM `{table_name}` "
-                f"{where_clause} {order_clause} LIMIT {page_size}"
+                f"{merged_where} {order_clause} LIMIT {page_size} OFFSET {offset}"
             )
-
             async with conn.cursor() as cur:
-                await cur.execute(sql, where_args)
+                await cur.execute(sql, all_args)
                 db_col_names = [d[0] for d in cur.description]
                 raw_rows = [dict(zip(db_col_names, row)) for row in await cur.fetchall()]
             await conn.rollback()
 
             columns = [admin_col_meta.get(c, {"name": c, "title": c, "type": "unknown"}) for c in display_cols]
             rows = [{c: row.get(c) for c in display_cols} for row in raw_rows]
-            truncated = (len(rows) >= page_size)
+            # 分页模式下 total 是精确 COUNT，翻页可看全，不存在截断；truncated 字段保留恒 False（兼容其他消费方）
             return {
                 "kind": "query",
                 "columns": columns,
                 "rows": rows,
-                "total": len(rows),
-                "truncated": truncated,
+                "total": total,
+                "page": page,
                 "page_size": page_size,
+                "truncated": False,
             }
 
         # batch_update：候选行由前端回传（来自对应 query 的展示结果），不再自己 SELECT

@@ -763,15 +763,18 @@ class SupplyAdmin(TableBaseAdmin):
 - 复用 `DbManager._get_conflict_fields()`，返回数据库列名（PascalCase）
 - 批量 action 的 WHERE 条件用完整业务键（联合键全用），不依赖"最后一列单独唯一"
 
-**query 的行数上限 = `page_size`（唯一可追溯的配置项）**（重要）：
-- `build` 的 SQL **一律不写 `LIMIT`**（误写会被后端正则清洗掉）；行数上限由后端读 `page_size` 自动拼接 `LIMIT {page_size}`
-- 截断判断：后端执行后 `len(rows) >= page_size` 即自算 `truncated: true` 下发，前端据此显示「已达预览上限」警告
-- **预览上限 = 前端缓存行数 = 全选操作范围**，三者天然一致（同一个 page_size）；想操作更多行就调大 `page_size`，不要在 SQL 里藏魔法数字
+**query 后端分页（page_size = 每页行数，唯一可追溯配置项）**（重要）：
+- `build` 返回的是 **WHERE 片段**二元组 `(where_sql, where_params)`，不是完整 SQL；SELECT/FROM/ORDER BY/LIMIT 全由框架装配（旧完整 SQL 格式启动校验直接拒启动）
+- 翻页请求带 `page`（从 1 起）→ 后端 `LIMIT {page_size} OFFSET {(page-1)*page_size}`，并实时 `COUNT(*)` 同口径下发精确 `total`；每页行数由后端配置 `page_size` 决定，不由前端传
+- 页码钳位：`offset >= total` 且 `page > 1` 时后端钳到末页重查并在响应回传实际 `page`，前端同步修正 `state.page`（兼顾写库后行退出结果集与深翻页大 OFFSET 防护）
+- `total` 是精确 COUNT、翻页可看全，**不存在截断**：query 分页路径 `truncated` 恒 False（字段保留仅为兼容），前端不再显示「已达预览上限」
+- filter 统一走后端：query 页签的 `filterable` 列即后端过滤白名单，列名越界直接 400，值走参数化 `LIKE %s` 且 `\ % _` 转义，与表数据页签同口径（前端已无内存过滤）
 
 **前端勾选状态以业务键为标识**：
 - `querySelectedRows[actionId] = Set<rowKey>`，rowKey = `JSON.stringify(业务键值数组)`（[db-admin.js](static/monitor/js/db-admin.js) `rowKey()`）
 - **不要用行号/数组下标做勾选标识**——数据重载后行集会变、行号重新从 1 编号，旧勾选集合会撞到新行造成"误勾选、误写库"
-- `loadQueryAction` 拿到新数据后必须清理失效 key（键已不在新行集中的删掉），键仍存在的行保持勾选
+- **后端分页下勾选跨页累积**：`loadQueryAction` 翻页/重查**不清理**勾选（缓存只有当前页，清理会误删其他页勾选）；action 候选 `pendingKeys` 直接从 rowKey 反解（按 `table_keys` 列序还原 `{列: 值}` dict，不依赖缓存行对象）；全选语义为「全选当前页」
+- 写库成功后由 `showResult` 确认分支清空 action `for_query` 关联的**全部** query 页签勾选（需在 `closeActionPanel` 置空 currentAction 之前取 for_query）；后端本就按 keys 反查 + 逐行 rowcount 校验，陈旧勾选不会误写
 
 
 ### 新增一张可管理表
@@ -795,15 +798,16 @@ class SupplyAdmin(TableBaseAdmin):
 # project_files/ZEST/client.py
 from apps.common.monitor.db_admin_actions import SupplyAdmin
 
-# 1) 追加 query 页签（build 必须返回 (sql, params) 二元组，不是单个字符串！）
+# 1) 追加 query 页签（build 必须返回 (where_sql, where_params) 二元组，不是完整 SQL！）
 SupplyAdmin.append_query({
     "id": "zest_query_x",
     "label": "ZEST专属查询",
     "params": [],
     "page_size": 100,
     "filterable": ["SupplyNo", "Status"],
+    "order_by": "Type DESC",              # 可选，排序片段
     "build": lambda p: (
-        "SELECT SupplyNo, Status FROM t_supply WHERE Type=%s",   # 不写 LIMIT，后端统一按 page_size 拼接
+        "Type=%s",                         # WHERE 片段（不写 SELECT/FROM/ORDER BY）
         ["ST"],          # ← 第二个元素才是 params；缺它会 "too many values to unpack"
     ),
     "columns": ["SupplyNo", "Status"],   # 必须覆盖全部业务键

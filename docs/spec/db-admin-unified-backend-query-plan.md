@@ -1,6 +1,6 @@
 # db-admin 统一后端取数（query 页签后端分页 + filter 统一）优化 Plan
 
-> 状态：action 的 set/do 结构化已实施（审计列不由 db-admin 维护）；方案 B（query 后端分页 + filter 统一）待开工
+> 状态：已全部实施（action 的 set/do 结构化 + 方案 B：query 后端分页 + filter 统一），审计列不由 db-admin 维护
 > 起草日期：2027-01-01
 > 关联代码：`apps/common/monitor/db_admin_actions.py`、`static/monitor/js/db-admin.js`
 
@@ -145,6 +145,7 @@ LIMIT page_size OFFSET (page-1)*page_size
   - 翻页后重渲染时，从 querySelectedRows 恢复当前页各行的勾选状态（已存在逻辑，见 db-admin.js rowKey formatter）
   - action 发起时，候选 = querySelectedRows 里**所有** key（跨页累积），后端 dry-run 按 key 反查
   - **要验证**：这个逻辑在「后端分页、每页缓存被替换」后是否仍然成立
+  - **实施结论**：成立，但 `loadQueryAction` 的旧「失效勾选清理」（全量缓存时代遗留）必须删除——否则翻页即误删其他页勾选；勾选改由写库成功后 `showResult` 统一清空 for_query 全部关联页签
 
 ### 难点 3：total 语义变化
 - **现状**：`total = 缓存行数 = page_size`（截断提示）
@@ -160,7 +161,7 @@ LIMIT page_size OFFSET (page-1)*page_size
 5. **前端 query 渲染重写**：renderQueryPane 从「读缓存切片」改成「请求驱动翻页」；filter-bar 加 🔍 按钮手工触发（回车也触发）；请求序号防并发；翻页不强制最小 loading。
 6. **前端 action 按钮适配**：`do: "DELETE"` 的 action 按钮强制 `btn-danger` 样式；确认弹窗加删除警示文案与二次确认。
 7. **跨页勾选**：pendingKeys 从 rowKey 反解（不依赖缓存行对象）；全选语义收敛为「全选当前页」。
-8. **截断提示/total 重写**：total = 实时 COUNT；truncated 改为「页内行数 == page_size 且未到末页」的派生提示。
+8. **截断提示/total 重写**：total = 实时 COUNT；分页模式下不存在截断，truncated 恒 False（字段保留仅为兼容），前端移除「已达预览上限」提示；后端另加页码钳位（offset 越界钳末页并回传实际 page）。
 9. **文档同步**：AGENTS.md 的 build/set 契约段重写；租户扩展全局 skill 文档同步。
 10. **重启 + 浏览器走查**：`./scripts/dev_server.sh restart`，/monitor/db-admin 验证 3 个 query 页签的翻页/filter/勾选/action/DELETE 全链路。
 
