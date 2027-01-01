@@ -11,6 +11,7 @@
 - 新增一张可管理的表 = 在本文件定义一个 *Admin 子类 + 在 _TABLE_REGISTRY 注册一行
 """
 
+import json
 import re
 import time
 from datetime import date
@@ -76,6 +77,10 @@ class TableBaseAdmin:
     columns: List[str] = []
     query: List[Dict[str, Any]] = []
     action: List[Dict[str, Any]] = []
+    # 表数据页签可后端过滤的列（空 = 该表不加 filter-bar）。
+    # 与 query 页签的前端本地过滤不同：表数据页签是全表（可能上万行），
+    # filter 走后端参数化 WHERE，不依赖前端缓存
+    filterable_columns: List[str] = []
 
     @classmethod
     def all_actions(cls) -> List[Dict[str, Any]]:
@@ -192,6 +197,8 @@ class SupplyAdmin(TableBaseAdmin):
     """t_supply 供应单"""
     orm_model = TSupply
     # 只配显示哪些列+顺序，width 不写（前端弹性自适应）
+    # 表数据页签的后端可过滤列（全表上万行，filter 走后端 WHERE）
+    filterable_columns = ["SupplyNo", "MaterialNo", "ItemNo", "Status", "Type"]
     query = [
         {
             "id": "query_supply_push_failed",
@@ -200,6 +207,8 @@ class SupplyAdmin(TableBaseAdmin):
             "params": [],
             "preview_limit": QUERY_LIMIT,
             "page_size": QUERY_PAGE_SIZE_DEFAULT,
+            # 前端 filter-bar 可过滤的字段（前端本地过滤，不重新查库）
+            "filterable": ["SupplyNo", "MaterialNo", "Status"],
             "build": lambda p: (
                 "SELECT SupplyNo, MaterialNo, ItemNo, Status, Avail_Qty, "
                 "Create_Date, ApiEx_Info "
@@ -220,6 +229,7 @@ class SupplyAdmin(TableBaseAdmin):
             "params": [],
             "preview_limit": QUERY_LIMIT,
             "page_size": QUERY_PAGE_SIZE_DEFAULT,
+            "filterable": ["SupplyNo", "MaterialNo", "ItemNo"],
             "build": lambda p: (
                 "SELECT SupplyNo, MaterialNo, ItemNo, Type, Status, Avail_Qty, "
                 "Create_Date, ApiEx_Info "
@@ -240,6 +250,7 @@ class SupplyAdmin(TableBaseAdmin):
             "params": [],
             "preview_limit": QUERY_LIMIT,
             "page_size": QUERY_PAGE_SIZE_DEFAULT,
+            "filterable": ["SupplyNo", "MaterialNo", "Status"],
             "build": lambda p: (
                 "SELECT SupplyNo, MaterialNo, ItemNo, Type, Status, Avail_Qty, "
                 "Create_Date, ApiEx_Info "
@@ -450,6 +461,9 @@ async def list_actions(request: Request):
             # batch_update 类动作返回 for_query，query 类不返回
             if a["kind"] == "batch_update":
                 item["for_query"] = a["for_query"]
+            # query 类动作下发可过滤字段清单（前端本地 filter-bar，不重新查库）
+            if a["kind"] == "query":
+                item["filterable"] = a.get("filterable", [])
             result.append(item)
     # 各表业务键列名，前端以此作为行勾选标识（rowKey），与 apply 阶段的键定位保持一致
     table_keys = {
@@ -471,14 +485,46 @@ async def list_tables(request: Request):
 
 
 @router.get("/tables/{table_name}/rows")
-async def get_table_rows(table_name: str, request: Request, page: int = 1, page_size: int = 1000):
-    """表浏览：按 Admin 类配置的列返回分页行数据（只读，仅限注册表内的表）"""
+async def get_table_rows(table_name: str, request: Request, page: int = 1, page_size: int = 1000,
+                         filters: str = ""):
+    """表浏览：按 Admin 类配置的列返回分页行数据（只读，仅限注册表内的表）
+
+    filters：可选 JSON 字符串，如 {"SupplyNo":"MO","Status":"A2E"}。
+    只允许 Admin.filterable_columns 内的列，参数化 LIKE %s 全包含匹配。
+    表数据页签是全表（可能上万行），filter 走后端 WHERE，不依赖前端缓存。
+    """
     _require_om_auth(request)
     _check_ident(table_name, "表名")
     admin_cls = _get_admin(table_name)
     page_size = min(max(page_size, 1), 2000)
     page = max(page, 1)
     offset = (page - 1) * page_size
+
+    # 解析并校验 filters：列名必须在 filterable_columns 白名单内，值非空才生效
+    where_clause = ""
+    where_args: List[Any] = []
+    allowed_filter_cols = set(admin_cls.filterable_columns)
+    if filters:
+        try:
+            raw_filters = json.loads(filters)
+            if not isinstance(raw_filters, dict):
+                raise ValueError("filters 需为 JSON 对象")
+        except (ValueError, json.JSONDecodeError) as e:
+            raise HTTPException(status_code=400, detail=f"filters 参数非法：{e}")
+        conds = []
+        for col, val in raw_filters.items():
+            if col not in allowed_filter_cols:
+                raise HTTPException(status_code=400, detail=f"列 [{col}] 不允许在表数据页签过滤")
+            _check_ident(col, "过滤列名")
+            val = "" if val is None else str(val).strip()
+            if not val:
+                continue
+            conds.append(f"`{col}` LIKE %s")
+            # 转义 LIKE 元字符：用户输入的 % / _ / \ 按字面匹配，与前端本地过滤的子串语义一致
+            escaped = val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            where_args.append(f"%{escaped}%")
+        if conds:
+            where_clause = " WHERE " + " AND ".join(conds)
 
     col_names = admin_cls.ordered_columns()
     col_meta = admin_cls.column_meta()
@@ -498,11 +544,16 @@ async def get_table_rows(table_name: str, request: Request, page: int = 1, page_
             valid_cols = [c for c in col_names if c in real_cols]
             col_list_sql = ", ".join(f"`{c}`" for c in valid_cols) if valid_cols else "NULL"
 
-            total = await _get_table_count(cur, table_name)
+            # total：带 filter 时按过滤后行数算（不能再用全表 COUNT 缓存）
+            if where_clause:
+                await cur.execute(f"SELECT COUNT(*) FROM `{table_name}`{where_clause}", where_args)
+                total = (await cur.fetchone())[0]
+            else:
+                total = await _get_table_count(cur, table_name)
 
             await cur.execute(
-                f"SELECT {col_list_sql} FROM `{table_name}` LIMIT %s OFFSET %s",
-                (page_size, offset),
+                f"SELECT {col_list_sql} FROM `{table_name}`{where_clause} LIMIT %s OFFSET %s",
+                (*where_args, page_size, offset),
             )
             # 3. 行数据补齐 missing 列为 None，保持列结构完整
             rows = []
@@ -519,6 +570,8 @@ async def get_table_rows(table_name: str, request: Request, page: int = 1, page_
             "total": total,
             "page": page,
             "page_size": page_size,
+            # 按配置原顺序下发（前端用 join 签名对比决定是否重建 filter-bar，set 序不稳定会误重建）
+            "filterable_columns": list(admin_cls.filterable_columns),
         }
     finally:
         await conn.ensure_closed()

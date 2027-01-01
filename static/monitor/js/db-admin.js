@@ -12,6 +12,7 @@ var currentAction = null;        // 当前选中的动作
 var pendingKeys = [];            // batch_update dry-run 返回的候选键值集合（确认写入时回传）
 var querySelectedRows = {};      // {actionId: Set<rowKey>} 记录勾选行（以业务键组合为标识，跨数据重载稳定）
 var tableBusinessKeys = {};      // {tableName: [业务键列名]}，boot 时从后端拉取
+var queryFilters = {};           // {actionId: {字段名: 输入值}} 当前过滤条件（前端本地过滤）
 
 // 行的业务键组合标识（JSON 序列化；数据重载后键不变的行保持勾选，行号仅用于显示）
 function rowKey(actionId, row) {
@@ -34,21 +35,111 @@ function toggleQueryRowSelect(actionId, key, checked) {
     }
 }
 
-// 全选/取消全选（对全部查询结果行生效，不限于当前页）
+// 全选/取消全选（对过滤后显示的行集生效，不限当前页；无 filter 时即全部查询结果）
 function toggleQuerySelectAll(actionId, checked) {
     if (!querySelectedRows[actionId]) querySelectedRows[actionId] = new Set();
     var cached = queryTabCache[actionId];
     if (checked) {
         if (cached && cached.data && cached.data.rows) {
-            cached.data.rows.forEach(function (row) {
+            // 与显示口径一致：全选作用于当前过滤后行集，而非全部缓存行
+            applyQueryFilter(actionId, cached.data.rows).forEach(function (row) {
                 querySelectedRows[actionId].add(rowKey(actionId, row));
             });
         }
     } else {
-        querySelectedRows[actionId].clear();
+        // 与全选口径一致：仅取消当前过滤后行集内的勾选，过滤范围外的历史勾选保留
+        var cachedRows = (cached && cached.data && cached.data.rows) || [];
+        applyQueryFilter(actionId, cachedRows).forEach(function (row) {
+            querySelectedRows[actionId].delete(rowKey(actionId, row));
+        });
     }
     // 重渲染当前 pane，checkbox 状态由 formatter 从 Set 恢复（页码状态保留）
     if (cached && cached.data) renderQueryPane(actionId, cached.data);
+}
+
+// ===== filter-bar：输入变化时更新条件、重置到第 1 页、重渲染 =====
+function onQueryFilterInput(actionId) {
+    var pane = document.getElementById('pane-query-' + actionId);
+    if (!pane) return;
+    if (!queryFilters[actionId]) queryFilters[actionId] = {};
+    // 收集该 pane 下所有 filter input 的当前值
+    pane.querySelectorAll('.query-filter-input').forEach(function (inp) {
+        var v = inp.value.trim();
+        if (v) queryFilters[actionId][inp.dataset.field] = v.toLowerCase();
+        else delete queryFilters[actionId][inp.dataset.field];
+    });
+    // 输入变化重置到第 1 页（避免过滤后停留在越界页）
+    if (queryPageState[actionId]) queryPageState[actionId].page = 1;
+    var cached = queryTabCache[actionId];
+    if (cached && cached.data) renderQueryPane(actionId, cached.data);
+}
+
+// 对缓存行集应用 filter 条件（大小写不敏感的包含匹配），返回过滤后的行集
+function applyQueryFilter(actionId, rows) {
+    var conds = queryFilters[actionId];
+    if (!conds) return rows;
+    var fields = Object.keys(conds);
+    if (!fields.length) return rows;
+    return rows.filter(function (row) {
+        return fields.every(function (f) {
+            var v = row[f];
+            if (v === null || v === undefined) return false;
+            return String(v).toLowerCase().indexOf(conds[f]) >= 0;
+        });
+    });
+}
+
+// ===== 表数据页签的后端 filter-bar（全表上万行，filter 走后端 WHERE） =====
+// 仅当后端下发的 filterable_columns 变化时才重建输入框，避免翻页/重查时清空用户输入
+function renderTableFilterBar(filterableCols) {
+    var bar = document.getElementById('table-filter-bar');
+    currentTableFilterable = currentTableFilterable || [];
+    // 列清单没变且 bar 已渲染过，跳过重建（输入过程中翻页不打断输入）
+    var sig = (filterableCols || []).join(',');
+    if (sig === currentTableFilterable.join(',') && bar.children.length > 0) return;
+    currentTableFilterable = filterableCols || [];
+    bar.innerHTML = '';
+    if (!currentTableFilterable.length) {
+        bar.style.display = 'none';
+        return;
+    }
+    bar.style.display = 'flex';
+    currentTableFilterable.forEach(function (f) {
+        var span = document.createElement('span');
+        span.style.cssText = 'font-size:11px; color:#6b7280;';
+        span.textContent = f;
+        var inp = document.createElement('input');
+        inp.type = 'text';
+        inp.dataset.field = f;
+        inp.placeholder = '筛选';
+        inp.style.cssText = 'font-size:12px; padding:2px 6px; width:110px;';
+        // 恢复当前已有的过滤值（切表时已清空，跨页重查时保留）
+        if (currentTableFilters[f]) inp.value = currentTableFilters[f];
+        // 表数据是全表（可能上万行），COUNT+LIKE 代价高：不做输入即查，
+        // 仅在回车或点「查询」按钮后显式触发
+        inp.onkeydown = function (e) { if (e.key === 'Enter') applyTableFilterInputs(); };
+        bar.appendChild(span);
+        bar.appendChild(inp);
+    });
+    var btn = document.createElement('button');
+    btn.className = 'btn btn-primary';
+    btn.style.cssText = 'font-size:12px; padding:2px 10px;';
+    btn.textContent = '🔍 查询';
+    btn.onclick = function () { applyTableFilterInputs(); };
+    bar.appendChild(btn);
+}
+
+// 表数据页签「查询」按钮/回车：收集全部 filter 输入当前值 → 重置到第 1 页 → 带 filters 重新请求后端
+function applyTableFilterInputs() {
+    var bar = document.getElementById('table-filter-bar');
+    if (!bar) return;
+    bar.querySelectorAll('input').forEach(function (inp) {
+        var v = inp.value.trim();
+        if (v) currentTableFilters[inp.dataset.field] = v;
+        else delete currentTableFilters[inp.dataset.field];
+    });
+    currentBrowsePage = 1;   // 过滤后行数变了，回到第 1 页
+    loadTableRows(0);        // 显式触发查询（不强制最小 loading）
 }
 var actionTable = null;          // 动作结果 Tabulator
 var tableBrowseTable = null;     // 表浏览 Tabulator
@@ -56,6 +147,11 @@ var currentBrowseTable = null;   // 当前浏览的表名
 var currentBrowsePage = 1;
 var currentBrowsePageSize = 100;
 var currentBrowseTotal = 0;
+// 表数据加载请求序号：新旧请求并发（连点查询/快速翻页）时，旧响应后到会覆盖新结果，以序号丢弃过期响应
+var _tableRowsReqSeq = 0;
+// 表数据页签的后端 filter（全表上万行，走后端 WHERE，非前端缓存）
+var currentTableFilters = {};        // {列名: 输入值} 当前表的过滤条件
+var currentTableFilterable = [];      // 当前表允许过滤的列（后端下发）
 // query 页签前端分页状态：actionId -> {page, pageSize}
 var queryPageState = {};
 var DEFAULT_QUERY_PAGE_SIZE = 20;
@@ -159,6 +255,11 @@ async function browseTable(tableName, el) {
 
     currentBrowseTable = tableName;
     currentBrowsePage = 1;
+    // 切表清空表数据页签的后端 filter 与 filter-bar 输入
+    currentTableFilters = {};
+    currentTableFilterable = [];
+    document.getElementById('table-filter-bar').innerHTML = '';
+    document.getElementById('table-filter-bar').style.display = 'none';
 
     document.getElementById('table-detail-card').style.display = 'flex';
     document.getElementById('action-modal-overlay').style.display = 'none';
@@ -198,8 +299,24 @@ function renderActionTabs(tableName) {
         var pane = document.createElement('div');
         pane.id = 'pane-query-' + a.id;
         pane.style.cssText = 'display:none; flex-direction:column; flex:1; min-height:0; overflow:hidden;';
+        // filter-bar：query 配置了 filterable 字段时，在 toolbar 渲染「字段名 + 输入框」
+        // 前端本地过滤（不重新查库），输入变化时重置到第 1 页
+        var filterBarHtml = '';
+        if (a.filterable && a.filterable.length) {
+            filterBarHtml = '<div class="query-filter-bar" style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">';
+            a.filterable.forEach(function (f) {
+                filterBarHtml +=
+                    '<span style="font-size:11px; color:#6b7280;">' + f + '</span>' +
+                    '<input type="text" class="query-filter-input" data-field="' + f +
+                    '" data-action-id="' + a.id + '" placeholder="筛选" ' +
+                    'style="font-size:12px; padding:2px 6px; width:110px;" ' +
+                    'oninput="onQueryFilterInput(\'' + a.id + '\')">';
+            });
+            filterBarHtml += '</div>';
+        }
         pane.innerHTML =
-            '<div class="query-toolbar" style="display:flex; gap:8px; align-items:center; flex-shrink:0; margin-bottom:8px;">' +
+            '<div class="query-toolbar" style="display:flex; gap:8px; align-items:center; flex-shrink:0; margin-bottom:8px; flex-wrap:wrap;">' +
+            filterBarHtml +
             '  <div class="query-message" style="flex:1;"></div>' +
             '</div>' +
             '<div class="query-table" style="flex:1; min-height:0;">' +
@@ -247,6 +364,7 @@ function clearQueryTabs() {
     queryTabulators = {};
     queryTabCache = {};
     queryPageState = {};
+    queryFilters = {};   // filter-bar 条件随切表清空
 }
 
 // ===== 视图 Tab 切换（支持 table / query:{actionId}） =====
@@ -376,26 +494,35 @@ function renderQueryPane(actionId, data) {
         queryPageState[actionId].pageSize = pageSize;
     }
     var state = queryPageState[actionId];
-    var total = data.rows ? data.rows.length : 0;
+
+    // 应用 filter-bar 过滤（前端本地，不重新查库）：分页/显示基于过滤后行集，
+    // 但 data.rows（action 候选、全选）仍用全部缓存行，不受 filter 影响
+    var filteredRows = applyQueryFilter(actionId, data.rows || []);
+    var total = filteredRows.length;
     var totalPages = Math.max(1, Math.ceil(total / state.pageSize));
     // 越界保护
     if (state.page > totalPages) state.page = totalPages;
 
     // 截断提示：SELECT 带 LIMIT N 时，返回行数达到 N 即可能还有更多记录未列出
-    var truncNote = (data.preview_limit && total >= data.preview_limit)
+    var rawTotal = data.rows ? data.rows.length : 0;
+    var truncNote = (data.preview_limit && rawTotal >= data.preview_limit)
         ? '<div class="result-message msg-warn" style="margin-bottom:8px;">已达预览上限 ' + data.preview_limit +
           ' 行，可能还有更多记录未列出</div>'
         : '';
-    msgBox.innerHTML = truncNote;
+    // 过滤生效时额外提示当前显示范围
+    var filterNote = (rawTotal !== total)
+        ? '<div class="result-message msg-info" style="margin-bottom:8px;">过滤后 ' + total + ' / 共 ' + rawTotal + ' 行</div>'
+        : '';
+    msgBox.innerHTML = filterNote + truncNote;
 
     // 更新统一翻页控件
     document.getElementById('table-page-info').textContent = '第 ' + state.page + ' / ' + totalPages + ' 页';
     document.getElementById('table-meta').textContent = '共 ' + total + ' 行，第 ' + state.page + '/' + totalPages + ' 页';
 
     if (total > 0) {
-        // 前端切片：当前页的行
+        // 前端切片：当前页的行（基于过滤后行集）
         var start = (state.page - 1) * state.pageSize;
-        var pageRows = data.rows.slice(start, start + state.pageSize);
+        var pageRows = filteredRows.slice(start, start + state.pageSize);
 
         // 预计算行号：避免 renderVertical:basic 模式下 getPosition() 返回 undefined
         var pageOffset = (state.page - 1) * state.pageSize;
@@ -408,7 +535,8 @@ function renderQueryPane(actionId, data) {
 
         // checkbox 列：手动渲染，不用 Tabulator 内置 selectableRows（basic 渲染模式不兼容）
         var checkboxCol = {
-            title: '<input type="checkbox" id="query-select-all-' + actionId + '" onclick="toggleQuerySelectAll(\'' + actionId + '\', this.checked)">',
+            title: '<input type="checkbox" id="query-select-all-' + actionId +
+                   '" title="全选/取消全选（对过滤后显示的行集生效，不限当前页）" onclick="toggleQuerySelectAll(\'' + actionId + '\', this.checked)">',
             field: '_selected',
             hozAlign: 'center',
             headerHozAlign: 'center',
@@ -639,6 +767,7 @@ function renderPreviewTable(data) {
 // 切表/首次加载/刷新时由调用方传入（默认 800ms），让用户感知到"正在查询"。
 async function loadTableRows(minimalLoadingMs) {
     if (!currentBrowseTable) return;
+    var seq = ++_tableRowsReqSeq;
     if (minimalLoadingMs === undefined) minimalLoadingMs = 800;
     // 表数据页签 loading 提示：表格区域居中大字（跟 query 无数据提示同位置）
     var msgBox = document.getElementById('table-browser-message');
@@ -652,9 +781,19 @@ async function loadTableRows(minimalLoadingMs) {
     try {
         var url = '/monitor/api/db-admin/tables/' + encodeURIComponent(currentBrowseTable) +
             '/rows?page=' + currentBrowsePage + '&page_size=' + currentBrowsePageSize;
+        // 带上当前 filter 条件（后端参数化 WHERE）；无生效条件则不传
+        var activeFilters = {};
+        Object.keys(currentTableFilters).forEach(function (k) {
+            if (currentTableFilters[k]) activeFilters[k] = currentTableFilters[k];
+        });
+        if (Object.keys(activeFilters).length) {
+            url += '&filters=' + encodeURIComponent(JSON.stringify(activeFilters));
+        }
         var resp = await OmAuth.fetchWithAuth(url);
         await ensureOk(resp);
         var data = await resp.json();
+        // 已发出更新的请求（连点查询/快速翻页），先丢弃本次过期响应，不白等最小 loading
+        if (seq !== _tableRowsReqSeq) return;
         // 翻页（minimalLoadingMs=0）不强制等待，连翻多页不累积延迟
         if (minimalLoadingMs > 0) {
             var elapsed = Date.now() - startTime;
@@ -662,6 +801,9 @@ async function loadTableRows(minimalLoadingMs) {
                 await new Promise(function (r) { setTimeout(r, minimalLoadingMs - elapsed); });
             }
         }
+
+        // 渲染 filter-bar（首次加载时后端下发 filterable_columns；之后保持输入框不重建，避免输入中断）
+        renderTableFilterBar(data.filterable_columns || []);
 
         currentBrowseTotal = data.total;
         var totalPages = Math.max(1, Math.ceil(data.total / currentBrowsePageSize));
@@ -727,6 +869,7 @@ async function loadTableRows(minimalLoadingMs) {
             document.getElementById('auth-overlay').style.display = 'flex';
             return;
         }
+        if (seq !== _tableRowsReqSeq) return;  // 过期请求的失败不展示，避免覆盖新查询结果
         document.getElementById('table-browser-message').innerHTML =
             '<div class="result-message msg-error">加载失败：' + e.message + '</div>';
     }
@@ -734,9 +877,9 @@ async function loadTableRows(minimalLoadingMs) {
 
 async function gotoTablePage(delta) {
     if (currentQueryActionId && queryTabCache[currentQueryActionId] && queryTabCache[currentQueryActionId].loaded) {
-        // query 页签：前端切片分页
+        // query 页签：前端切片分页（total 用过滤后行集，与 renderQueryPane 的 totalPages 口径一致）
         var state = queryPageState[currentQueryActionId];
-        var total = queryTabCache[currentQueryActionId].data.rows.length;
+        var total = applyQueryFilter(currentQueryActionId, queryTabCache[currentQueryActionId].data.rows || []).length;
         var totalPages = Math.max(1, Math.ceil(total / state.pageSize));
         var next = state.page + delta;
         if (next < 1 || next > totalPages) return;
