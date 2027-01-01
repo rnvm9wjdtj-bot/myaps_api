@@ -69,14 +69,16 @@ SupplyAdmin.append_action({
     "description": "【ZEST租户测试】把勾选行 Status 置为 A2E，验证 append_action",
     "params": [],
     "for_query": ["zest_test_query"],
-    "apply_sql": "UPDATE t_supply SET Status=%s, Sys_Date=NOW()",
-    "apply_values": ["A2E"],
+    "set": {
+        "Status": "A2E",
+        # 审计列（Sys_Date 等）由业务链路/数据库维护，db-admin 不写
+    },
     "icon": "🔧",          # 自定义图标（默认 ⚡）
     "style": "btn-warning",  # 自定义按钮颜色 bootstrap 类（默认 btn-primary）
 })
 
 
-# 测试钩子：纯钩子 action（无 apply_sql，before 预检 + after 通知）
+# 测试钩子：纯钩子 action（不配 set/do，before 预检 + after 通知）
 async def zest_test_before(ctx):
     """事务内预检：打印将处理哪些行（抛异常则中止整个动作）"""
     CLIENT_LOGGER.info(f"【zest_test_hooks】before：将处理 {len(ctx.keys)} 行，表={ctx.table_name}")
@@ -93,10 +95,9 @@ async def zest_test_after(ctx, result):
 SupplyAdmin.append_action({
     "id": "zest_test_hooks",
     "label": "ZEST测试钩子",
-    "description": "【ZEST租户测试】无 apply_sql，纯 before/after 钩子，验证回调链路",
+    "description": "【ZEST租户测试】不配 set/do，纯 before/after 钩子，验证回调链路",
     "params": [],
     "for_query": ["zest_test_query"],
-    "apply_sql": None,          # 无内置 UPDATE，完全由钩子接管
     "before": zest_test_before,
     "after": zest_test_after,
 })

@@ -44,6 +44,17 @@ QUERY_PAGE_SIZE_DEFAULT = 100  # query 前端每页行数（默认）
 
 router = APIRouter(prefix="/monitor/api/db-admin", tags=["db-admin"])
 
+# 配置 key 白名单（防拼错静默失效；出现白名单外的 key 启动直接报错）
+_ALLOWED_QUERY_KEYS = {
+    "id", "label", "description", "params", "page_size", "filterable",
+    "build", "columns", "icon", "order_by",
+}
+_ALLOWED_ACTION_KEYS = {
+    "id", "label", "description", "style", "icon", "params",
+    "for_query", "set", "do", "before", "after",
+}
+# 审计列（sys_user/sys_date/sys_stamp 等）由业务链路/数据库自行维护，db-admin 的 set 不得包含也不自动追加
+
 
 # ============================================================================
 # action 钩子上下文
@@ -60,7 +71,7 @@ class ActionContext:
     action_id: str
     table_name: str
     keys: List[Dict[str, Any]]      # 勾选行的业务键列表
-    apply_values: List[Any]         # 固定值（如 ["CRE"]）
+    apply_values: List[Any]         # set 字典的值清单（按 set 列序，供钩子日志/通知展示用）
     params: Dict[str, Any]          # action 入参（预留）
     admin_cls: Type                # 对应 Admin 类
 
@@ -246,13 +257,7 @@ class TableBaseAdmin:
         fq = action.get("for_query")
         if not fq or not isinstance(fq, list):
             raise ValueError(f"[db-admin] {cls.table_name()} action {aid} 缺少必填的 for_query")
-        # 兜底：不能既无 apply_sql 又无 before/after 钩子（否则执行个寂寞）
-        has_sql = bool((action.get("apply_sql") or "").strip())
-        if not has_sql and not (action.get("before") or action.get("after")):
-            raise ValueError(
-                f"[db-admin] {cls.table_name()} action {aid} 既无 apply_sql 也无 before/after 钩子，"
-                f"至少要提供其一"
-            )
+        # set/do/钩子的兜底校验已下沉 _validate_one_admin（启动与 append 同一套规则，不在这里重复）
         # 执行路径兼容：缺键不让 _validate_params 抛 KeyError
         action.setdefault("params", [])
         cls.action.append(action)
@@ -341,8 +346,10 @@ class SupplyAdmin(TableBaseAdmin):
             "params": [],
             # 这个写动作对「推送失败」和「疑似卡顿」两个页签生效
             "for_query": ["query_supply_push_failed", "query_supply_stuck"],
-            "apply_sql": "UPDATE t_supply SET Status = %s, Sys_Date = NOW()",
-            "apply_values": [OrderStatusEnum.CRE.value],
+            "set": {
+                "Status": OrderStatusEnum.CRE.value,
+                # 审计列（Sys_Date 等）由业务链路/数据库自行维护，db-admin 不负责写入
+            },
         },
     ]
 
@@ -388,7 +395,56 @@ def _validate_one_admin(cls: Type[TableBaseAdmin]):
             raise ValueError(
                 f"[db-admin] 表 {table_name} 动作 {a['id']} 的 for_query 引用了不存在的 query：{unknown}"
             )
+        # 旧字段 apply_sql / apply_values 已废弃（迁移到 set 字典 / do: DELETE）
+        if "apply_sql" in a or "apply_values" in a:
+            raise ValueError(
+                f"[db-admin] 表 {table_name} 动作 {a['id']} 仍使用旧字段 apply_sql/apply_values，"
+                f"已废弃，请迁移到 set 字典（或 do: DELETE）"
+            )
+        # 未知 key 白名单校验（防拼错静默失效）
+        stray = set(a.keys()) - _ALLOWED_ACTION_KEYS
+        if stray:
+            raise ValueError(
+                f"[db-admin] 表 {table_name} 动作 {a['id']} 存在未知配置键 {sorted(stray)}，"
+                f"允许的键：{sorted(_ALLOWED_ACTION_KEYS)}"
+            )
+        # do 只允许缺省(UPDATE)/UPDATE/DELETE，非法值防静默退化成纯钩子
+        do_val = a.get("do", "UPDATE")
+        if do_val not in ("UPDATE", "DELETE"):
+            raise ValueError(
+                f"[db-admin] 表 {table_name} 动作 {a['id']} 的 do 非法：{do_val}，允许 UPDATE/DELETE"
+            )
+        # DELETE 不携带 set（否则运行期参数数量不匹配）
+        if do_val == "DELETE" and a.get("set"):
+            raise ValueError(f"[db-admin] 表 {table_name} 动作 {a['id']} do=DELETE 不允许同时配置 set")
+        # set 列名限定在该表 ORM 已知列内，且禁写审计列（审计列不由 db-admin 维护）
+        field_map = cls._orm_field_by_db_col()
+        for col in (a.get("set") or {}):
+            if col.lower() in cls._AUDIT_COLS:
+                raise ValueError(
+                    f"[db-admin] 表 {table_name} 动作 {a['id']} 的 set 包含审计列 {col}，"
+                    f"审计列由业务链路/数据库维护，不允许写入"
+                )
+            if col not in field_map:
+                raise ValueError(
+                    f"[db-admin] 表 {table_name} 动作 {a['id']} 的 set 列 {col} 不在该表 ORM 字段内，"
+                    f"疑似拼错或越界配置"
+                )
+        # 兜底：既无 set/do 也无 before/after 钩子的 action 无意义（启动与 append 同规则）
+        has_write = bool(a.get("set")) or do_val == "DELETE"
+        if not has_write and not (a.get("before") or a.get("after")):
+            raise ValueError(
+                f"[db-admin] 表 {table_name} 动作 {a['id']} 既无 set/do 也无 before/after 钩子，"
+                f"至少要提供其一"
+            )
     for q in cls.query:
+        # 未知 key 白名单校验
+        stray = set(q.keys()) - _ALLOWED_QUERY_KEYS
+        if stray:
+            raise ValueError(
+                f"[db-admin] 表 {table_name} query {q['id']} 存在未知配置键 {sorted(stray)}，"
+                f"允许的键：{sorted(_ALLOWED_QUERY_KEYS)}"
+            )
         missing = keys - set(cls.resolve_columns(q))
         if missing:
             raise ValueError(
@@ -540,9 +596,10 @@ async def list_actions(request: Request):
                 "icon": a.get("icon"),
                 "style": a.get("style"),
             }
-            # batch_update 类动作返回 for_query，query 类不返回
+            # batch_update 类动作返回 for_query + do（UPDATE/DELETE），query 类不返回
             if a["kind"] == "batch_update":
                 item["for_query"] = a["for_query"]
+                item["do"] = a.get("do", "UPDATE")
             # query 类动作下发可过滤字段清单（前端本地 filter-bar，不重新查库）
             if a["kind"] == "query":
                 item["filterable"] = a.get("filterable", [])
@@ -716,20 +773,36 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
             }
 
         # batch_update：候选行由前端回传（来自对应 query 的展示结果），不再自己 SELECT
-        # action 配置只写 apply_sql（SET 部分）+ apply_values，键条件由框架统一追加
+        # action 配置：set 字典（字段名→新值）或 do: "DELETE"，键条件由框架统一追加
         try:
             keys = list(target_admin.business_keys())
         except ValueError as e:
             raise HTTPException(status_code=400, detail=f"表 {target_admin.table_name()} 无法确定业务键：{e}")
         key_clause = " AND ".join(f"`{k}` = %s" for k in keys)
-        # apply_sql 可空（None/空串）：表示不走内置 UPDATE 循环，完全由 before/after 钩子接管
-        raw_apply_sql = target_action.get("apply_sql")
-        base_sql = (raw_apply_sql or "").rstrip().rstrip(";")
-        apply_sql = None
-        if base_sql:
-            sep = " AND " if " WHERE " in base_sql.upper() else " WHERE "
-            apply_sql = f"{base_sql}{sep}{key_clause}"
-        apply_values = list(target_action.get("apply_values", []))
+
+        # ---- 装配内置写库 SQL（set 字典 / do:DELETE）----
+        do_type = target_action.get("do", "UPDATE")   # 缺省 UPDATE
+        set_dict = target_action.get("set") or {}
+
+        # 校验 set 字段名（防注入；列范围/审计列限制已在启动校验 _validate_one_admin 拦截，此处纵深防御）
+        for col in set_dict:
+            _check_ident(col, "set 字段名")
+
+        # 装配 SET 子句（审计列不由本模块维护，set 为空则不生成内置 UPDATE）
+        set_clause_parts: List[str] = []
+        set_args: List[Any] = []
+        for col, val in set_dict.items():
+            set_clause_parts.append(f"`{col}` = %s")
+            set_args.append(val)
+
+        write_sql = None
+        if do_type == "UPDATE" and set_clause_parts:
+            write_sql = (
+                f"UPDATE `{target_admin.table_name()}` "
+                f"SET {', '.join(set_clause_parts)} WHERE {key_clause}"
+            )
+        elif do_type == "DELETE":
+            write_sql = f"DELETE FROM `{target_admin.table_name()}` WHERE {key_clause}"
 
         # 校验前端回传的 keys
         if not body.keys:
@@ -770,6 +843,7 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
                         columns = [admin_col_meta.get(c, {"name": c, "title": c, "type": "unknown"}) for c in col_desc]
                     candidates.extend(dict(zip(col_desc, row)) for row in await cur.fetchall())
             await conn.rollback()
+            action_verb = "将删除" if do_type == "DELETE" else "将更新"
             return {
                 "kind": "batch_update",
                 "confirmed": False,
@@ -777,7 +851,8 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
                 "rows": candidates,
                 "will_affect": len(candidates),
                 "candidate_keys": key_values,
-                "message": f"将影响 {len(candidates)} 行，确认后才真正写库",
+                "do_type": do_type,
+                "message": f"{action_verb} {len(candidates)} 行，确认后才真正写库",
             }
 
         # 统一钩子上下文（conn 入 ctx，before/after 共用同一签名 async def hook(ctx)）
@@ -786,12 +861,12 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
             action_id=action_id,
             table_name=target_admin.table_name(),
             keys=key_values,
-            apply_values=apply_values,
+            apply_values=set_args,
             params=params,
             admin_cls=target_admin,
         )
 
-        # before 钩子（事务内、UPDATE 循环之前）：租户预检/补写 SQL。
+        # before 钩子（事务内、内置写库循环之前）：租户预检/补写 SQL。
         # 抛异常 → rollback 中止，转 400 返回前端（前置校验不过，整个动作不执行）
         before_hook = target_action.get("before")
         if before_hook is not None:
@@ -806,12 +881,12 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
 
         success = 0
         failed: List[Dict[str, Any]] = []
-        # 有 apply_sql 才跑内置 UPDATE 循环；无则完全由钩子接管
-        if apply_sql:
+        # 有 write_sql 才跑内置写库循环；无则完全由钩子接管
+        if write_sql:
             async with conn.cursor() as cur:
                 for kv in key_values:
                     try:
-                        await cur.execute(apply_sql, (*apply_values, *[kv[k] for k in keys]))
+                        await cur.execute(write_sql, (*set_args, *[kv[k] for k in keys]))
                         if cur.rowcount == 1:
                             success += 1
                         else:
@@ -820,12 +895,13 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
                         failed.append({**kv, "reason": str(e)})
         await conn.commit()
 
+        action_verb = "删除" if do_type == "DELETE" else "更新"
         result = {
             "kind": "batch_update",
             "confirmed": True,
             "success": success,
             "failed": failed,
-            "message": f"成功 {success} 行，失败 {len(failed)} 行",
+            "message": f"成功 {action_verb} {success} 行，失败 {len(failed)} 行",
         }
 
         # after 钩子（已 commit）：租户通知/补查。异常只记日志，不影响主流程返回
@@ -840,7 +916,7 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
         logger.success(
             "主账套批量动作",
             f"{action_id}@{target_admin.table_name()}",
-            f"成功 {success} 行，失败 {len(failed)} 行，固定值 {apply_values}",
+            f"成功 {success} 行，失败 {len(failed)} 行，set 值 {set_args}",
         )
         return result
     except HTTPException:

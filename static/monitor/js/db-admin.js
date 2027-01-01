@@ -348,12 +348,15 @@ function renderQueryTabActions(queryActionId, tableName) {
     actions.forEach(function (a) {
         var btn = document.createElement('button');
         // 按钮样式可配：action.style = bootstrap 类名（默认 btn-primary），action.icon = 图标（默认 ⚡）
-        var styleCls = a.style || 'btn-primary';
+        // do: "DELETE" 强制 btn-danger（危险操作红色警示）
+        var styleCls = (a.do === 'DELETE') ? 'btn-danger' : (a.style || 'btn-primary');
         var icon = a.icon || '⚡';
         btn.className = 'btn ' + styleCls;
         btn.style.cssText = 'font-size:12px; padding:2px 8px; margin:0;';
         btn.textContent = icon + ' ' + a.label;
-        btn.title = '勾选行后点击此按钮，仅对勾选行生效';
+        btn.title = a.do === 'DELETE'
+            ? '勾选行后点击此按钮，将永久删除勾选行'
+            : '勾选行后点击此按钮，仅对勾选行生效';
         btn.onclick = function (e) { e.stopPropagation(); openActionPanel(a); };
         container.appendChild(btn);
     });
@@ -705,7 +708,8 @@ function openActionPanel(action) {
     // 打开模态框时自动调 dry-run，直接显示结果 + 确认写入按钮
     var btnRun = document.getElementById('btn-run');
     btnRun.className = 'btn btn-danger';
-    btnRun.textContent = '⚠ 确认写入';
+    // DELETE 类动作按钮文案专属化，避免与普通更新混淆
+    btnRun.textContent = action.do === 'DELETE' ? '⚠ 确认删除' : '⚠ 确认写入';
     btnRun.onclick = function () { runAction(true); };
     runAction(false);  // 自动 dry-run
 }
@@ -930,6 +934,11 @@ async function refreshCurrentTab() {
 // ===== 执行动作 =====
 async function runAction(confirm) {
     if (!currentAction) return;
+
+    // DELETE 真实执行前二次确认（dry-run 预览后用户点「确认删除」时再拦一道，防误删不可恢复）
+    if (confirm && currentAction.do === 'DELETE') {
+        if (!window.confirm('此操作将永久删除勾选行，无法恢复。确认继续？')) return;
+    }
 
     var params = {};
     document.querySelectorAll('#param-form input, #param-form select').forEach(function (el) {

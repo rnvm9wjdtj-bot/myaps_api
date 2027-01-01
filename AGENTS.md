@@ -746,8 +746,9 @@ class SupplyAdmin(TableBaseAdmin):
 
 **action 没有 build**（重要）：
 - action 不配 `build` SQL，候选行直接复用对应 query 的展示结果（前端回传 `candidate_keys`）
-- action 只写 `apply_sql`（SET 部分）+ `apply_values` + `for_query`
-- 后端 dry-run 用 keys 反查数据库预览，确认写入时按 keys 逐行 UPDATE
+- action 只写 `set` 字典（列名→新值，结构化 UPDATE）或 `do: "DELETE"`（结构化删除）+ `for_query`；旧的 `apply_sql`/`apply_values` 已废弃，启动检测到直接拒启动
+- **审计列不由 db-admin 维护**：框架不自动追加 `Sys_Date=NOW()`，`set` 也不允许包含审计列（sys_user/sys_date/sys_stamp/vid/treeno 等，大小写不敏感）与 ORM 未知列，启动校验直接报错
+- 后端 dry-run 用 keys 反查数据库预览，确认写入时按 keys 逐行 UPDATE/DELETE（rowcount≠1 计入 failed）
 - 若未来要"对全表执行"，单独建一个无 WHERE 的 query 供 action 挂靠（不要给 action 加 build）
 
 **columns 约定**：
@@ -808,13 +809,12 @@ SupplyAdmin.append_query({
     "columns": ["SupplyNo", "Status"],   # 必须覆盖全部业务键
 })
 
-# 2) 追加批量 action
+# 2) 追加批量 action（set 字典，或 do: "DELETE" 删除；审计列不写）
 SupplyAdmin.append_action({
     "id": "zest_reset",
     "label": "ZEST还原",
     "for_query": ["zest_query_x"],        # 必填，引用已存在的 query id
-    "apply_sql": "UPDATE t_supply SET Status=%s",   # 可空 None（见下）
-    "apply_values": ["CRE"],
+    "set": {"Status": "CRE"},             # 列名必须在 ORM 字段内且非审计列；DELETE 时不配 set
 })
 ```
 
@@ -822,9 +822,9 @@ SupplyAdmin.append_action({
 - query/action 的 `id` 必填，且不可与已有项冲突（撞了直接 ValueError 拒启动）
 - action 的 `for_query` 必填且引用的 query 必须已存在
 - query 显示列必须覆盖该表全部业务键（与启动校验同一套 `_validate_one_admin`）
-- action 不能「既无 `apply_sql` 又无 `before`/`after` 钩子」——否则执行个寂寞
+- action 不能「既无 `set`/`do` 也无 `before`/`after` 钩子」——否则执行个寂寞（校验在 `_validate_one_admin`，启动与 append 同一套规则）
 
-**action 钩子（before/after，可选）**：action 配置可带 `before: async fn(ctx)` / `after: async fn(ctx, result)`，`ctx` 为 `ActionContext`（含 `conn / action_id / table_name / keys / apply_values / params / admin_cls`）。
+**action 钩子（before/after，可选）**：action 配置可带 `before: async fn(ctx)` / `after: async fn(ctx, result)`，`ctx` 为 `ActionContext`（含 `conn / action_id / table_name / keys / apply_values（set 值清单）/ params / admin_cls`）。
 
 ```python
 async def zest_before(ctx):    # 事务内、内置 UPDATE 循环之前
@@ -838,14 +838,13 @@ async def zest_after(ctx, result):   # 已 commit 之后
 SupplyAdmin.append_action({
     "id": "zest_reset_with_hook",
     "for_query": ["zest_query_x"],
-    "apply_sql": "UPDATE t_supply SET Status=%s",
-    "apply_values": ["CRE"],
+    "set": {"Status": "CRE"},
     "before": zest_before,
     "after": zest_after,
 })
 ```
 
-**apply_sql 可空**：`None`/空串 = 跳过内置 UPDATE 循环，完全由 before/after 钩子接管（纯回调 action）。此时 `before`/`after` 至少要给一个。
+**set 可不配（纯钩子 action）**：不写 `set` 且非 `do: "DELETE"` = 跳过内置写库循环，完全由 before/after 钩子接管（钩子可在 ctx.conn 上发任意 SQL，包括 INSERT）。此时 `before`/`after` 至少要给一个；`do: "DELETE"` 时前端按钮强制红色并加「永久删除」二次确认。
 
 **dry-run（confirm=False）阶段两个钩子都不跑**——只是预览候选行，无副作用。
 
