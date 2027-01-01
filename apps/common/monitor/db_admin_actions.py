@@ -287,12 +287,9 @@ class SupplyAdmin(TableBaseAdmin):
             "page_size": QUERY_PAGE_SIZE_DEFAULT,
             # 前端 filter-bar 可过滤的字段（前端本地过滤，不重新查库）
             "filterable": ["SupplyNo", "MaterialNo", "Status"],
+            "order_by": "ApiEx_Info DESC",
             "build": lambda p: (
-                "SELECT SupplyNo, MaterialNo, ItemNo, Status, Avail_Qty, "
-                "Create_Date, ApiEx_Info "
-                "FROM t_supply "
-                "WHERE ApiEx_Info LIKE %s "
-                "ORDER BY ApiEx_Info DESC",
+                "ApiEx_Info LIKE %s",
                 [f"%{StaticString.RELEASE_FAILED.value}%"],
             ),
             "columns": [
@@ -307,12 +304,9 @@ class SupplyAdmin(TableBaseAdmin):
             "params": [],
             "page_size": QUERY_PAGE_SIZE_DEFAULT,
             "filterable": ["SupplyNo", "MaterialNo", "ItemNo"],
+            "order_by": "Create_Date ASC",
             "build": lambda p: (
-                "SELECT SupplyNo, MaterialNo, ItemNo, Type, Status, Avail_Qty, "
-                "Create_Date, ApiEx_Info "
-                "FROM t_supply "
-                "WHERE Status = %s AND (ApiEx_Info IS NULL OR ApiEx_Info = '') "
-                "ORDER BY Create_Date ASC",
+                "Status = %s AND (ApiEx_Info IS NULL OR ApiEx_Info = '')",
                 [OrderStatusEnum.A2E.value],
             ),
             "columns": [
@@ -327,12 +321,9 @@ class SupplyAdmin(TableBaseAdmin):
             "params": [],
             "page_size": QUERY_PAGE_SIZE_DEFAULT,
             "filterable": ["SupplyNo", "MaterialNo", "Status"],
+            "order_by": "Type ASC, ApiEx_Info ASC",
             "build": lambda p: (
-                "SELECT SupplyNo, MaterialNo, ItemNo, Type, Status, Avail_Qty, "
-                "Create_Date, ApiEx_Info "
-                "FROM t_supply "
-                "WHERE ApiEx_Info LIKE %s AND ApiEx_Info LIKE %s "
-                "ORDER BY Type ASC, ApiEx_Info ASC",
+                "ApiEx_Info LIKE %s AND ApiEx_Info LIKE %s",
                 [f"{date.today().isoformat()}%", f"%{StaticString.RELEASE_SUCCESS.value}%"],
             ),
         }
@@ -370,6 +361,14 @@ _TABLE_REGISTRY: Dict[str, Type[TableBaseAdmin]] = {
     SupplyAdmin.table_name(): SupplyAdmin,
     DemandAdmin.table_name(): DemandAdmin,
 }
+
+
+_IDENT_RE = re.compile(r"^[A-Za-z0-9_.$]+$")
+
+
+def _check_ident(name: str, field_label: str):
+    if not name or not _IDENT_RE.match(name):
+        raise HTTPException(status_code=400, detail=f"非法{field_label}：{name}")
 
 
 def _validate_one_admin(cls: Type[TableBaseAdmin]):
@@ -451,6 +450,55 @@ def _validate_one_admin(cls: Type[TableBaseAdmin]):
                 f"[db-admin] 表 {table_name} query {q['id']} 的显示列缺少业务键 {sorted(missing)}，"
                 f"候选行由前端回传，显示列必须覆盖全部业务键 {sorted(keys)}"
             )
+        # build 片段化校验：必须返回二元组 (where_sql, where_params)
+        # 旧签名 (full_sql, params) 直接拒启动，避免运行时解包错
+        build_fn = q.get("build")
+        if not callable(build_fn):
+            raise ValueError(f"[db-admin] 表 {table_name} query {q['id']} 缺少 build 可调用对象")
+        # 用声明的 params 默认值构造探针入参：依赖入参的 build 在空 dict 下会 KeyError 被误拒
+        probe_params: Dict[str, Any] = {}
+        for spec in q.get("params", []):
+            probe_params[spec["name"]] = spec.get("default")
+        try:
+            probe = build_fn(probe_params)
+        except Exception as e:
+            raise ValueError(f"[db-admin] 表 {table_name} query {q['id']} 的 build 调用失败：{e}") from e
+        if not isinstance(probe, (tuple, list)) or len(probe) != 2:
+            raise ValueError(
+                f"[db-admin] 表 {table_name} query {q['id']} 的 build 必须返回二元组 (where_sql, where_params)，"
+                f"当前返回 {type(probe).__name__}（旧签名完整 SQL 已废弃）"
+            )
+        where_sql_probe, where_args_probe = probe
+        if not isinstance(where_args_probe, (list, tuple)):
+            raise ValueError(
+                f"[db-admin] 表 {table_name} query {q['id']} 的 build 第二个返回值必须是 list/tuple（where 参数）"
+            )
+        # 拒绝旧「完整 SQL」：WHERE 片段不得以 SELECT/FROM/ORDER 等子句关键字开头
+        # （旧格式也是 2 元组、第二元素也是 list，仅靠长度/类型探测漏判，运行期会拼成 WHERE (SELECT ...)）
+        _where_probe_str = (where_sql_probe or "").strip()
+        _head = re.split(r"\s+", _where_probe_str, maxsplit=1)[0].upper().strip("`(") if _where_probe_str else ""
+        if _head in ("SELECT", "FROM", "WHERE", "ORDER", "GROUP", "HAVING", "LIMIT", "JOIN"):
+            raise ValueError(
+                f"[db-admin] 表 {table_name} query {q['id']} 的 build 首元素疑似旧完整 SQL（以 {_head} 开头），"
+                f"应只返回 WHERE 片段（不含 SELECT/FROM/ORDER BY，排序改用 order_by 配置键）"
+            )
+        # order_by 列名+方向校验（防注入）：直接判 _IDENT_RE，不复用会抛 HTTPException 的 _check_ident，
+        # 保证以 ValueError 走 fail-fast/回滚口径；方向词仅允许 ASC/DESC
+        order_by = (q.get("order_by") or "").strip()
+        if order_by:
+            for part in order_by.split(","):
+                tokens = part.strip().split()
+                if not tokens:
+                    continue
+                col_name = tokens[0].strip("`")
+                if not col_name or not _IDENT_RE.match(col_name):
+                    raise ValueError(f"[db-admin] 表 {table_name} query {q['id']} order_by 列名非法：{col_name!r}")
+                for tk in tokens[1:]:
+                    if tk.upper() not in ("ASC", "DESC"):
+                        raise ValueError(
+                            f"[db-admin] 表 {table_name} query {q['id']} order_by 非法 token：{tk!r}"
+                            f"（列 {col_name} 后只允许 ASC/DESC）"
+                        )
 
 
 def _validate_registry():
@@ -541,17 +589,6 @@ class RunRequest(BaseModel):
     # 两段式写入时回传的预览键值集合（dry-run 响应里的 candidate_keys），
     # 每项为 {业务键列: 值} dict，非空时 apply 阶段直接按此集合逐行更新，保证「预览 = 写入」
     keys: List[Dict[str, Any]] = []
-
-
-# ============================================================================
-# 表名白名单：仅允许字母、数字、下划线、点
-# ============================================================================
-_IDENT_RE = re.compile(r"^[A-Za-z0-9_.$]+$")
-
-
-def _check_ident(name: str, field_label: str):
-    if not name or not _IDENT_RE.match(name):
-        raise HTTPException(status_code=400, detail=f"非法{field_label}：{name}")
 
 
 # ============================================================================
@@ -742,26 +779,36 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
     conn = await _get_conn()
     try:
         if target_action["kind"] == "query":
-            sql, args = target_action["build"](params)
-            # 行数上限统一由 page_size 决定：build 约定不写 LIMIT（误写则清洗），后端统一拼接，
-            # 避免租户在 SQL 里藏魔法数字导致"截断提示"与"实际查询行数"脱节
-            # 与 get_table_rows 同口径钳位：非法负值/超大值不会打垮 SQL 或全量拉取
+            # ---- build 片段化装配：SELECT(columns) + FROM(orm_model) + WHERE(build_where) + ORDER BY + LIMIT ----
+            where_sql, where_args = target_action["build"](params)
+            where_sql = (where_sql or "").strip()
+            order_by = (target_action.get("order_by") or "").strip()
             page_size = max(1, min(int(target_action.get("page_size") or 100), 2000))
-            sql = sql.rstrip().rstrip(";")
-            sql = re.sub(r"\bLIMIT\s+\d+(\s*,\s*\d+)?\s*$", "", sql, flags=re.IGNORECASE).rstrip()
-            sql = f"{sql} LIMIT {page_size}"
+
+            # 装配 WHERE 子句
+            table_name = target_admin.table_name()
+            display_cols = target_admin.resolve_columns(target_action)
+            col_list_sql = ", ".join(f"`{c}`" for c in display_cols)
+
+            where_clause = ""
+            if where_sql:
+                where_clause = f"WHERE ({where_sql})"
+
+            order_clause = f"ORDER BY {order_by}" if order_by else ""
+
+            sql = (
+                f"SELECT {col_list_sql} FROM `{table_name}` "
+                f"{where_clause} {order_clause} LIMIT {page_size}"
+            )
+
             async with conn.cursor() as cur:
-                await cur.execute(sql, args)
+                await cur.execute(sql, where_args)
                 db_col_names = [d[0] for d in cur.description]
                 raw_rows = [dict(zip(db_col_names, row)) for row in await cur.fetchall()]
             await conn.rollback()
 
-            # 按 query 自己的 columns（或继承类级）决定显示哪些列 + 顺序
-            display_cols = target_admin.resolve_columns(target_action)
-            # SQL 可能多返回了配置外的列，按 display_cols 顺序过滤并补齐缺失列
             columns = [admin_col_meta.get(c, {"name": c, "title": c, "type": "unknown"}) for c in display_cols]
             rows = [{c: row.get(c) for c in display_cols} for row in raw_rows]
-            # 截断推断：返回行数 == page_size 即可能截断（后端统一拼的 LIMIT，直接用 page_size 判断）
             truncated = (len(rows) >= page_size)
             return {
                 "kind": "query",

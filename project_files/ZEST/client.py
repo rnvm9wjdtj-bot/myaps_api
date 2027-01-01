@@ -53,10 +53,9 @@ SupplyAdmin.append_query({
     "page_size": 60,
     "icon": "🧪",          # 自定义页签图标（默认 🔍）
     "filterable": ["SupplyNo", "MaterialNo", "Status", "Type"],
+    "order_by": "Type DESC",
     "build": lambda p: (
-        "SELECT SupplyNo, MaterialNo, ItemNo, Type, Status, Avail_Qty, Create_Date "
-        "FROM t_supply "
-        "ORDER BY Type DESC",
+        "",    # 无 WHERE 片段（空串 = 全表）
         [],
     ),
     "columns": ["SupplyNo", "MaterialNo", "ItemNo", "Type", "Status", "Avail_Qty", "Create_Date"],
