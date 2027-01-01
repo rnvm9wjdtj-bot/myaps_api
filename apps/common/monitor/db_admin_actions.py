@@ -14,6 +14,7 @@
 import json
 import re
 import time
+from dataclasses import dataclass
 from datetime import date
 from typing import Any, Dict, List, Optional, Type
 
@@ -38,10 +39,30 @@ logger = log_config.get_logger(__name__)
 # ============================================================================
 # 模块级常量
 # ============================================================================
-QUERY_LIMIT = 100          # query SQL 的 LIMIT 值，同时作为 preview_limit 与默认 page_size（减轻数据库压力）
+QUERY_LIMIT = 100          # query SQL 的 LIMIT 值（行数上限，后端自算 truncated），减轻数据库压力
 QUERY_PAGE_SIZE_DEFAULT = 100  # query 前端每页行数（默认）
 
 router = APIRouter(prefix="/monitor/api/db-admin", tags=["db-admin"])
+
+
+# ============================================================================
+# action 钩子上下文
+# ============================================================================
+@dataclass
+class ActionContext:
+    """租户 action 的 before/after 钩子统一参数。
+
+    conn 为同一数据库连接：
+    - before 阶段：处于事务内（UPDATE 循环之前），租户可在其上 SELECT 预检或补写 SQL
+    - after 阶段：已 commit，租户可自由用其做 SELECT/通知（副作用自行负责）
+    """
+    conn: Any
+    action_id: str
+    table_name: str
+    keys: List[Dict[str, Any]]      # 勾选行的业务键列表
+    apply_values: List[Any]         # 固定值（如 ["CRE"]）
+    params: Dict[str, Any]          # action 入参（预留）
+    admin_cls: Type                # 对应 Admin 类
 
 
 # ============================================================================
@@ -188,6 +209,59 @@ class TableBaseAdmin:
             })
         return result
 
+    # ---- 租户运行时扩展（猴子补丁的安全封装） ----
+    @classmethod
+    def append_query(cls, query: Dict[str, Any]):
+        """租户在 client.py 运行时给本 Admin 追加一个 query 页签。
+
+        防呆：必填 id、id 不可与已有 query/action 冲突；追加后立即单表校验（fail-fast）。
+        """
+        if not query.get("id"):
+            raise ValueError(f"[db-admin] {cls.table_name()} append_query 缺少 id")
+        qid = query["id"]
+        existing = {a["id"] for a in cls.all_actions()}
+        if qid in existing:
+            raise ValueError(f"[db-admin] {cls.table_name()} query id 冲突：{qid} 已存在")
+        query.setdefault("params", [])   # 执行路径兼容：缺键不让 _validate_params 抛 KeyError
+        cls.query.append(query)
+        try:
+            _validate_one_admin(cls)
+        except Exception:
+            cls.query.remove(query)  # 校验失败回滚，不在类列表里留脏条目（id 冲突前置检查保证 remove 不会误删同值旧项）
+            raise
+
+    @classmethod
+    def append_action(cls, action: Dict[str, Any]):
+        """租户在 client.py 运行时给本 Admin 追加一个批量 action。
+
+        防呆：必填 id、id 不可冲突、for_query 必填且引用的 query 必须已存在；
+        追加后立即单表校验（fail-fast），与启动校验同一套规则。
+        """
+        if not action.get("id"):
+            raise ValueError(f"[db-admin] {cls.table_name()} append_action 缺少 id")
+        aid = action["id"]
+        existing = {a["id"] for a in cls.all_actions()}
+        if aid in existing:
+            raise ValueError(f"[db-admin] {cls.table_name()} action id 冲突：{aid} 已存在")
+        fq = action.get("for_query")
+        if not fq or not isinstance(fq, list):
+            raise ValueError(f"[db-admin] {cls.table_name()} action {aid} 缺少必填的 for_query")
+        # 兜底：不能既无 apply_sql 又无 before/after 钩子（否则执行个寂寞）
+        has_sql = bool((action.get("apply_sql") or "").strip())
+        if not has_sql and not (action.get("before") or action.get("after")):
+            raise ValueError(
+                f"[db-admin] {cls.table_name()} action {aid} 既无 apply_sql 也无 before/after 钩子，"
+                f"至少要提供其一"
+            )
+        # 执行路径兼容：缺键不让 _validate_params 抛 KeyError
+        action.setdefault("params", [])
+        cls.action.append(action)
+        try:
+            _validate_one_admin(cls)
+        except Exception:
+            cls.action.remove(action)  # 校验失败回滚，不在类列表里留脏条目
+            raise
+
 
 # ============================================================================
 # 各表的 Admin 子类
@@ -205,7 +279,6 @@ class SupplyAdmin(TableBaseAdmin):
             "label": "推送失败",
             "description": f"筛选 ApiEx_Info 含 [{StaticString.RELEASE_FAILED.value}] 的记录，按 ApiEx_Info 倒序",
             "params": [],
-            "preview_limit": QUERY_LIMIT,
             "page_size": QUERY_PAGE_SIZE_DEFAULT,
             # 前端 filter-bar 可过滤的字段（前端本地过滤，不重新查库）
             "filterable": ["SupplyNo", "MaterialNo", "Status"],
@@ -214,7 +287,7 @@ class SupplyAdmin(TableBaseAdmin):
                 "Create_Date, ApiEx_Info "
                 "FROM t_supply "
                 "WHERE ApiEx_Info LIKE %s "
-                "ORDER BY ApiEx_Info DESC LIMIT " + str(QUERY_LIMIT),
+                "ORDER BY ApiEx_Info DESC",
                 [f"%{StaticString.RELEASE_FAILED.value}%"],
             ),
             "columns": [
@@ -227,7 +300,6 @@ class SupplyAdmin(TableBaseAdmin):
             "label": "疑似卡顿",
             "description": f"筛选 Status={OrderStatusEnum.A2E.value} 且 ApiEx_Info 为 NULL/空 的记录（未触发推送）",
             "params": [],
-            "preview_limit": QUERY_LIMIT,
             "page_size": QUERY_PAGE_SIZE_DEFAULT,
             "filterable": ["SupplyNo", "MaterialNo", "ItemNo"],
             "build": lambda p: (
@@ -235,7 +307,7 @@ class SupplyAdmin(TableBaseAdmin):
                 "Create_Date, ApiEx_Info "
                 "FROM t_supply "
                 "WHERE Status = %s AND (ApiEx_Info IS NULL OR ApiEx_Info = '') "
-                "ORDER BY Create_Date ASC LIMIT " + str(QUERY_LIMIT),
+                "ORDER BY Create_Date ASC",
                 [OrderStatusEnum.A2E.value],
             ),
             "columns": [
@@ -248,7 +320,6 @@ class SupplyAdmin(TableBaseAdmin):
             "label": "今日推送成功",
             "description": f"筛选 ApiEx_Info 以今日日期(yyyy-mm-dd)开头且含 [{StaticString.RELEASE_SUCCESS.value}] 的记录",
             "params": [],
-            "preview_limit": QUERY_LIMIT,
             "page_size": QUERY_PAGE_SIZE_DEFAULT,
             "filterable": ["SupplyNo", "MaterialNo", "Status"],
             "build": lambda p: (
@@ -256,7 +327,7 @@ class SupplyAdmin(TableBaseAdmin):
                 "Create_Date, ApiEx_Info "
                 "FROM t_supply "
                 "WHERE ApiEx_Info LIKE %s AND ApiEx_Info LIKE %s "
-                "ORDER BY Type ASC, ApiEx_Info ASC LIMIT " + str(QUERY_LIMIT),
+                "ORDER BY Type ASC, ApiEx_Info ASC",
                 [f"{date.today().isoformat()}%", f"%{StaticString.RELEASE_SUCCESS.value}%"],
             ),
         }
@@ -266,6 +337,7 @@ class SupplyAdmin(TableBaseAdmin):
             "id": "batch_reset_failed_supply",
             "label": "还原状态",
             "description": f"把推送失败/卡顿行的 Status 重置为 {OrderStatusEnum.CRE.value}",
+            "style": "btn-danger",   # 批量写库动作：保持红色告警样式（前端默认 btn-primary 会弱化视觉语义）
             "params": [],
             # 这个写动作对「推送失败」和「疑似卡顿」两个页签生效
             "for_query": ["query_supply_push_failed", "query_supply_stuck"],
@@ -293,36 +365,42 @@ _TABLE_REGISTRY: Dict[str, Type[TableBaseAdmin]] = {
 }
 
 
-def _validate_registry():
-    """启动时校验注册表配置，配置错误直接抛异常拒绝启动（fail-fast）。
+def _validate_one_admin(cls: Type[TableBaseAdmin]):
+    """校验单个 Admin 类的配置（启动校验与租户运行时 append 追加后共用）。
 
     校验项：
     1. batch action 必填 for_query，且引用的 query id 必须存在
     2. 每个 query 的显示列（显式配置或类级继承）必须覆盖该表全部业务键——
        候选行由前端回传给批量 action 定位，显示列缺键则该页签上的 action 必然无法发起
     """
-    for table_name, cls in _TABLE_REGISTRY.items():
-        try:
-            keys = set(cls.business_keys())
-        except ValueError as e:
-            raise ValueError(f"[db-admin] 表 {table_name} 无法确定业务键：{e}") from e
-        query_ids = {q["id"] for q in cls.query}
-        for a in cls.action:
-            fq = a.get("for_query")
-            if not fq or not isinstance(fq, list):
-                raise ValueError(f"[db-admin] 表 {table_name} 动作 {a['id']} 缺少必填的 for_query 配置")
-            unknown = [q for q in fq if q not in query_ids]
-            if unknown:
-                raise ValueError(
-                    f"[db-admin] 表 {table_name} 动作 {a['id']} 的 for_query 引用了不存在的 query：{unknown}"
-                )
-        for q in cls.query:
-            missing = keys - set(cls.resolve_columns(q))
-            if missing:
-                raise ValueError(
-                    f"[db-admin] 表 {table_name} query {q['id']} 的显示列缺少业务键 {sorted(missing)}，"
-                    f"候选行由前端回传，显示列必须覆盖全部业务键 {sorted(keys)}"
-                )
+    table_name = cls.table_name()
+    try:
+        keys = set(cls.business_keys())
+    except ValueError as e:
+        raise ValueError(f"[db-admin] 表 {table_name} 无法确定业务键：{e}") from e
+    query_ids = {q["id"] for q in cls.query}
+    for a in cls.action:
+        fq = a.get("for_query")
+        if not fq or not isinstance(fq, list):
+            raise ValueError(f"[db-admin] 表 {table_name} 动作 {a['id']} 缺少必填的 for_query 配置")
+        unknown = [q for q in fq if q not in query_ids]
+        if unknown:
+            raise ValueError(
+                f"[db-admin] 表 {table_name} 动作 {a['id']} 的 for_query 引用了不存在的 query：{unknown}"
+            )
+    for q in cls.query:
+        missing = keys - set(cls.resolve_columns(q))
+        if missing:
+            raise ValueError(
+                f"[db-admin] 表 {table_name} query {q['id']} 的显示列缺少业务键 {sorted(missing)}，"
+                f"候选行由前端回传，显示列必须覆盖全部业务键 {sorted(keys)}"
+            )
+
+
+def _validate_registry():
+    """启动时校验注册表全部 Admin，配置错误直接抛异常拒绝启动（fail-fast）。"""
+    for _table_name, cls in _TABLE_REGISTRY.items():
+        _validate_one_admin(cls)
 
 
 _validate_registry()
@@ -380,7 +458,7 @@ async def _get_table_count(cur, table_name: str) -> int:
 def _validate_params(action: Dict[str, Any], params: Dict[str, Any]) -> Dict[str, Any]:
     """按动作 params schema 校验并补齐默认值；非法 -> 400"""
     cleaned: Dict[str, Any] = {}
-    for spec in action["params"]:
+    for spec in action.get("params", []):  # 租户 append 的配置可能漏 params，兼容为空清单
         name = spec["name"]
         value = params.get(name, spec.get("default"))
         if spec.get("required") and value in (None, ""):
@@ -456,7 +534,11 @@ async def list_actions(request: Request):
                 "kind": a["kind"],
                 "table": table_name,
                 "description": a.get("description", ""),
-                "params": a["params"],
+                # action（批量写）本就无 params，租户 append 的 action 也常不带该键，统一兜底为空列表
+                "params": a.get("params", []),
+                # 按钮外观可配：icon（emoji/字符）、style（bootstrap 类名，如 btn-warning/btn-success）
+                "icon": a.get("icon"),
+                "style": a.get("style"),
             }
             # batch_update 类动作返回 for_query，query 类不返回
             if a["kind"] == "batch_update":
@@ -604,6 +686,13 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
     try:
         if target_action["kind"] == "query":
             sql, args = target_action["build"](params)
+            # 行数上限统一由 page_size 决定：build 约定不写 LIMIT（误写则清洗），后端统一拼接，
+            # 避免租户在 SQL 里藏魔法数字导致"截断提示"与"实际查询行数"脱节
+            # 与 get_table_rows 同口径钳位：非法负值/超大值不会打垮 SQL 或全量拉取
+            page_size = max(1, min(int(target_action.get("page_size") or 100), 2000))
+            sql = sql.rstrip().rstrip(";")
+            sql = re.sub(r"\bLIMIT\s+\d+(\s*,\s*\d+)?\s*$", "", sql, flags=re.IGNORECASE).rstrip()
+            sql = f"{sql} LIMIT {page_size}"
             async with conn.cursor() as cur:
                 await cur.execute(sql, args)
                 db_col_names = [d[0] for d in cur.description]
@@ -615,14 +704,15 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
             # SQL 可能多返回了配置外的列，按 display_cols 顺序过滤并补齐缺失列
             columns = [admin_col_meta.get(c, {"name": c, "title": c, "type": "unknown"}) for c in display_cols]
             rows = [{c: row.get(c) for c in display_cols} for row in raw_rows]
-            # preview_limit 供前端提示截断（SELECT 带 LIMIT N 时，返回行数达到 N 即可能截断）
+            # 截断推断：返回行数 == page_size 即可能截断（后端统一拼的 LIMIT，直接用 page_size 判断）
+            truncated = (len(rows) >= page_size)
             return {
                 "kind": "query",
                 "columns": columns,
                 "rows": rows,
                 "total": len(rows),
-                "preview_limit": target_action.get("preview_limit"),
-                "page_size": target_action.get("page_size", 20),
+                "truncated": truncated,
+                "page_size": page_size,
             }
 
         # batch_update：候选行由前端回传（来自对应 query 的展示结果），不再自己 SELECT
@@ -632,9 +722,13 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
         except ValueError as e:
             raise HTTPException(status_code=400, detail=f"表 {target_admin.table_name()} 无法确定业务键：{e}")
         key_clause = " AND ".join(f"`{k}` = %s" for k in keys)
-        base_sql = target_action["apply_sql"].rstrip().rstrip(";")
-        sep = " AND " if " WHERE " in base_sql.upper() else " WHERE "
-        apply_sql = f"{base_sql}{sep}{key_clause}"
+        # apply_sql 可空（None/空串）：表示不走内置 UPDATE 循环，完全由 before/after 钩子接管
+        raw_apply_sql = target_action.get("apply_sql")
+        base_sql = (raw_apply_sql or "").rstrip().rstrip(";")
+        apply_sql = None
+        if base_sql:
+            sep = " AND " if " WHERE " in base_sql.upper() else " WHERE "
+            apply_sql = f"{base_sql}{sep}{key_clause}"
         apply_values = list(target_action.get("apply_values", []))
 
         # 校验前端回传的 keys
@@ -686,32 +780,69 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
                 "message": f"将影响 {len(candidates)} 行，确认后才真正写库",
             }
 
+        # 统一钩子上下文（conn 入 ctx，before/after 共用同一签名 async def hook(ctx)）
+        ctx = ActionContext(
+            conn=conn,
+            action_id=action_id,
+            table_name=target_admin.table_name(),
+            keys=key_values,
+            apply_values=apply_values,
+            params=params,
+            admin_cls=target_admin,
+        )
+
+        # before 钩子（事务内、UPDATE 循环之前）：租户预检/补写 SQL。
+        # 抛异常 → rollback 中止，转 400 返回前端（前置校验不过，整个动作不执行）
+        before_hook = target_action.get("before")
+        if before_hook is not None:
+            try:
+                await before_hook(ctx)
+            except HTTPException:
+                raise
+            except Exception as e:
+                await conn.rollback()
+                logger.warning("主账套动作 before 钩子中止 %s@%s：%s", action_id, target_admin.table_name(), e)
+                raise HTTPException(status_code=400, detail=f"前置校验未通过：{e}")
+
         success = 0
         failed: List[Dict[str, Any]] = []
-        async with conn.cursor() as cur:
-            for kv in key_values:
-                try:
-                    await cur.execute(apply_sql, (*apply_values, *[kv[k] for k in keys]))
-                    if cur.rowcount == 1:
-                        success += 1
-                    else:
-                        failed.append({**kv, "reason": f"rowcount={cur.rowcount}（可能已被并发修改）"})
-                except Exception as e:
-                    failed.append({**kv, "reason": str(e)})
+        # 有 apply_sql 才跑内置 UPDATE 循环；无则完全由钩子接管
+        if apply_sql:
+            async with conn.cursor() as cur:
+                for kv in key_values:
+                    try:
+                        await cur.execute(apply_sql, (*apply_values, *[kv[k] for k in keys]))
+                        if cur.rowcount == 1:
+                            success += 1
+                        else:
+                            failed.append({**kv, "reason": f"rowcount={cur.rowcount}（可能已被并发修改）"})
+                    except Exception as e:
+                        failed.append({**kv, "reason": str(e)})
         await conn.commit()
-        # 审计日志：用便捷方法拼完整上下文（统一日志不支持关键字参数，会静默丢弃）
-        logger.success(
-            "主账套批量动作",
-            f"{action_id}@{target_admin.table_name()}",
-            f"成功 {success} 行，失败 {len(failed)} 行，固定值 {apply_values}",
-        )
-        return {
+
+        result = {
             "kind": "batch_update",
             "confirmed": True,
             "success": success,
             "failed": failed,
             "message": f"成功 {success} 行，失败 {len(failed)} 行",
         }
+
+        # after 钩子（已 commit）：租户通知/补查。异常只记日志，不影响主流程返回
+        after_hook = target_action.get("after")
+        if after_hook is not None:
+            try:
+                await after_hook(ctx, result)
+            except Exception as e:
+                logger.warning("主账套动作 after 钩子失败 %s@%s：%s", action_id, target_admin.table_name(), e)
+
+        # 审计日志：用便捷方法拼完整上下文（统一日志不支持关键字参数，会静默丢弃）
+        logger.success(
+            "主账套批量动作",
+            f"{action_id}@{target_admin.table_name()}",
+            f"成功 {success} 行，失败 {len(failed)} 行，固定值 {apply_values}",
+        )
+        return result
     except HTTPException:
         await conn.rollback()
         raise

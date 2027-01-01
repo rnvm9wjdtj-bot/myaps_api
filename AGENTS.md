@@ -762,10 +762,10 @@ class SupplyAdmin(TableBaseAdmin):
 - 复用 `DbManager._get_conflict_fields()`，返回数据库列名（PascalCase）
 - 批量 action 的 WHERE 条件用完整业务键（联合键全用），不依赖"最后一列单独唯一"
 
-**query 的 LIMIT 与 preview_limit 一致**（重要）：
-- 每个 query 的 `build` SQL 末尾 `LIMIT N` 与 `preview_limit` 必须取同一个常量（模块级 `QUERY_LIMIT`），不要各写一个数字
-- 前端靠 `preview_limit` 判断"是否达预览上限、可能还有更多记录未列出"；若 SQL LIMIT 与 preview_limit 脱节，截断提示会失准（实际行数没到 preview_limit 却提示截断，或已截断却不提示）
-- `page_size` 同理统一用 `QUERY_PAGE_SIZE_DEFAULT`，避免前端分页与后端下发不一致
+**query 的行数上限 = `page_size`（唯一可追溯的配置项）**（重要）：
+- `build` 的 SQL **一律不写 `LIMIT`**（误写会被后端正则清洗掉）；行数上限由后端读 `page_size` 自动拼接 `LIMIT {page_size}`
+- 截断判断：后端执行后 `len(rows) >= page_size` 即自算 `truncated: true` 下发，前端据此显示「已达预览上限」警告
+- **预览上限 = 前端缓存行数 = 全选操作范围**，三者天然一致（同一个 page_size）；想操作更多行就调大 `page_size`，不要在 SQL 里藏魔法数字
 
 **前端勾选状态以业务键为标识**：
 - `querySelectedRows[actionId] = Set<rowKey>`，rowKey = `JSON.stringify(业务键值数组)`（[db-admin.js](static/monitor/js/db-admin.js) `rowKey()`）
@@ -783,6 +783,75 @@ class SupplyAdmin(TableBaseAdmin):
 ### 鉴权
 
 复用 om.html 的 challenge-response session token（`OmAuth`），接口路由走 `_require_om_auth(request)`。
+
+### 租户运行时扩展（client.py 猴子补丁）
+
+租户不需改主代码，在 `project_files/{租户}/client.py` 里用基类提供的 `append_query` / `append_action` 类方法，往**已有的** Admin 子类上追加页签和动作（运行时执行，非改类定义）。
+
+**机制**：client.py 在 FastAPI lifespan 启动时被 `importlib.import_module`，模块级的 append 调用随即执行，赶在 HTTP 接口对外服务前完成注册。
+
+```python
+# project_files/ZEST/client.py
+from apps.common.monitor.db_admin_actions import SupplyAdmin
+
+# 1) 追加 query 页签（build 必须返回 (sql, params) 二元组，不是单个字符串！）
+SupplyAdmin.append_query({
+    "id": "zest_query_x",
+    "label": "ZEST专属查询",
+    "params": [],
+    "page_size": 100,
+    "filterable": ["SupplyNo", "Status"],
+    "build": lambda p: (
+        "SELECT SupplyNo, Status FROM t_supply WHERE Type=%s",   # 不写 LIMIT，后端统一按 page_size 拼接
+        ["ST"],          # ← 第二个元素才是 params；缺它会 "too many values to unpack"
+    ),
+    "columns": ["SupplyNo", "Status"],   # 必须覆盖全部业务键
+})
+
+# 2) 追加批量 action
+SupplyAdmin.append_action({
+    "id": "zest_reset",
+    "label": "ZEST还原",
+    "for_query": ["zest_query_x"],        # 必填，引用已存在的 query id
+    "apply_sql": "UPDATE t_supply SET Status=%s",   # 可空 None（见下）
+    "apply_values": ["CRE"],
+})
+```
+
+**防呆（基类方法内置，append 当下 fail-fast）**：
+- query/action 的 `id` 必填，且不可与已有项冲突（撞了直接 ValueError 拒启动）
+- action 的 `for_query` 必填且引用的 query 必须已存在
+- query 显示列必须覆盖该表全部业务键（与启动校验同一套 `_validate_one_admin`）
+- action 不能「既无 `apply_sql` 又无 `before`/`after` 钩子」——否则执行个寂寞
+
+**action 钩子（before/after，可选）**：action 配置可带 `before: async fn(ctx)` / `after: async fn(ctx, result)`，`ctx` 为 `ActionContext`（含 `conn / action_id / table_name / keys / apply_values / params / admin_cls`）。
+
+```python
+async def zest_before(ctx):    # 事务内、内置 UPDATE 循环之前
+    # 可在 ctx.conn 上 SELECT 预检或补写 SQL；抛异常 → rollback + 400 返回前端
+    ...
+
+async def zest_after(ctx, result):   # 已 commit 之后
+    # result = {"success": n, "failed": [...]}；异常只记日志，不影响主流程返回
+    ...
+
+SupplyAdmin.append_action({
+    "id": "zest_reset_with_hook",
+    "for_query": ["zest_query_x"],
+    "apply_sql": "UPDATE t_supply SET Status=%s",
+    "apply_values": ["CRE"],
+    "before": zest_before,
+    "after": zest_after,
+})
+```
+
+**apply_sql 可空**：`None`/空串 = 跳过内置 UPDATE 循环，完全由 before/after 钩子接管（纯回调 action）。此时 `before`/`after` 至少要给一个。
+
+**dry-run（confirm=False）阶段两个钩子都不跑**——只是预览候选行，无副作用。
+
+**conn 状态约定**：before 阶段 conn 处于事务内（可与内置 UPDATE 同事务提交）；after 阶段已 commit，租户在 conn 上的后续操作用自行负责其副作用（独立隐式提交）。
+
+**安全边界**：钩子是租户写的任意 async Python 函数（能发网络请求/读写文件），必须假定租户为可信部署方，不是开放平台。钩子约定必须 async，框架只 `await` 调用。
 
 ## 华为云CodeArts集成
 

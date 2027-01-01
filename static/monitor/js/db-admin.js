@@ -289,7 +289,9 @@ function renderActionTabs(tableName) {
         var btn = document.createElement('button');
         btn.className = 'view-tab';
         btn.id = 'tab-query-' + a.id;
-        btn.textContent = '🔍 ' + a.label;
+        // query 图标可配：a.icon（默认 🔍）
+        var qIcon = a.icon || '🔍';
+        btn.textContent = qIcon + ' ' + a.label;
         if (a.description) btn.title = a.description;
         btn.onclick = function () { switchViewTab('query:' + a.id); };
         tabContainer.appendChild(btn);
@@ -345,9 +347,12 @@ function renderQueryTabActions(queryActionId, tableName) {
 
     actions.forEach(function (a) {
         var btn = document.createElement('button');
-        btn.className = 'btn btn-danger';
+        // 按钮样式可配：action.style = bootstrap 类名（默认 btn-primary），action.icon = 图标（默认 ⚡）
+        var styleCls = a.style || 'btn-primary';
+        var icon = a.icon || '⚡';
+        btn.className = 'btn ' + styleCls;
         btn.style.cssText = 'font-size:12px; padding:2px 8px; margin:0;';
-        btn.textContent = '⚡ ' + a.label;
+        btn.textContent = icon + ' ' + a.label;
         btn.title = '勾选行后点击此按钮，仅对勾选行生效';
         btn.onclick = function (e) { e.stopPropagation(); openActionPanel(a); };
         container.appendChild(btn);
@@ -503,17 +508,20 @@ function renderQueryPane(actionId, data) {
     // 越界保护
     if (state.page > totalPages) state.page = totalPages;
 
-    // 截断提示：SELECT 带 LIMIT N 时，返回行数达到 N 即可能还有更多记录未列出
+    // 截断提示：后端从 SQL LIMIT 自算 truncated 下发（前端不再依赖 preview_limit）
     var rawTotal = data.rows ? data.rows.length : 0;
-    var truncNote = (data.preview_limit && rawTotal >= data.preview_limit)
-        ? '<div class="result-message msg-warn" style="margin-bottom:8px;">已达预览上限 ' + data.preview_limit +
-          ' 行，可能还有更多记录未列出</div>'
+    var truncNote = data.truncated
+        ? '<span class="result-message msg-warn">已达预览上限（' + rawTotal +
+          ' 行），可能还有更多记录未列出</span>'
         : '';
     // 过滤生效时额外提示当前显示范围
     var filterNote = (rawTotal !== total)
-        ? '<div class="result-message msg-info" style="margin-bottom:8px;">过滤后 ' + total + ' / 共 ' + rawTotal + ' 行</div>'
+        ? '<span class="result-message msg-info">过滤后 ' + total + ' / 共 ' + rawTotal + ' 行</span>'
         : '';
-    msgBox.innerHTML = filterNote + truncNote;
+    // 两条提示放同一行（flex 横向排列，间距 gap）
+    msgBox.innerHTML = (filterNote || truncNote)
+        ? '<div style="display:flex; flex-wrap:wrap; gap:12px; margin-bottom:8px;">' + filterNote + truncNote + '</div>'
+        : '';
 
     // 更新统一翻页控件
     document.getElementById('table-page-info').textContent = '第 ' + state.page + ' / ' + totalPages + ' 页';
