@@ -31,7 +31,7 @@
         /* Header */
         .header {
             background: linear-gradient(135deg, #1d4ed8 0%, #0f2f6f 55%, #0b1220 100%);
-            padding: 14px 24px;
+            padding: 24px 24px;
             border-radius: 8px;
             box-shadow: 0 4px 16px rgba(11, 18, 32, 0.35);
             margin-bottom: 12px;
@@ -45,17 +45,44 @@
         .header .meta { font-size: 13px; opacity: 0.85; }
         .header a { color: #67e8f9; text-decoration: none; font-size: 13px; }
 
-        /* 主布局：左表列表 + 右工作区，占满剩余高度 */
+        /* 主布局：单列，数据区域横向拉伸占满 */
         .layout {
             flex: 1;
             display: grid;
-            grid-template-columns: 280px minmax(0, 1fr);
+            grid-template-columns: minmax(0, 1fr);
             grid-template-rows: minmax(0, 1fr);
-            gap: 16px;
+            gap: 12px;
             min-height: 0;
             min-width: 0;
         }
-        @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+
+        /* Header 内的表导航（深色背景适配） */
+        .table-nav {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex: 1;
+            min-width: 0;
+            margin: 0 16px;
+        }
+        .table-nav #table-filter {
+            width: 160px; padding: 5px 10px; border: 1px solid rgba(255,255,255,0.3);
+            border-radius: 4px; font-size: 12px; flex-shrink: 0;
+            background: rgba(255,255,255,0.1); color: #fff;
+        }
+        .table-nav #table-filter::placeholder { color: rgba(255,255,255,0.5); }
+        .table-nav #table-list {
+            display: flex; gap: 6px; overflow-x: auto; min-height: 0;
+            flex: 1; align-items: center;
+        }
+        .table-nav .action-item {
+            padding: 4px 12px; border-radius: 6px; cursor: pointer; white-space: nowrap;
+            border: 1px solid rgba(255,255,255,0.25); font-size: 12px; margin: 0; flex-shrink: 0;
+            color: #e2e8f0; background: rgba(255,255,255,0.05);
+            transition: all 0.15s;
+        }
+        .table-nav .action-item:hover { background: rgba(255,255,255,0.15); border-color: rgba(255,255,255,0.5); }
+        .table-nav .action-item.active { background: #fff; color: #1d4ed8; border-color: #fff; font-weight: 600; }
 
         /* 行号列禁止省略号，完整显示 */
         .tabulator .row-num-cell {
@@ -119,12 +146,19 @@
         .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
         .view-tab {
-            padding: 8px 16px; border: none; background: none; cursor: pointer;
+            padding: 13px 16px; border: none; background: none; cursor: pointer;
             font-size: 13px; font-weight: 500; color: #6b7280;
             border-bottom: 2px solid transparent; margin-bottom: -1px;
+            white-space: nowrap; flex-shrink: 0;
         }
         .view-tab:hover { color: #2563eb; }
         .view-tab.active { color: #2563eb; border-bottom-color: #2563eb; font-weight: 600; }
+
+        /* Tabulator 单元格内容换行不截断 */
+        #pane-query-container .tabulator .tabulator-cell {
+            white-space: normal;
+            word-break: break-all;
+        }
 
         /* 模态框内表单元素暗色适配（参考 om.html 暗色主题） */
         #action-modal-overlay .form-row label { color: #abb2bf; }
@@ -188,28 +222,33 @@
     <div class="container">
         <header class="header">
             <h1>🗃 主账套数据管理</h1>
-            <div style="display:flex; gap:16px; align-items:center;">
+            <!-- 表导航：横向分布在标题右侧 -->
+            <div class="table-nav">
+                <input type="text" id="table-filter" placeholder="过滤表名…">
+                <div id="table-list">加载中…</div>
+            </div>
+            <div style="display:flex; gap:16px; align-items:center; flex-shrink:0;">
                 <span class="meta" id="main-db-badge">账套：检测中…</span>
                 <a href="/monitor">← 返回监控首页</a>
             </div>
         </header>
 
         <div class="layout">
-            <!-- 左栏：仅表列表 -->
-            <div class="card">
-                <h3>📋 表列表</h3>
-                <input type="text" id="table-filter" placeholder="过滤表名…"
-                       style="width:100%;padding:6px 8px;border:1px solid #d1d5db;border-radius:4px;font-size:12px;margin-bottom:8px;flex-shrink:0;">
-                <div id="table-list" style="flex:1;overflow-y:auto;min-height:0;">加载中…</div>
-            </div>
-
-            <!-- 右栏：表浏览 + 该表的预设动作 -->
+            <!-- 数据区域：表浏览 + 该表的预设动作 -->
             <div style="display:flex; flex-direction:column; min-height:0;">
                 <div class="card" id="table-detail-card" style="display:none; flex:1; flex-direction:column;">
-                    <!-- 视图切换 Tab：表数据 / 动作结果 -->
-                    <div style="display:flex; gap:0; border-bottom:1px solid #e5e7eb; margin-bottom:12px; flex-shrink:0;">
-                        <button id="tab-pane-table" class="view-tab active" onclick="switchViewTab('table')">📋 表数据</button>
-                        <button id="tab-pane-result" class="view-tab" onclick="switchViewTab('result')">🔍 动作结果 <span id="result-tab-badge" style="display:none; margin-left:4px; background:#2563eb; color:#fff; border-radius:8px; padding:1px 6px; font-size:11px;">0</span></button>
+                    <!-- 视图切换 Tab + 翻页控件（同一行） -->
+                    <div id="tab-bar" style="display:flex; align-items:center; gap:0; border-bottom:1px solid #e5e7eb; margin-bottom:12px; flex-shrink:0;">
+                        <div style="display:flex; gap:0; overflow:visible; flex:1; min-width:0;">
+                            <button id="tab-pane-table" class="view-tab active" onclick="switchViewTab('table')">📋 表数据</button>
+                            <div id="tab-query-container" style="display:flex; flex-shrink:0;"></div>
+                        </div>
+                        <div id="table-pagination" style="display:flex; align-items:center; gap:6px; font-size:12px; flex-shrink:0; padding:0 4px;">
+                            <button class="btn btn-secondary" style="padding:2px 8px; font-size:12px;" onclick="gotoTablePage(-1)">◀</button>
+                            <span id="table-page-info">--</span>
+                            <button class="btn btn-secondary" style="padding:2px 8px; font-size:12px;" onclick="gotoTablePage(1)">▶</button>
+                            <span style="color:#6b7280; margin-left:8px;" id="table-meta">--</span>
+                        </div>
                     </div>
 
                     <!-- 动作表单（模态框，参考 om.html deploy-modal 风格） -->
@@ -222,38 +261,19 @@
                             <div id="action-desc" style="font-size:12px; color:#828997; margin-bottom:16px; line-height:1.5;"></div>
                             <div id="param-form" style="margin-bottom:16px;"></div>
                             <div style="display:flex; gap:8px;">
-                                <button class="btn btn-primary" id="btn-run" onclick="runAction(false)" style="flex:1;">👁 预览</button>
-                                <button class="btn btn-danger" id="btn-confirm" style="display:none; flex:1;" onclick="runAction(true)">⚠ 确认写入</button>
+                                <button class="btn btn-primary" id="btn-run" onclick="runAction(false)" style="flex:1;">▶ 执行</button>
                             </div>
                         </div>
                     </div>
 
                     <!-- Pane 1：表数据视图 -->
                     <div id="pane-table" style="display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden;">
-                        <!-- 第一行：表名 + 动作按钮 + 翻页控件 + 元信息（同一行） -->
-                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:12px; flex-shrink:0;">
-                            <h3 id="table-title" style="margin:0; flex-shrink:0;">--</h3>
-                            <div id="action-bar" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; flex:1;">
-                                <span id="action-bar-buttons" style="display:flex; gap:6px; flex-wrap:wrap;"></span>
-                            </div>
-                            <div style="display:flex; gap:6px; align-items:center; font-size:12px; flex-shrink:0;">
-                                <button class="btn btn-secondary" style="padding:2px 8px; font-size:12px;" onclick="gotoTablePage(-1)">◀</button>
-                                <span id="table-page-info">--</span>
-                                <button class="btn btn-secondary" style="padding:2px 8px; font-size:12px;" onclick="gotoTablePage(1)">▶</button>
-                                <span style="font-size:12px;color:#6b7280; margin-left:8px;" id="table-meta">--</span>
-                            </div>
-                        </div>
-                        <!-- 分隔线 -->
-                        <div style="margin-bottom:8px; padding-bottom:8px; border-bottom:1px dashed #e5e7eb; flex-shrink:0;"></div>
                         <div id="table-browser-message" style="flex-shrink:0;"></div>
                         <div id="table-browser-table" style="flex:1; min-height:0; overflow:hidden;"></div>
                     </div>
 
-                    <!-- Pane 2：动作执行结果视图 -->
-                    <div id="pane-result" style="display:none; flex-direction:column; flex:1; min-height:0; overflow:hidden;">
-                        <div id="result-message" style="flex-shrink:0;"></div>
-                        <div id="result-table" style="flex:1; min-height:0;"></div>
-                    </div>
+                    <!-- Pane 2：动态 query 页签容器（每个 query action 一个 pane，懒加载） -->
+                    <div id="pane-query-container" style="display:none; flex-direction:column; flex:1; min-height:0; overflow:hidden;"></div>
                 </div>
             </div>
         </div>

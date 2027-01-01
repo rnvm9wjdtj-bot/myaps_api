@@ -44,28 +44,83 @@ class TableBaseAdmin:
     """表管理基类，每张可管理的表继承一个子类。
 
     子类需要声明：
-        orm_model   —— Tortoise ORM 模型（用于读列元信息）
-        columns     —— 显示哪些列：{列名: {"width": 120}}，title 自动取 ORM description，未配置的列不显示
-        actions     —— 该表的预设动作清单（含 build 构造器）
+        orm_model  —— Tortoise ORM 模型（用于读列元信息）
+        columns    —— 显示哪些列：[列名1, 列名2, ...]，title 自动取 ORM description，未配置的列不显示
+        query      —— 查询类动作清单（只读，自动生成独立页签）
+        action     —— 批量写动作清单（两段式 dry-run/confirm，每项必填 for_query）
+
+    query 项可选字段 columns：
+        - List[str]，精确指定该 query 页签显示哪些列
+        - 未指定时继承类级 columns
+        - 例：columns=["SupplyNo", "Status"] 只显示这两列
+
+    for_query 字段（action 每项必填）：
+        - List[str]，值为 query 里的 action id 列表
+        - 表示这个批量写动作只对哪些 query 页签生效
+        - 特殊值 "ALL" 表示对「表数据」页签（全表浏览）生效
+        - 例：["query_supply_push_failed"] 只在「查询推送失败」页签出现
+        - 例：["ALL"] 只在「表数据」页签出现
+        - 例：["ALL", "query_supply_push_failed"] 两个页签都出现
     """
 
     orm_model: Type[TortoiseBaseModel]
     # columns 配置说明：
-    #   键 = 数据库列名（PascalCase，如 SupplyNo）
-    #   值 = {"width": 140}，只配列宽；title 一律从 ORM 字段 description 取
-    #   title 优先级：ORM 字段 description > source_field（英文列名），保证 ORM 改动后页面自动对齐
-    columns: Dict[str, Dict[str, Any]] = {}
-    actions: List[Dict[str, Any]] = []
+    #   数据库列名列表（PascalCase，如 SupplyNo），决定显示哪些列 + 顺序
+    #   title 一律从 ORM 字段 description 取；列宽前端弹性自适应，不在这里配
+    columns: List[str] = []
+    query: List[Dict[str, Any]] = []
+    action: List[Dict[str, Any]] = []
+
+    @classmethod
+    def all_actions(cls) -> List[Dict[str, Any]]:
+        """合并 query + action，自动补 kind 字段（内部用）"""
+        result = []
+        for a in cls.query:
+            item = dict(a)
+            item["kind"] = "query"
+            result.append(item)
+        for a in cls.action:
+            item = dict(a)
+            item["kind"] = "batch_update"
+            result.append(item)
+        return result
 
     # ---- 由子类类属性派生，无需手写 ----
     @classmethod
     def table_name(cls) -> str:
         return cls.orm_model._meta.db_table
 
+    # 审计字段（自动派生时跳过，不暴露到前端）
+    _AUDIT_COLS = {"sys_user", "sys_date", "sys_stamp", "vid", "treeno"}
+
     @classmethod
     def ordered_columns(cls) -> List[str]:
-        """按 columns 配置顺序返回列名（未配置的列不显示）"""
-        return list(cls.columns.keys())
+        """按 columns 配置顺序返回列名。
+
+        若子类未声明 columns 或值为空，则从 ORM 自动派生全部字段列名（跳过审计字段）。
+        """
+        if cls.columns:
+            return list(cls.columns)
+        # 兜底：从 ORM 派生，按 fields_map 顺序，跳过审计字段
+        result = []
+        for f in cls.orm_model._meta.fields_map.values():
+            src = getattr(f, "source_field", None)
+            if not src:
+                continue
+            if src.lower() in cls._AUDIT_COLS:
+                continue
+            result.append(src)
+        return result
+
+    @classmethod
+    def resolve_columns(cls, action: Optional[Dict[str, Any]] = None) -> List[str]:
+        """解析某 query 动作该显示哪些列。
+
+        action 有 columns 字段 → 用它；否则继承类级 columns。
+        """
+        if action and action.get("columns"):
+            return list(action["columns"])
+        return cls.ordered_columns()
 
     @classmethod
     def _orm_field_by_db_col(cls) -> Dict[str, Any]:
@@ -97,11 +152,16 @@ class TableBaseAdmin:
         return keys
 
     @classmethod
-    def column_meta(cls) -> List[Dict[str, Any]]:
-        """从 ORM 模型读列类型 + description 作为 title（无 description 回退 source_field 英文列名）"""
+    def column_meta(cls, col_names: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        """从 ORM 模型读列类型 + description 作为 title（无 description 回退 source_field 英文列名）。
+
+        col_names 缺省时用类级 columns；query 精确列时传入该 query 的 columns。
+        """
+        if col_names is None:
+            col_names = cls.ordered_columns()
         field_map = cls._orm_field_by_db_col()
         result = []
-        for col_name, conf in cls.columns.items():
+        for col_name in col_names:
             field = field_map.get(col_name)
             ftype = field.__class__.__name__ if field else "unknown"
             orm_desc = getattr(field, "description", None) if field else None
@@ -109,7 +169,6 @@ class TableBaseAdmin:
                 "name": col_name,
                 "type": ftype,
                 "title": orm_desc or col_name,
-                "width": conf.get("width"),
             })
         return result
 
@@ -121,20 +180,11 @@ class TableBaseAdmin:
 class SupplyAdmin(TableBaseAdmin):
     """t_supply 供应单"""
     orm_model = TSupply
-    columns = {
-        "SupplyNo":    {"width": 180},
-        "MaterialNo":  {"width": 180},
-        "ItemNo":      {"width": 80},
-        "Status":     {"width": 80},
-        "Avail_Qty":   {"width": 90},
-        "Create_Date": {"width": 180},
-        "ApiEx_Info":  {"width": 200},
-    }
-    actions = [
+    # 只配显示哪些列+顺序，width 不写（前端弹性自适应）
+    query = [
         {
             "id": "query_supply_push_failed",
-            "label": "查询推送失败的记录",
-            "kind": "query",
+            "label": "推送失败",
             "description": f"筛选 ApiEx_Info 含 [{StaticString.RELEASE_FAILED.value}] 的记录，按 ApiEx_Info 倒序",
             "params": [],
             "preview_limit": 500,
@@ -146,42 +196,37 @@ class SupplyAdmin(TableBaseAdmin):
                 "ORDER BY ApiEx_Info DESC LIMIT 500",
                 [f"%{StaticString.RELEASE_FAILED.value}%"],
             ),
+            "columns": [
+                "SupplyNo", "MaterialNo", "ItemNo", "Type", "Status",
+                "Avail_Qty", "Create_Date", "ApiEx_Info",
+            ],
         },
         {
             "id": "query_supply_today",
-            "label": "今日推送",
-            "kind": "query",
-            "description": "筛选 ApiEx_Info 以今日日期(yyyy-mm-dd)开头的记录",
+            "label": "今日推送成功",
+            "description": f"筛选 ApiEx_Info 以今日日期(yyyy-mm-dd)开头且含 [{StaticString.RELEASE_SUCCESS.value}] 的记录",
             "params": [],
             "preview_limit": 500,
             "build": lambda p: (
-                "SELECT SupplyNo, MaterialNo, ItemNo, Status, Avail_Qty, "
+                "SELECT SupplyNo, MaterialNo, ItemNo, Type, Status, Avail_Qty, "
                 "Create_Date, ApiEx_Info "
                 "FROM t_supply "
-                "WHERE ApiEx_Info LIKE %s "
-                "ORDER BY ApiEx_Info DESC LIMIT 500",
-                [f"{date.today().isoformat()}%"],
+                "WHERE ApiEx_Info LIKE %s AND ApiEx_Info LIKE %s "
+                "ORDER BY Type ASC, ApiEx_Info ASC LIMIT 500",
+                [f"{date.today().isoformat()}%", f"%{StaticString.RELEASE_SUCCESS.value}%"],
             ),
         },
+    ]
+    action = [
         {
             "id": "batch_reset_failed_supply",
-            "label": "还原状态（推送失败→CRE）",
-            "kind": "batch_update",
-            "description": f"把 ApiEx_Info 含 [{StaticString.RELEASE_FAILED.value}] 的行的 Status 重置为 {OrderStatusEnum.CRE.value}",
+            "label": "还原状态",
+            "description": f"把推送失败行的 Status 重置为 {OrderStatusEnum.CRE.value}",
             "params": [],
-            "preview_limit": 500,
-            "build": lambda p: (
-                "SELECT SupplyNo, MaterialNo, ItemNo, Status, ApiEx_Info "
-                "FROM t_supply "
-                "WHERE ApiEx_Info LIKE %s "
-                "ORDER BY ApiEx_Info DESC LIMIT 500",
-                [f"%{StaticString.RELEASE_FAILED.value}%"],
-            ),
-            "apply_sql": (
-                "UPDATE t_supply SET Status = %s, Sys_Date = NOW() "
-                "WHERE ApiEx_Info LIKE %s"
-            ),
-            "apply_values": [OrderStatusEnum.CRE.value, f"%{StaticString.RELEASE_FAILED.value}%"],
+            # 这个写动作只对「查询推送失败」页签生效，候选行 = 该 query 展示的行
+            "for_query": ["query_supply_push_failed"],
+            "apply_sql": "UPDATE t_supply SET Status = %s, Sys_Date = NOW()",
+            "apply_values": [OrderStatusEnum.CRE.value],
         },
     ]
 
@@ -189,13 +234,10 @@ class SupplyAdmin(TableBaseAdmin):
 class DemandAdmin(TableBaseAdmin):
     """t_demand 需求单（暂无预设动作，仅浏览）"""
     orm_model = TDemand
-    columns = {
-        "DemandNo":   {"width": 140},
-        "MaterialNo": {"width": 140},
-        "Demand_Qty": {"width": 90},
-        "Create_Date": {"width": 140},
-    }
-    actions = []
+    # 只配显示哪些列+顺序，width 不写（前端弹性自适应）
+    columns = ["DemandNo", "MaterialNo", "Demand_Qty", "Create_Date"]
+    query = []
+    action = []
 
 
 # ============================================================================
@@ -205,6 +247,41 @@ _TABLE_REGISTRY: Dict[str, Type[TableBaseAdmin]] = {
     SupplyAdmin.table_name(): SupplyAdmin,
     DemandAdmin.table_name(): DemandAdmin,
 }
+
+
+def _validate_registry():
+    """启动时校验注册表配置，配置错误直接抛异常拒绝启动（fail-fast）。
+
+    校验项：
+    1. batch action 必填 for_query，且引用的 query id 必须存在
+    2. 每个 query 的显示列（显式配置或类级继承）必须覆盖该表全部业务键——
+       候选行由前端回传给批量 action 定位，显示列缺键则该页签上的 action 必然无法发起
+    """
+    for table_name, cls in _TABLE_REGISTRY.items():
+        try:
+            keys = set(cls.business_keys())
+        except ValueError as e:
+            raise ValueError(f"[db-admin] 表 {table_name} 无法确定业务键：{e}") from e
+        query_ids = {q["id"] for q in cls.query}
+        for a in cls.action:
+            fq = a.get("for_query")
+            if not fq or not isinstance(fq, list):
+                raise ValueError(f"[db-admin] 表 {table_name} 动作 {a['id']} 缺少必填的 for_query 配置")
+            unknown = [q for q in fq if q not in query_ids]
+            if unknown:
+                raise ValueError(
+                    f"[db-admin] 表 {table_name} 动作 {a['id']} 的 for_query 引用了不存在的 query：{unknown}"
+                )
+        for q in cls.query:
+            missing = keys - set(cls.resolve_columns(q))
+            if missing:
+                raise ValueError(
+                    f"[db-admin] 表 {table_name} query {q['id']} 的显示列缺少业务键 {sorted(missing)}，"
+                    f"候选行由前端回传，显示列必须覆盖全部业务键 {sorted(keys)}"
+                )
+
+
+_validate_registry()
 
 
 def _get_admin(table_name: str) -> Type[TableBaseAdmin]:
@@ -237,6 +314,7 @@ _TABLE_COUNT_CACHE: Dict[str, tuple] = {}   # table_name -> (total, monotonic_ts
 _TABLE_COUNT_TTL = 60                       # 缓存秒数
 
 _MAX_APPLY_ROWS = 1000                      # 回传 pk 集合的写入上限（> 预览 LIMIT 500，防滥用）
+_DRYRUN_BATCH_SIZE = 500                    # dry-run 反查的 OR 组合分批大小，控制单条 SQL 规模
 
 
 async def _get_table_count(cur, table_name: str) -> int:
@@ -318,19 +396,28 @@ def _require_om_auth(request: Request):
 
 @router.get("/actions")
 async def list_actions(request: Request):
-    """返回全部已注册动作清单（剥掉 SQL，前端按 table 字段归组渲染）"""
+    """返回全部已注册动作清单（剥掉 SQL，前端按 table 字段归组渲染）
+
+    batch_update 类动作带 for_query 字段，标示该动作只对哪些 query 页签生效：
+    - ["query_xxx"] 表示对对应 query 页签生效
+    for_query 必填且引用的 query 必须存在（启动时 _validate_registry 已校验）
+    """
     _require_om_auth(request)
     result = []
     for table_name, admin_cls in _TABLE_REGISTRY.items():
-        for a in admin_cls.actions:
-            result.append({
+        for a in admin_cls.all_actions():
+            item = {
                 "id": a["id"],
                 "label": a["label"],
                 "kind": a["kind"],
                 "table": table_name,
                 "description": a.get("description", ""),
                 "params": a["params"],
-            })
+            }
+            # batch_update 类动作返回 for_query，query 类不返回
+            if a["kind"] == "batch_update":
+                item["for_query"] = a["for_query"]
+            result.append(item)
     return {"main_db": MYAPS_MAIN_DB, "actions": result}
 
 
@@ -392,17 +479,17 @@ async def get_table_rows(table_name: str, request: Request, page: int = 1, page_
             "page_size": page_size,
         }
     finally:
-        conn.close()
+        await conn.ensure_closed()
 
 
 @router.post("/actions/{action_id}/run")
 async def run_action(action_id: str, body: RunRequest, request: Request):
     _require_om_auth(request)
-    # 在所有已注册 Admin 类中找这个动作
+    # 在所有已注册 Admin 类中找这个动作（合并 query + batch）
     target_action: Optional[Dict[str, Any]] = None
     target_admin: Optional[Type[TableBaseAdmin]] = None
     for _table_name, admin_cls in _TABLE_REGISTRY.items():
-        for a in admin_cls.actions:
+        for a in admin_cls.all_actions():
             if a["id"] == action_id:
                 target_action = a
                 target_admin = admin_cls
@@ -414,25 +501,36 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
         raise HTTPException(status_code=400, detail=f"未知动作：{action_id}")
 
     params = _validate_params(target_action, body.params)
-    sql, args = target_action["build"](params)
 
-    # 从 admin 类派生列元信息（title/width/type），动作结果也走同一套
+    # 从 admin 类派生列元信息（title/type），动作结果也走同一套
     admin_col_meta = {c["name"]: c for c in target_admin.column_meta()}
 
     conn = await _get_conn()
     try:
         if target_action["kind"] == "query":
+            sql, args = target_action["build"](params)
             async with conn.cursor() as cur:
                 await cur.execute(sql, args)
-                col_names = [d[0] for d in cur.description]
-                rows = [dict(zip(col_names, row)) for row in await cur.fetchall()]
+                db_col_names = [d[0] for d in cur.description]
+                raw_rows = [dict(zip(db_col_names, row)) for row in await cur.fetchall()]
             await conn.rollback()
-            # 把 cur.description 的纯列名，升级为 admin_col_meta 带 title/width 的结构
-            columns = [admin_col_meta.get(c, {"name": c, "title": c, "type": "unknown"}) for c in col_names]
-            return {"kind": "query", "columns": columns, "rows": rows, "total": len(rows)}
 
-        # batch_update：联合键全用。键条件由框架统一追加到 apply_sql 末尾，动作配置
-        # 只写 SET 部分 + 业务过滤条件，唯一性由完整业务键保证，动作作者不会漏列
+            # 按 query 自己的 columns（或继承类级）决定显示哪些列 + 顺序
+            display_cols = target_admin.resolve_columns(target_action)
+            # SQL 可能多返回了配置外的列，按 display_cols 顺序过滤并补齐缺失列
+            columns = [admin_col_meta.get(c, {"name": c, "title": c, "type": "unknown"}) for c in display_cols]
+            rows = [{c: row.get(c) for c in display_cols} for row in raw_rows]
+            # preview_limit 供前端提示截断（SELECT 带 LIMIT N 时，返回行数达到 N 即可能截断）
+            return {
+                "kind": "query",
+                "columns": columns,
+                "rows": rows,
+                "total": len(rows),
+                "preview_limit": target_action.get("preview_limit"),
+            }
+
+        # batch_update：候选行由前端回传（来自对应 query 的展示结果），不再自己 SELECT
+        # action 配置只写 apply_sql（SET 部分）+ apply_values，键条件由框架统一追加
         try:
             keys = list(target_admin.business_keys())
         except ValueError as e:
@@ -441,50 +539,56 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
         base_sql = target_action["apply_sql"].rstrip().rstrip(";")
         sep = " AND " if " WHERE " in base_sql.upper() else " WHERE "
         apply_sql = f"{base_sql}{sep}{key_clause}"
-        # apply_values 是动作配置里写死的固定值列表（如 ["CRE", "%🚫%"]），apply 时末尾按键顺序追加键值
         apply_values = list(target_action.get("apply_values", []))
 
-        def _extract_keys(row: Dict[str, Any]) -> Dict[str, Any]:
-            return {k: row[k] for k in keys}
+        # 校验前端回传的 keys
+        if not body.keys:
+            raise HTTPException(
+                status_code=400,
+                detail="批量动作必须由前端回传候选键值集合（keys），当前为空。请从 query 页签发起",
+            )
+        key_values = list(body.keys)[:_MAX_APPLY_ROWS]
+        bad = [kv for kv in key_values if not isinstance(kv, dict) or any(k not in kv for k in keys)]
+        if bad:
+            raise HTTPException(
+                status_code=400,
+                detail=f"回传的 keys 格式非法：每项需为包含全部业务键 {keys} 的对象，非法示例：{bad[0]}",
+            )
 
-        if body.confirm and body.keys:
-            # 两段式写入：候选集直接采用前端回传的预览键值集合，不再重新执行 dry-run SELECT，
-            # 保证「预览 = 写入」，避免确认期间数据变化导致写入范围漂移
-            key_values = list(body.keys)[:_MAX_APPLY_ROWS]
-            bad = [kv for kv in key_values if not isinstance(kv, dict) or any(k not in kv for k in keys)]
-            if bad:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"回传的 keys 格式非法：每项需为包含全部业务键 {keys} 的对象，非法示例：{bad[0]}",
-                )
-        else:
+        if not body.confirm:
+            # dry-run：用 keys 分批反查数据库返回完整行数据（让用户看到要改的行）。
+            # 大 OR 组合无法有效走索引，按 _DRYRUN_BATCH_SIZE 分批控制单条 SQL 规模
+            col_list = ", ".join(f"`{c}`" for c in target_admin.ordered_columns())
+            candidates = []
+            columns = []
             async with conn.cursor() as cur:
-                await cur.execute(sql, args)
-                col_desc = [d[0] for d in cur.description]
-                candidates = [dict(zip(col_desc, row)) for row in await cur.fetchall()]
-                columns = [admin_col_meta.get(c, {"name": c, "title": c, "type": "unknown"}) for c in col_desc]
-
-            missing = [k for k in keys if k not in col_desc]
-            if missing:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"动作 SELECT 未包含业务键列 {missing}，无法定位行；SELECT 需覆盖全部业务键 {keys}",
-                )
-
-            if not body.confirm:
-                await conn.rollback()
-                return {
-                    "kind": "batch_update",
-                    "confirmed": False,
-                    "columns": columns,
-                    "rows": candidates,
-                    "will_affect": len(candidates),
-                    "preview_limit": target_action.get("preview_limit"),
-                    "candidate_keys": [_extract_keys(row) for row in candidates],
-                    "message": f"将影响 {len(candidates)} 行，确认后才真正写库",
-                }
-            # confirm=true 且未回传键值集合：按原逻辑用本次 SELECT 的候选行
-            key_values = [_extract_keys(row) for row in candidates]
+                for i in range(0, len(key_values), _DRYRUN_BATCH_SIZE):
+                    chunk = key_values[i:i + _DRYRUN_BATCH_SIZE]
+                    or_groups = []
+                    or_args = []
+                    for kv in chunk:
+                        placeholders = " AND ".join(f"`{k}` = %s" for k in keys)
+                        or_groups.append(f"({placeholders})")
+                        or_args.extend([kv[k] for k in keys])
+                    where_sql = " OR ".join(or_groups)
+                    await cur.execute(
+                        f"SELECT {col_list} FROM `{target_admin.table_name()}` WHERE {where_sql}",
+                        or_args,
+                    )
+                    col_desc = [d[0] for d in cur.description]
+                    if not columns:
+                        columns = [admin_col_meta.get(c, {"name": c, "title": c, "type": "unknown"}) for c in col_desc]
+                    candidates.extend(dict(zip(col_desc, row)) for row in await cur.fetchall())
+            await conn.rollback()
+            return {
+                "kind": "batch_update",
+                "confirmed": False,
+                "columns": columns,
+                "rows": candidates,
+                "will_affect": len(candidates),
+                "candidate_keys": key_values,
+                "message": f"将影响 {len(candidates)} 行，确认后才真正写库",
+            }
 
         success = 0
         failed: List[Dict[str, Any]] = []
@@ -520,4 +624,4 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
         logger.exception("主账套动作执行失败 %s@%s：%s", action_id, target_admin.table_name(), e)
         raise HTTPException(status_code=500, detail=f"执行失败：{e}")
     finally:
-        conn.close()
+        await conn.ensure_closed()

@@ -718,6 +718,61 @@ gunicorn -c scripts/deploy/gunicorn.conf.py main:app
 - 监控面板重启服务功能已下线，统一迁移至 OM 页原地重启入口
 - 部署告警会落盘，`.env` 写入后自动回读校验
 
+## 主账套数据管理（db-admin）
+
+`/monitor/db-admin` 提供主账套（`MYAPS_MAIN_DB`）表浏览 + 预设批量改功能。后端 [apps/common/monitor/db_admin_actions.py](apps/common/monitor/db_admin_actions.py)，前端 [static/monitor/db-admin.html](static/monitor/db-admin.html) + [static/monitor/js/db-admin.js](static/monitor/js/db-admin.js)。
+
+### 设计约定
+
+**Class Based 设计**：每张可管理表 = 一个 `TableBaseAdmin` 子类，注册到 `_TABLE_REGISTRY`。配置收敛到类里，不加新表不碰核心代码。
+
+```python
+class SupplyAdmin(TableBaseAdmin):
+    orm_model = TSupply                          # 用于读列元信息、业务键
+    columns = ["SupplyNo", "Status", ...]        # 显示哪些列+顺序（list，见下方 columns 约定）
+    query = [...]                                 # 查询类动作（只读，自动生成独立页签）
+    action = [...]                                # 批量写动作（按钮触发，见下方 for_query）
+```
+
+**query 与 action 分离**（重要）：
+- `query`（查询类）：只读，自动生成独立页签，懒加载执行 SQL 返回行集
+- `action`（批量写类）：按钮触发，挂在某个 query 页签上，对该 query 展示的行批量改库
+- 两者不再混用 `kind` 字段，从所在列表推断类型
+
+**for_query 字段**（action 每项必填）：
+- `List[str]`，值为 query 的 id 列表
+- 表示这个 action 只在哪些 query 页签出现
+- 引用的 query id 必须存在，启动时校验（引用不存在直接抛错拒绝启动）
+
+**action 没有 build**（重要）：
+- action 不配 `build` SQL，候选行直接复用对应 query 的展示结果（前端回传 `candidate_keys`）
+- action 只写 `apply_sql`（SET 部分）+ `apply_values` + `for_query`
+- 后端 dry-run 用 keys 反查数据库预览，确认写入时按 keys 逐行 UPDATE
+- 若未来要"对全表执行"，单独建一个无 WHERE 的 query 供 action 挂靠（不要给 action 加 build）
+
+**columns 约定**：
+- 是 `List[str]`（不是 dict），只决定显示哪些列 + 顺序
+- 列宽不在这里配，前端弹性自适应（Tabulator `fitDataStretch` + `maxWidth` + 换行）
+- title 自动从 ORM 字段 `description` 取
+- **空 `columns = []` 或不声明** → 自动从 ORM 派生全部字段列名（跳过审计字段 `sys_user/sys_date/sys_stamp/vid/treeno`）
+- query 项可选 `columns: List[str]` 精确指定该页签显示列，不写则继承类级 columns
+- **query 的显示列（显式配置或类级继承）必须覆盖该表全部业务键**——候选行由前端回传给批量 action 定位，缺键则该页签上的 action 必然无法发起（启动时校验）
+
+**业务键（candidate_keys）**：
+- 复用 `DbManager._get_conflict_fields()`，返回数据库列名（PascalCase）
+- 批量 action 的 WHERE 条件用完整业务键（联合键全用），不依赖"最后一列单独唯一"
+
+### 新增一张可管理表
+
+1. 在 [db_admin_actions.py](apps/common/monitor/db_admin_actions.py) 仿 `SupplyAdmin` 建子类
+2. 声明 `orm_model`、`columns`、`query`、`action`
+3. 注册到 `_TABLE_REGISTRY`
+4. 在 [static/monitor/index.html](static/monitor/index.html) MySQL 卡片加入口按钮（可选）
+
+### 鉴权
+
+复用 om.html 的 challenge-response session token（`OmAuth`），接口路由走 `_require_om_auth(request)`。
+
 ## 华为云CodeArts集成
 
 项目已配置华为云CodeArts Doer：
