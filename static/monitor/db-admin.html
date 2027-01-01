@@ -154,6 +154,33 @@
         .view-tab:hover { color: #2563eb; }
         .view-tab.active { color: #2563eb; border-bottom-color: #2563eb; font-weight: 600; }
 
+        /* action 按钮容器：文档流内，max-width 过渡展开/收起，按钮高度受控不撑高行 */
+        .tab-action-buttons {
+            display: inline-flex;
+            gap: 4px;
+            overflow: hidden;
+            max-width: 0;
+            opacity: 0;
+            transition: max-width 0.3s ease, opacity 0.2s ease, margin-left 0.3s ease;
+            align-items: center;
+            margin-left: 0;
+            height: 20px;
+            vertical-align: middle;
+        }
+        .tab-action-buttons.visible {
+            max-width: 300px;
+            opacity: 1;
+            margin-left: 8px;
+        }
+        .tab-action-buttons .btn {
+            padding: 1px 6px !important;
+            font-size: 11px !important;
+            line-height: 16px !important;
+            height: 18px;
+            white-space: nowrap;
+            margin: 0;
+        }
+
         /* Tabulator 单元格内容换行不截断 */
         #pane-query-container .tabulator .tabulator-cell {
             white-space: normal;
@@ -244,6 +271,7 @@
                             <div id="tab-query-container" style="display:flex; flex-shrink:0;"></div>
                         </div>
                         <div id="table-pagination" style="display:flex; align-items:center; gap:6px; font-size:12px; flex-shrink:0; padding:0 4px;">
+                            <button class="btn btn-secondary" style="padding:2px 8px; font-size:12px;" title="刷新当前页签" onclick="refreshCurrentTab()">🔄</button>
                             <button class="btn btn-secondary" style="padding:2px 8px; font-size:12px;" onclick="gotoTablePage(-1)">◀</button>
                             <span id="table-page-info">--</span>
                             <button class="btn btn-secondary" style="padding:2px 8px; font-size:12px;" onclick="gotoTablePage(1)">▶</button>
@@ -282,6 +310,6 @@
     <script>var API_BASE = '/monitor/api';</script>
     <script src="/static/monitor/js/om-auth.js"></script>
     <script src="/static/monitor/lib/tabulator.min.js"></script>
-    <script src="/static/monitor/js/db-admin.js"></script>
+    <script src="/static/monitor/js/db-admin.js?v=20270101-2"></script>
 </body>
 </html>

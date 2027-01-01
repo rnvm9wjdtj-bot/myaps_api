@@ -10,11 +10,51 @@ var allActions = [];             // 全部预设动作（从后端拉取）
 var allTables = [];              // 全部表名缓存
 var currentAction = null;        // 当前选中的动作
 var pendingKeys = [];            // batch_update dry-run 返回的候选键值集合（确认写入时回传）
+var querySelectedRows = {};      // {actionId: Set<rowKey>} 记录勾选行（以业务键组合为标识，跨数据重载稳定）
+var tableBusinessKeys = {};      // {tableName: [业务键列名]}，boot 时从后端拉取
+
+// 行的业务键组合标识（JSON 序列化；数据重载后键不变的行保持勾选，行号仅用于显示）
+function rowKey(actionId, row) {
+    var action = null;
+    for (var i = 0; i < allActions.length; i++) {
+        if (allActions[i].id === actionId) { action = allActions[i]; break; }
+    }
+    var keys = (action && tableBusinessKeys[action.table]) || [];
+    return JSON.stringify(keys.map(function (k) { return row[k]; }));
+}
+
+// 勾选/取消勾选单行
+function toggleQueryRowSelect(actionId, key, checked) {
+    if (!actionId || !key) return;
+    if (!querySelectedRows[actionId]) querySelectedRows[actionId] = new Set();
+    if (checked) {
+        querySelectedRows[actionId].add(key);
+    } else {
+        querySelectedRows[actionId].delete(key);
+    }
+}
+
+// 全选/取消全选（对全部查询结果行生效，不限于当前页）
+function toggleQuerySelectAll(actionId, checked) {
+    if (!querySelectedRows[actionId]) querySelectedRows[actionId] = new Set();
+    var cached = queryTabCache[actionId];
+    if (checked) {
+        if (cached && cached.data && cached.data.rows) {
+            cached.data.rows.forEach(function (row) {
+                querySelectedRows[actionId].add(rowKey(actionId, row));
+            });
+        }
+    } else {
+        querySelectedRows[actionId].clear();
+    }
+    // 重渲染当前 pane，checkbox 状态由 formatter 从 Set 恢复（页码状态保留）
+    if (cached && cached.data) renderQueryPane(actionId, cached.data);
+}
 var actionTable = null;          // 动作结果 Tabulator
 var tableBrowseTable = null;     // 表浏览 Tabulator
 var currentBrowseTable = null;   // 当前浏览的表名
 var currentBrowsePage = 1;
-var currentBrowsePageSize = 1000;
+var currentBrowsePageSize = 100;
 var currentBrowseTotal = 0;
 // query 页签前端分页状态：actionId -> {page, pageSize}
 var queryPageState = {};
@@ -75,13 +115,14 @@ async function boot() {
 
         document.getElementById('main-db-badge').textContent = '账套：' + actionData.main_db;
         allActions = actionData.actions || [];
+        tableBusinessKeys = actionData.table_keys || {};
         allTables = tableData.tables || [];
         renderTableList(allTables);
 
         document.getElementById('table-filter').addEventListener('input', function (e) {
             var kw = e.target.value.trim().toLowerCase();
             renderTableList(allTables.filter(function (t) {
-                return !kw || t.toLowerCase().includes(kw);
+                return !kw || t.name.toLowerCase().includes(kw) || t.label.toLowerCase().includes(kw);
             }));
         });
     } catch (e) {
@@ -100,11 +141,13 @@ function renderTableList(tables) {
     tables.forEach(function (t) {
         var div = document.createElement('div');
         div.className = 'action-item';
-        div.dataset.name = t;
+        div.dataset.name = t.name;
+        div.title = t.name;   // 鼠标悬停显示数据库表名
         // 表有预设动作时加个小标记
-        var hasAction = allActions.some(function (a) { return a.table === t; });
-        div.innerHTML = t + (hasAction ? ' <span style="color:#f59e0b;font-size:11px;">⚡</span>' : '');
-        div.onclick = function () { browseTable(t, div); };
+        var hasAction = allActions.some(function (a) { return a.table === t.name; });
+        // 显示中文 label，数据库表名放 tooltip
+        div.innerHTML = (t.label || t.name) + (hasAction ? ' <span style="color:#f59e0b;font-size:11px;">⚡</span>' : '');
+        div.onclick = function () { browseTable(t.name, div); };
         container.appendChild(div);
     });
 }
@@ -151,20 +194,49 @@ function renderActionTabs(tableName) {
         tabContainer.appendChild(btn);
 
         // 对应 pane（初始隐藏），顶部预留 action-bar 位置
+        // table 区域预放 loading 占位，pane 一切换就自动显示（不依赖 JS 时序）
         var pane = document.createElement('div');
         pane.id = 'pane-query-' + a.id;
         pane.style.cssText = 'display:none; flex-direction:column; flex:1; min-height:0; overflow:hidden;';
         pane.innerHTML =
             '<div class="query-toolbar" style="display:flex; gap:8px; align-items:center; flex-shrink:0; margin-bottom:8px;">' +
-            '  <div class="query-action-bar" style="display:flex; gap:6px; align-items:center; flex:1;"></div>' +
-            '  <div class="query-message" style="flex-shrink:0;"></div>' +
+            '  <div class="query-message" style="flex:1;"></div>' +
             '</div>' +
-            '<div class="query-table" style="flex:1; min-height:0;"></div>';
+            '<div class="query-table" style="flex:1; min-height:0;">' +
+            '  <div class="query-loading" style="display:flex;align-items:center;justify-content:center;height:100%;min-height:300px;font-size:16px;color:#6b7280;">⏳ 正在查询数据…</div>' +
+            '</div>';
         paneContainer.appendChild(pane);
 
-        // 在该 query pane 里渲染 for_query 含此 query id 的 batch_update 按钮
-        renderQueryActionBar(a.id, tableName);
+        // 在该 query tab 按钮旁边渲染 for_query 含此 query id 的 batch_update 按钮
+        renderQueryTabActions(a.id, tableName);
     });
+}
+
+// ===== query tab 按钮旁边的 action 按钮：激活时显示，非激活时隐藏 =====
+function renderQueryTabActions(queryActionId, tableName) {
+    var tabBtn = document.getElementById('tab-query-' + queryActionId);
+    if (!tabBtn) return;
+
+    var actions = allActions.filter(function (a) {
+        return a.table === tableName && a.kind === 'batch_update' &&
+               a.for_query && a.for_query.indexOf(queryActionId) >= 0;
+    });
+
+    // 创建按钮容器（插在 tab 按钮后面，初始折叠）
+    var container = document.createElement('span');
+    container.className = 'tab-action-buttons';
+
+    actions.forEach(function (a) {
+        var btn = document.createElement('button');
+        btn.className = 'btn btn-danger';
+        btn.style.cssText = 'font-size:12px; padding:2px 8px; margin:0;';
+        btn.textContent = '⚡ ' + a.label;
+        btn.title = '勾选行后点击此按钮，仅对勾选行生效';
+        btn.onclick = function (e) { e.stopPropagation(); openActionPanel(a); };
+        container.appendChild(btn);
+    });
+
+    tabBtn.parentElement.insertBefore(container, tabBtn.nextSibling);
 }
 
 // ===== 清空 query 页签缓存和动态 DOM（切表时调用） =====
@@ -175,31 +247,6 @@ function clearQueryTabs() {
     queryTabulators = {};
     queryTabCache = {};
     queryPageState = {};
-}
-
-// ===== query pane 内的 action-bar：渲染 for_query 含此 query id 的 batch_update =====
-function renderQueryActionBar(queryActionId, tableName) {
-    var pane = document.getElementById('pane-query-' + queryActionId);
-    if (!pane) return;
-    var bar = pane.querySelector('.query-action-bar');
-    bar.innerHTML = '';
-
-    var actions = allActions.filter(function (a) {
-        return a.table === tableName && a.kind === 'batch_update' &&
-               a.for_query && a.for_query.indexOf(queryActionId) >= 0;
-    });
-
-    if (actions.length === 0) return;
-
-    actions.forEach(function (a) {
-        var btn = document.createElement('button');
-        btn.className = 'btn btn-danger';
-        btn.style.fontSize = '12px';
-        btn.style.padding = '4px 10px';
-        btn.textContent = '⚡ ' + a.label;
-        btn.onclick = function () { openActionPanel(a); };
-        bar.appendChild(btn);
-    });
 }
 
 // ===== 视图 Tab 切换（支持 table / query:{actionId}） =====
@@ -213,6 +260,8 @@ function switchViewTab(tab) {
     paneQueryContainer.style.display = 'none';
     tabTable.classList.remove('active');
     document.querySelectorAll('#tab-query-container .view-tab').forEach(function (n) { n.classList.remove('active'); });
+    // 隐藏所有 action 按钮容器（移除 visible class 触发收起动画）
+    document.querySelectorAll('.tab-action-buttons').forEach(function (c) { c.classList.remove('visible'); });
 
     if (tab === 'table') {
         paneTable.style.display = 'flex';
@@ -237,11 +286,21 @@ function switchViewTab(tab) {
         if (pane) pane.style.display = 'flex';
         var tabBtn = document.getElementById('tab-query-' + actionId);
         if (tabBtn) tabBtn.classList.add('active');
+        // 显示该 query tab 对应的 action 按钮（加 visible class 触发展开动画）
+        var actionContainer = tabBtn ? tabBtn.nextElementSibling : null;
+        if (actionContainer && actionContainer.classList.contains('tab-action-buttons')) {
+            actionContainer.classList.add('visible');
+        }
+
+        // 表格区域已有居中「⏳ 正在查询数据…」提示，toolbar 不再重复显示
+        var msgBox = pane ? pane.querySelector('.query-message') : null;
 
         // 懒加载：未加载时触发
         if (!queryTabCache[actionId] || !queryTabCache[actionId].loaded) {
             loadQueryAction(actionId);
         } else {
+            // 已缓存：清掉旧消息
+            if (msgBox) msgBox.innerHTML = '';
             // 已缓存：刷新翻页控件显示当前 query 的分页状态
             var cached = queryTabCache[actionId];
             var qState = queryPageState[actionId];
@@ -263,8 +322,10 @@ async function loadQueryAction(actionId) {
     queryTabCache[actionId] = { loading: true, loaded: false };
     var pane = document.getElementById('pane-query-' + actionId);
     var msgBox = pane ? pane.querySelector('.query-message') : null;
-    if (msgBox) msgBox.innerHTML = '<div class="result-message msg-info">查询中…</div>';
+    // 注意：不要清掉 msgBox！switchViewTab 刚设置了「⏳ 加载中…」，
+    // 这里清掉会导致 loading 一闪而过。renderQueryPane 拿到结果后会统一清。
 
+    var startTime = Date.now();
     try {
         var resp = await OmAuth.fetchWithAuth('/monitor/api/db-admin/actions/' + actionId + '/run', {
             method: 'POST',
@@ -273,8 +334,23 @@ async function loadQueryAction(actionId) {
         });
         await ensureOk(resp);
         var data = await resp.json();
+        // query 通常很快（几十 ms），loading 占位一闪而过用户看不到。
+        // 强制 loading 至少显示 800ms，让用户感知到"正在查询"
+        var elapsed = Date.now() - startTime;
+        if (elapsed < 800) {
+            await new Promise(function (r) { setTimeout(r, 800 - elapsed); });
+        }
 
         queryTabCache[actionId] = { loading: false, loaded: true, data: data };
+        // 清理已失效的勾选：业务键组合已不在新行集中（写库后行退出结果集，
+        // 键标识不受行号漂移影响）；键仍存在的行保持勾选
+        if (querySelectedRows[actionId]) {
+            var validKeys = {};
+            (data.rows || []).forEach(function (row) { validKeys[rowKey(actionId, row)] = true; });
+            Array.from(querySelectedRows[actionId]).forEach(function (k) {
+                if (!validKeys[k]) querySelectedRows[actionId].delete(k);
+            });
+        }
         renderQueryPane(actionId, data);
     } catch (e) {
         queryTabCache[actionId] = { loading: false, loaded: false };
@@ -288,11 +364,16 @@ function renderQueryPane(actionId, data) {
     if (!pane) return;
     var msgBox = pane.querySelector('.query-message');
     var tableBox = pane.querySelector('.query-table');
+    // 清掉 toolbar 的「⏳ 加载中…」
+    if (msgBox) msgBox.innerHTML = '';
     tableBox.innerHTML = '';
 
-    // 初始化分页状态
+    // 初始化分页状态：page_size 由后端 query 配置下发，默认兜底 20
+    var pageSize = (data.page_size && data.page_size > 0) ? data.page_size : DEFAULT_QUERY_PAGE_SIZE;
     if (!queryPageState[actionId]) {
-        queryPageState[actionId] = { page: 1, pageSize: DEFAULT_QUERY_PAGE_SIZE };
+        queryPageState[actionId] = { page: 1, pageSize: pageSize };
+    } else if (!queryPageState[actionId].pageSize) {
+        queryPageState[actionId].pageSize = pageSize;
     }
     var state = queryPageState[actionId];
     var total = data.rows ? data.rows.length : 0;
@@ -316,13 +397,55 @@ function renderQueryPane(actionId, data) {
         var start = (state.page - 1) * state.pageSize;
         var pageRows = data.rows.slice(start, start + state.pageSize);
 
+        // 预计算行号：避免 renderVertical:basic 模式下 getPosition() 返回 undefined
+        var pageOffset = (state.page - 1) * state.pageSize;
+        pageRows.forEach(function (row, idx) {
+            row._row_num = pageOffset + idx + 1;
+        });
+
         // 销毁旧 Tabulator（如果有）
         if (queryTabulators[actionId]) { queryTabulators[actionId].destroy(); queryTabulators[actionId] = null; }
 
-        var columns = data.columns.map(function (c) {
+        // checkbox 列：手动渲染，不用 Tabulator 内置 selectableRows（basic 渲染模式不兼容）
+        var checkboxCol = {
+            title: '<input type="checkbox" id="query-select-all-' + actionId + '" onclick="toggleQuerySelectAll(\'' + actionId + '\', this.checked)">',
+            field: '_selected',
+            hozAlign: 'center',
+            headerHozAlign: 'center',
+            width: 40,
+            sorter: false,             // 禁用排序
+            headerSort: false,
+            formatter: function (cell) {
+                var row = cell.getRow().getData();
+                // 勾选标识统一用业务键组合 rowKey（跨页/跨数据重载稳定），不用行号；
+                // key 是 JSON 字符串含引号，放 data 属性由 escHtml 转义，点击事件用委托绑定（见下方 bind）
+                var rk = rowKey(actionId, row);
+                var isChecked = querySelectedRows[actionId] && querySelectedRows[actionId].has(rk);
+                return '<input type="checkbox" class="query-row-checkbox" data-row-key="' + escHtml(rk) + '"' +
+                    (isChecked ? ' checked' : '') + '>';
+            },
+            cellClick: function (e, cell) { e.stopPropagation(); },
+        };
+
+        // 行号列：跟表数据页签一致
+        var rowNumCol = {
+            title: '<div style="font-weight:600;">#</div>',
+            field: '_row_num',
+            hozAlign: 'center',
+            headerHozAlign: 'center',
+            width: 70,
+            sorter: false,
+            headerSort: false,
+            cellClick: function () {},
+            cssClass: 'row-num-cell',
+        };
+
+        var columns = [checkboxCol, rowNumCol].concat(data.columns.map(function (c) {
+            if (!c) return null;  // 防御：跳过 undefined 元素
             var name = typeof c === 'string' ? c : c.name;
             var title = typeof c === 'string' ? c : (c.title || name);
             var ftype = typeof c === 'string' ? '' : (c.type || '');
+            if (!name) return null;  // 跳过无名字段
 
             var titleHtml = '<div style="font-weight:600;">' + title + '</div>' +
                             '<div style="font-size:10px;font-weight:normal;color:#9ca3af;">' + name + '</div>' +
@@ -338,7 +461,19 @@ function renderQueryPane(actionId, data) {
                 // 允许换行不截断
                 cellClick: function () {},
             };
-        });
+        }).filter(Boolean));
+
+        // 行勾选委托事件：绑在容器上（Tabulator 每次重渲染行都会重建 checkbox，容器不变），
+        // 同一 pane 的容器只绑一次；pane 内表格专属，actionId 闭包安全
+        if (!tableBox._rowSelectBound) {
+            tableBox._rowSelectBound = true;
+            tableBox.addEventListener('click', function (e) {
+                var cb = e.target;
+                if (!cb || !cb.classList || !cb.classList.contains('query-row-checkbox')) return;
+                e.stopPropagation();
+                toggleQueryRowSelect(actionId, cb.dataset.rowKey, cb.checked);
+            });
+        }
 
         requestAnimationFrame(function () {
             var containerH = tableBox.offsetHeight;
@@ -354,6 +489,10 @@ function renderQueryPane(actionId, data) {
                 resizableColumn: true,
             });
         });
+    } else {
+        // 无数据：表格区域居中醒目提示
+        if (queryTabulators[actionId]) { queryTabulators[actionId].destroy(); queryTabulators[actionId] = null; }
+        tableBox.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;min-height:200px;font-size:16px;color:#9ca3af;">📭 查询完成，无匹配数据</div>';
     }
 }
 
@@ -400,13 +539,31 @@ function openActionPanel(action) {
         form.appendChild(row);
     });
 
-    // 从当前 query 页签的缓存里提取 rows 作为候选 keys
+    // 从当前 query 页签取勾选行作为候选 keys
     pendingKeys = [];
     if (currentQueryActionId && queryTabCache[currentQueryActionId] && queryTabCache[currentQueryActionId].loaded) {
-        var cachedData = queryTabCache[currentQueryActionId].data;
-        if (cachedData && cachedData.rows) {
-            pendingKeys = cachedData.rows;
+        // 防御：表未下发业务键时 rowKey 对所有行同值（勾选会整体塌陷），禁止发起批量写
+        var curQueryAction = null;
+        for (var ci = 0; ci < allActions.length; ci++) {
+            if (allActions[ci].id === currentQueryActionId) { curQueryAction = allActions[ci]; break; }
         }
+        var bkList = curQueryAction && tableBusinessKeys[curQueryAction.table];
+        if (!bkList || !bkList.length) {
+            alert('表 ' + (curQueryAction ? curQueryAction.table : '') + ' 未配置业务键，无法按行定位写入');
+            closeActionPanel();
+            return;
+        }
+        var selectedSet = querySelectedRows[currentQueryActionId];
+        if (!selectedSet || selectedSet.size === 0) {
+            alert('请先勾选要操作的行');
+            closeActionPanel();
+            return;
+        }
+        var allRows = queryTabCache[currentQueryActionId].data.rows;
+        // 过滤条件与 checkbox formatter / 全选一致：统一用业务键 rowKey，不用行号（行号翻页后会重叠误匹配）
+        pendingKeys = allRows.filter(function (row) {
+            return selectedSet.has(rowKey(currentQueryActionId, row));
+        });
     }
 
     // 打开模态框时自动调 dry-run，直接显示结果 + 确认写入按钮
@@ -478,14 +635,33 @@ function renderPreviewTable(data) {
 }
 
 // ===== 表行数据加载 =====
-async function loadTableRows() {
+// minimalLoadingMs：最小 loading 显示时长。翻页是高频小操作，传 0 不强制等待；
+// 切表/首次加载/刷新时由调用方传入（默认 800ms），让用户感知到"正在查询"。
+async function loadTableRows(minimalLoadingMs) {
     if (!currentBrowseTable) return;
+    if (minimalLoadingMs === undefined) minimalLoadingMs = 800;
+    // 表数据页签 loading 提示：表格区域居中大字（跟 query 无数据提示同位置）
+    var msgBox = document.getElementById('table-browser-message');
+    var tableBox = document.getElementById('table-browser-table');
+    if (msgBox) msgBox.innerHTML = '';
+    if (tableBox) {
+        tableBox.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;min-height:300px;font-size:16px;color:#6b7280;">⏳ 正在查询数据…</div>';
+    }
+
+    var startTime = Date.now();
     try {
         var url = '/monitor/api/db-admin/tables/' + encodeURIComponent(currentBrowseTable) +
             '/rows?page=' + currentBrowsePage + '&page_size=' + currentBrowsePageSize;
         var resp = await OmAuth.fetchWithAuth(url);
         await ensureOk(resp);
         var data = await resp.json();
+        // 翻页（minimalLoadingMs=0）不强制等待，连翻多页不累积延迟
+        if (minimalLoadingMs > 0) {
+            var elapsed = Date.now() - startTime;
+            if (elapsed < minimalLoadingMs) {
+                await new Promise(function (r) { setTimeout(r, minimalLoadingMs - elapsed); });
+            }
+        }
 
         currentBrowseTotal = data.total;
         var totalPages = Math.max(1, Math.ceil(data.total / currentBrowsePageSize));
@@ -494,8 +670,6 @@ async function loadTableRows() {
         document.getElementById('table-page-info').textContent =
             '第 ' + data.page + ' / ' + totalPages + ' 页';
 
-        var tableBox = document.getElementById('table-browser-table');
-        tableBox.innerHTML = '';
         if (tableBrowseTable) { tableBrowseTable.destroy(); tableBrowseTable = null; }
 
         // 行号列：从 1 开始，分页时按当前页偏移计算
@@ -570,12 +744,36 @@ async function gotoTablePage(delta) {
         renderQueryPane(currentQueryActionId, queryTabCache[currentQueryActionId].data);
         return;
     }
-    // 表数据页签：后端分页
+    // 表数据页签：后端分页（翻页不强制最小 loading，连翻多页不累积延迟）
     var totalPages = Math.max(1, Math.ceil(currentBrowseTotal / currentBrowsePageSize));
     var next = currentBrowsePage + delta;
     if (next < 1 || next > totalPages) return;
     currentBrowsePage = next;
-    await loadTableRows();
+    await loadTableRows(0);
+}
+
+// 刷新当前页签（表数据重新查 / query 清缓存重新加载）
+async function refreshCurrentTab() {
+    // 清空当前 query 的勾选状态
+    if (currentQueryActionId && querySelectedRows[currentQueryActionId]) {
+        querySelectedRows[currentQueryActionId].clear();
+    }
+    if (currentQueryActionId && queryTabCache[currentQueryActionId]) {
+        // query 页签：清缓存重新加载
+        delete queryTabCache[currentQueryActionId];
+        if (queryTabulators[currentQueryActionId]) {
+            queryTabulators[currentQueryActionId].destroy();
+            queryTabulators[currentQueryActionId] = null;
+        }
+        // 手动设置表格区域 loading 提示（switchViewTab 没被调用）
+        var pane = document.getElementById('pane-query-' + currentQueryActionId);
+        var tableBox = pane ? pane.querySelector('.query-table') : null;
+        if (tableBox) tableBox.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;min-height:300px;font-size:16px;color:#6b7280;">⏳ 正在查询数据…</div>';
+        await loadQueryAction(currentQueryActionId);
+    } else {
+        // 表数据页签：重新查当前页（loadTableRows 内部已设置 loading）
+        await loadTableRows();
+    }
 }
 
 // ===== 执行动作 =====

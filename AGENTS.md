@@ -762,6 +762,17 @@ class SupplyAdmin(TableBaseAdmin):
 - 复用 `DbManager._get_conflict_fields()`，返回数据库列名（PascalCase）
 - 批量 action 的 WHERE 条件用完整业务键（联合键全用），不依赖"最后一列单独唯一"
 
+**query 的 LIMIT 与 preview_limit 一致**（重要）：
+- 每个 query 的 `build` SQL 末尾 `LIMIT N` 与 `preview_limit` 必须取同一个常量（模块级 `QUERY_LIMIT`），不要各写一个数字
+- 前端靠 `preview_limit` 判断"是否达预览上限、可能还有更多记录未列出"；若 SQL LIMIT 与 preview_limit 脱节，截断提示会失准（实际行数没到 preview_limit 却提示截断，或已截断却不提示）
+- `page_size` 同理统一用 `QUERY_PAGE_SIZE_DEFAULT`，避免前端分页与后端下发不一致
+
+**前端勾选状态以业务键为标识**：
+- `querySelectedRows[actionId] = Set<rowKey>`，rowKey = `JSON.stringify(业务键值数组)`（[db-admin.js](static/monitor/js/db-admin.js) `rowKey()`）
+- **不要用行号/数组下标做勾选标识**——数据重载后行集会变、行号重新从 1 编号，旧勾选集合会撞到新行造成"误勾选、误写库"
+- `loadQueryAction` 拿到新数据后必须清理失效 key（键已不在新行集中的删掉），键仍存在的行保持勾选
+
+
 ### 新增一张可管理表
 
 1. 在 [db_admin_actions.py](apps/common/monitor/db_admin_actions.py) 仿 `SupplyAdmin` 建子类

@@ -34,6 +34,12 @@ from apps.io_api.models import TSupply, TDemand
 
 logger = log_config.get_logger(__name__)
 
+# ============================================================================
+# 模块级常量
+# ============================================================================
+QUERY_LIMIT = 100          # query SQL 的 LIMIT 值，同时作为 preview_limit 与默认 page_size（减轻数据库压力）
+QUERY_PAGE_SIZE_DEFAULT = 100  # query 前端每页行数（默认）
+
 router = APIRouter(prefix="/monitor/api/db-admin", tags=["db-admin"])
 
 
@@ -89,6 +95,11 @@ class TableBaseAdmin:
     @classmethod
     def table_name(cls) -> str:
         return cls.orm_model._meta.db_table
+
+    @classmethod
+    def table_label(cls) -> str:
+        """中文显示名：优先读 ORM Meta.table_label，没配则回退表名"""
+        return getattr(cls.orm_model.Meta, "table_label", "") or cls.table_name()
 
     # 审计字段（自动派生时跳过，不暴露到前端）
     _AUDIT_COLS = {"sys_user", "sys_date", "sys_stamp", "vid", "treeno"}
@@ -187,14 +198,35 @@ class SupplyAdmin(TableBaseAdmin):
             "label": "推送失败",
             "description": f"筛选 ApiEx_Info 含 [{StaticString.RELEASE_FAILED.value}] 的记录，按 ApiEx_Info 倒序",
             "params": [],
-            "preview_limit": 500,
+            "preview_limit": QUERY_LIMIT,
+            "page_size": QUERY_PAGE_SIZE_DEFAULT,
             "build": lambda p: (
                 "SELECT SupplyNo, MaterialNo, ItemNo, Status, Avail_Qty, "
                 "Create_Date, ApiEx_Info "
                 "FROM t_supply "
                 "WHERE ApiEx_Info LIKE %s "
-                "ORDER BY ApiEx_Info DESC LIMIT 500",
+                "ORDER BY ApiEx_Info DESC LIMIT " + str(QUERY_LIMIT),
                 [f"%{StaticString.RELEASE_FAILED.value}%"],
+            ),
+            "columns": [
+                "SupplyNo", "MaterialNo", "ItemNo", "Type", "Status",
+                "Avail_Qty", "Create_Date", "ApiEx_Info",
+            ],
+        },
+        {
+            "id": "query_supply_stuck",
+            "label": "疑似卡顿",
+            "description": f"筛选 Status={OrderStatusEnum.A2E.value} 且 ApiEx_Info 为 NULL/空 的记录（未触发推送）",
+            "params": [],
+            "preview_limit": QUERY_LIMIT,
+            "page_size": QUERY_PAGE_SIZE_DEFAULT,
+            "build": lambda p: (
+                "SELECT SupplyNo, MaterialNo, ItemNo, Type, Status, Avail_Qty, "
+                "Create_Date, ApiEx_Info "
+                "FROM t_supply "
+                "WHERE Status = %s AND (ApiEx_Info IS NULL OR ApiEx_Info = '') "
+                "ORDER BY Create_Date ASC LIMIT " + str(QUERY_LIMIT),
+                [OrderStatusEnum.A2E.value],
             ),
             "columns": [
                 "SupplyNo", "MaterialNo", "ItemNo", "Type", "Status",
@@ -206,25 +238,26 @@ class SupplyAdmin(TableBaseAdmin):
             "label": "今日推送成功",
             "description": f"筛选 ApiEx_Info 以今日日期(yyyy-mm-dd)开头且含 [{StaticString.RELEASE_SUCCESS.value}] 的记录",
             "params": [],
-            "preview_limit": 500,
+            "preview_limit": QUERY_LIMIT,
+            "page_size": QUERY_PAGE_SIZE_DEFAULT,
             "build": lambda p: (
                 "SELECT SupplyNo, MaterialNo, ItemNo, Type, Status, Avail_Qty, "
                 "Create_Date, ApiEx_Info "
                 "FROM t_supply "
                 "WHERE ApiEx_Info LIKE %s AND ApiEx_Info LIKE %s "
-                "ORDER BY Type ASC, ApiEx_Info ASC LIMIT 500",
+                "ORDER BY Type ASC, ApiEx_Info ASC LIMIT " + str(QUERY_LIMIT),
                 [f"{date.today().isoformat()}%", f"%{StaticString.RELEASE_SUCCESS.value}%"],
             ),
-        },
+        }
     ]
     action = [
         {
             "id": "batch_reset_failed_supply",
             "label": "还原状态",
-            "description": f"把推送失败行的 Status 重置为 {OrderStatusEnum.CRE.value}",
+            "description": f"把推送失败/卡顿行的 Status 重置为 {OrderStatusEnum.CRE.value}",
             "params": [],
-            # 这个写动作只对「查询推送失败」页签生效，候选行 = 该 query 展示的行
-            "for_query": ["query_supply_push_failed"],
+            # 这个写动作对「推送失败」和「疑似卡顿」两个页签生效
+            "for_query": ["query_supply_push_failed", "query_supply_stuck"],
             "apply_sql": "UPDATE t_supply SET Status = %s, Sys_Date = NOW()",
             "apply_values": [OrderStatusEnum.CRE.value],
         },
@@ -313,7 +346,7 @@ async def _get_conn() -> aiomysql.Connection:
 _TABLE_COUNT_CACHE: Dict[str, tuple] = {}   # table_name -> (total, monotonic_ts)
 _TABLE_COUNT_TTL = 60                       # 缓存秒数
 
-_MAX_APPLY_ROWS = 1000                      # 回传 pk 集合的写入上限（> 预览 LIMIT 500，防滥用）
+_MAX_APPLY_ROWS = 1000                      # 回传 pk 集合的写入上限（远大于 query 预览的 QUERY_LIMIT，防滥用）
 _DRYRUN_BATCH_SIZE = 500                    # dry-run 反查的 OR 组合分批大小，控制单条 SQL 规模
 
 
@@ -418,14 +451,23 @@ async def list_actions(request: Request):
             if a["kind"] == "batch_update":
                 item["for_query"] = a["for_query"]
             result.append(item)
-    return {"main_db": MYAPS_MAIN_DB, "actions": result}
+    # 各表业务键列名，前端以此作为行勾选标识（rowKey），与 apply 阶段的键定位保持一致
+    table_keys = {
+        table_name: admin.business_keys()
+        for table_name, admin in _TABLE_REGISTRY.items()
+    }
+    return {"main_db": MYAPS_MAIN_DB, "actions": result, "table_keys": table_keys}
 
 
 @router.get("/tables")
 async def list_tables(request: Request):
-    """返回左栏可见表（注册表派生）"""
+    """返回左栏可见表（注册表派生），每项含表名 + 中文显示名"""
     _require_om_auth(request)
-    return {"tables": list(_TABLE_REGISTRY.keys())}
+    tables = [
+        {"name": name, "label": admin.table_label()}
+        for name, admin in _TABLE_REGISTRY.items()
+    ]
+    return {"tables": tables}
 
 
 @router.get("/tables/{table_name}/rows")
@@ -527,6 +569,7 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
                 "rows": rows,
                 "total": len(rows),
                 "preview_limit": target_action.get("preview_limit"),
+                "page_size": target_action.get("page_size", 20),
             }
 
         # batch_update：候选行由前端回传（来自对应 query 的展示结果），不再自己 SELECT

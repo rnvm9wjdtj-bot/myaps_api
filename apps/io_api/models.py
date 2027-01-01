@@ -98,6 +98,7 @@ class TSupply(pm.ProtoSupply):
         managed = False
         abstract = False
         table = "t_supply"
+        table_label = "供应"   # 中文显示名（db-admin 等页面用）
         # unique_together = [("materialno", "supplyno")]
         unique_together = pm.ProtoSupply.Meta.unique_together
 
@@ -120,6 +121,7 @@ class TDemand(pm.ProtoDemand):
         managed = False
         abstract = False
         table = "t_demand"
+        table_label = "需求"   # 中文显示名（db-admin 等页面用）
         # unique_together = [("materialno", "demandno", "itemno")]
         unique_together = pm.ProtoDemand.Meta.unique_together
 
