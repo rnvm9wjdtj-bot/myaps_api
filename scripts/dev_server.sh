@@ -301,14 +301,23 @@ start_app() {
     # 使用Gunicorn启动（对标生产部署模式）
     local gunicorn_conf="$PROJECT_DIR/scripts/deploy/gunicorn.conf.py"
     if [ -f "$gunicorn_conf" ]; then
-        nohup env "${tenant_env[@]}" PORT=$PORT GUNICORN_BIND="0.0.0.0:$PORT" GUNICORN_WORKERS=$gunicorn_workers $PYTHON_CMD -m gunicorn -c "$gunicorn_conf" main:app > "$LOG_FILE" 2>&1 &
+        # setsid 脱离进程组：防止父 shell/工具清理子进程时把 gunicorn 一起杀掉
+        setsid nohup env "${tenant_env[@]}" PORT=$PORT GUNICORN_BIND="0.0.0.0:$PORT" GUNICORN_WORKERS=$gunicorn_workers $PYTHON_CMD -m gunicorn -c "$gunicorn_conf" main:app > "$LOG_FILE" 2>&1 < /dev/null &
     else
-        nohup env "${tenant_env[@]}" PORT=$PORT $PYTHON_CMD -m uvicorn main:app --host 0.0.0.0 --port $PORT --workers 4 > "$LOG_FILE" 2>&1 &
+        setsid nohup env "${tenant_env[@]}" PORT=$PORT $PYTHON_CMD -m uvicorn main:app --host 0.0.0.0 --port $PORT --workers 4 > "$LOG_FILE" 2>&1 < /dev/null &
     fi
     local pid=$!
-    echo $pid > "$PID_FILE"
-    
+
     sleep 2
+
+    # setsid 会 fork，$! 是 setsid 包装进程 PID（已退出），这里重新定位真实 gunicorn master PID
+    local real_pid=$(pgrep -f "gunicorn.*main:app" | head -1)
+    if [ -n "$real_pid" ]; then
+        echo $real_pid > "$PID_FILE"
+        pid=$real_pid
+    else
+        echo $pid > "$PID_FILE"
+    fi
     
     if check_app; then
         echo -e "${GREEN}[应用]${NC} ✓ 启动成功 (PID: $pid)"

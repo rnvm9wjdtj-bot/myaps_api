@@ -287,7 +287,7 @@ class SupplyAdmin(TableBaseAdmin):
             "page_size": QUERY_PAGE_SIZE_DEFAULT,
             # 前端 filter-bar 可过滤的字段（前端本地过滤，不重新查库）
             "filterable": ["SupplyNo", "MaterialNo", "Status"],
-            "order_by": "ApiEx_Info DESC",
+            "order_by": "ApiEx_Info DESC, SupplyNo ASC",
             "build": lambda p: (
                 "ApiEx_Info LIKE %s",
                 [f"%{StaticString.RELEASE_FAILED.value}%"],
@@ -304,7 +304,7 @@ class SupplyAdmin(TableBaseAdmin):
             "params": [],
             "page_size": QUERY_PAGE_SIZE_DEFAULT,
             "filterable": ["SupplyNo", "MaterialNo", "ItemNo"],
-            "order_by": "Create_Date ASC",
+            "order_by": "SupplyNo ASC",
             "build": lambda p: (
                 "Status = %s AND (ApiEx_Info IS NULL OR ApiEx_Info = '')",
                 [OrderStatusEnum.A2E.value],
