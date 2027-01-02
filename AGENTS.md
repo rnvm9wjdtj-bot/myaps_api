@@ -786,7 +786,14 @@ class SupplyAdmin(TableBaseAdmin):
 
 ### 鉴权
 
-复用 om.html 的 challenge-response session token（`OmAuth`），接口路由走 `_require_om_auth(request)`。
+独立于 om.html 的自有体系（账号取自 `peg_main.t_user`，非 ADMIN_PASSWORD）：
+
+- **登录**：`POST /db-admin/auth/login` 查 t_user（User+Password+Active='Y'）校验，签发 `secrets.token_hex(32)` 存进程内存 `_DBADMIN_SESSIONS`，TTL 15 天。前端共享模块 `static/monitor/js/dbadmin-auth.js`（`DbAdminAuth`）存 localStorage，写请求自动带 `X-DbAdmin-Token`，401 清 token 并弹登录遮罩（`body.logging-in` 隐藏主内容，冷启动与运行期同口径）。
+- **接口路由鉴权**：db-admin 自身接口走 `await _require_dbadmin_auth(request)`（返回用户名供审计）；token 有效性由公共 `_dbadmin_validate(token)` 判定，含**每小时回查 t_user** 的吊销路径（账号删除/停用即失效，回查异常时放行不踢线）。
+- **监控写操作全局依赖**：`routers.py` 的 `monitor` router 挂了 `Depends(_dbadmin_auth_dependency)`——`/monitor/api/*` 的 **POST/PUT/DELETE 要求鉴权**（登录入口/健康探针在 `_DBADMIN_AUTH_EXEMPT_PATHS` 放行）；**只读 GET 放行匿名**（监控面板常开展示）。
+- **分区鉴权（双向隔离）**：写操作按路径分区——`_OM_HIGH_RISK_PREFIXES`（`/deploy/*`、`/restart`、`/config-files/*`）**只认 `X-Om-Token`**，拒绝 `X-DbAdmin-Token`（防止 t_user 账号调部署/重启/改 .env）；其他写路径（清告警/清事件/触发定时任务等）两种 token 都认（兼容）。即：OM 密码碰不了主账套数据，t_user 账号碰不了部署/重启。
+- **前端共享模块**：`static/monitor/js/dbadmin-auth.js` 提供 `DbAdminAuth.fetch()/login()/showLogin()/doLogin()`，index.html 与 db-admin.html 共用；token 存 localStorage（key: `dbadmin_token`），TTL 15 天；导航栏显示 `👤 用户名 · 剩 N 天 ⏻`。
+- **多 worker 约束**：session 是单进程内存 dict，`GUNICORN_WORKERS` 必须保持 1；横向扩展前需把 session 迁 Redis。
 
 ### 租户运行时扩展（client.py 猴子补丁）
 

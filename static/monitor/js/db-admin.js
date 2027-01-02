@@ -1,8 +1,9 @@
 /**
  * db-admin.js — 主账套数据管理页逻辑
- * 依赖：om-auth.js (OmAuth), tabulator.min.js (Tabulator)
+ * 依赖：dbadmin-auth.js (DbAdminAuth), tabulator.min.js (Tabulator)
  *
  * 布局：左栏表列表；右栏表数据 + 该表的预设动作按钮（动态）
+ * 鉴权：独立于 OM，账号取自 peg_main.t_user，token 存 localStorage（15 天长效）
  */
 
 // ===== 全局状态 =====
@@ -177,26 +178,58 @@ var tableDataStale = false;
 
 // ===== 初始化 =====
 document.addEventListener('DOMContentLoaded', function () {
-    if (!OmAuth.getToken()) {
-        document.getElementById('auth-overlay').style.display = 'flex';
+    if (!DbAdminAuth.getToken()) {
+        DbAdminAuth.showLogin();   // 内部会加 body.logging-in 隐藏 .container，背景干净
         return;
     }
+    renderDbAdminUserBadge();   // 页面刷新后恢复登录状态 badge
     boot();
 });
 
 async function doLogin() {
-    var pwd = document.getElementById('auth-password').value;
-    document.getElementById('auth-error').textContent = '';
-    var r = await OmAuth.login(pwd);
-    if (r.success) {
-        document.getElementById('auth-overlay').style.display = 'none';
+    await DbAdminAuth.doLogin(function () {
+        // hideLogin 已移除 logging-in 并收起遮罩
+        renderDbAdminUserBadge();
         boot();
+    });
+}
+
+// 渲染导航栏 db-admin 登录状态 badge
+function renderDbAdminUserBadge() {
+    var badge = document.getElementById('dbadmin-user-badge');
+    if (!badge) return;
+    var token = DbAdminAuth.getToken();
+    if (!token) {
+        badge.style.display = 'none';
+        return;
+    }
+    var user = DbAdminAuth.getUser() || '--';
+    var expiresAt = DbAdminAuth.getExpiresAt();
+    badge.style.display = '';
+    document.getElementById('dbadmin-username').textContent = user;
+    if (expiresAt > 0) {
+        var remainSec = expiresAt - Math.floor(Date.now() / 1000);
+        var remainDays = Math.max(0, Math.ceil(remainSec / 86400));
+        document.getElementById('dbadmin-token-days').textContent = '· 剩 ' + remainDays + ' 天';
     } else {
-        document.getElementById('auth-error').textContent = '登录失败：' + (r.error || '未知错误');
+        document.getElementById('dbadmin-token-days').textContent = '';
     }
 }
 
-// ===== 响应检查：非 2xx 时取 detail 抛错（401 已由 om-auth.js 拦截） =====
+// 登出：调后端销毁 session，清本地 token，跳转回监控首页
+async function dbAdminLogout() {
+    if (!confirm('确定登出 db-admin 账号？')) return;
+    try {
+        await DbAdminAuth.fetch('/monitor/api/db-admin/auth/logout', { method: 'POST' });
+    } catch (e) {
+        // 即使后端调用失败（如网络断），也要清本地 token
+    }
+    DbAdminAuth.clearToken();
+    // 跳回监控首页（匿名只读态）
+    window.location.href = '/monitor';
+}
+
+// ===== 响应检查：非 2xx 时取 detail 抛错（401 已由 DbAdminAuth.fetch 拦截） =====
 async function ensureOk(resp) {
     if (resp.ok) return;
     var msg = 'HTTP ' + resp.status;
@@ -211,8 +244,8 @@ async function ensureOk(resp) {
 async function boot() {
     try {
         var [actionResp, tableResp] = await Promise.all([
-            OmAuth.fetchWithAuth('/monitor/api/db-admin/actions'),
-            OmAuth.fetchWithAuth('/monitor/api/db-admin/tables')
+            DbAdminAuth.fetch('/monitor/api/db-admin/actions'),
+            DbAdminAuth.fetch('/monitor/api/db-admin/tables')
         ]);
         await ensureOk(actionResp);
         await ensureOk(tableResp);
@@ -233,7 +266,7 @@ async function boot() {
         });
     } catch (e) {
         if (e.code === 'unauthorized') {
-            document.getElementById('auth-overlay').style.display = 'flex';
+            DbAdminAuth.showLogin();
             return;
         }
         alert('加载失败：' + e.message);
@@ -477,7 +510,7 @@ async function loadQueryAction(actionId) {
         var filters = queryFilters[actionId] || {};
         Object.keys(filters).forEach(function (k) { if (filters[k]) activeFilters[k] = filters[k]; });
 
-        var resp = await OmAuth.fetchWithAuth('/monitor/api/db-admin/actions/' + actionId + '/run', {
+        var resp = await DbAdminAuth.fetch('/monitor/api/db-admin/actions/' + actionId + '/run', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -905,7 +938,7 @@ async function loadTableRows(minimalLoadingMs) {
         if (Object.keys(activeFilters).length) {
             url += '&filters=' + encodeURIComponent(JSON.stringify(activeFilters));
         }
-        var resp = await OmAuth.fetchWithAuth(url);
+        var resp = await DbAdminAuth.fetch(url);
         await ensureOk(resp);
         var data = await resp.json();
         // 已发出更新的请求（连点查询/快速翻页），先丢弃本次过期响应，不白等最小 loading
@@ -982,7 +1015,7 @@ async function loadTableRows(minimalLoadingMs) {
         });
     } catch (e) {
         if (e.code === 'unauthorized') {
-            document.getElementById('auth-overlay').style.display = 'flex';
+            DbAdminAuth.showLogin();
             return;
         }
         if (seq !== _tableRowsReqSeq) return;  // 过期请求的失败不展示，避免覆盖新查询结果
@@ -1052,7 +1085,7 @@ async function runAction(confirm) {
     btnRun.disabled = true;
 
     try {
-        var resp = await OmAuth.fetchWithAuth('/monitor/api/db-admin/actions/' + currentAction.id + '/run', {
+        var resp = await DbAdminAuth.fetch('/monitor/api/db-admin/actions/' + currentAction.id + '/run', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ params: params, confirm: confirm, keys: pendingKeys })
@@ -1062,7 +1095,7 @@ async function runAction(confirm) {
         showResult(data);
     } catch (e) {
         if (e.code === 'unauthorized') {
-            document.getElementById('auth-overlay').style.display = 'flex';
+            DbAdminAuth.showLogin();
             return;
         }
         showMessage('error', '请求失败：' + e.message);

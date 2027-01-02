@@ -315,8 +315,8 @@ function saveBadgeConfirmedHasError() {
     }
 }
 
-// 初始化
-document.addEventListener('DOMContentLoaded', async () => {
+// 初始化主体
+async function _initMonitorApp() {
     // 加载已确认的错误状态
     loadBadgeConfirmedHasError();
     initRedisCharts();
@@ -332,19 +332,67 @@ document.addEventListener('DOMContentLoaded', async () => {
     startInactivityTimer();
     // 每秒平滑刷新运行时长（不依赖轮询周期）
     setInterval(renderUptime, 1000);
-    
+
     // 设置默认日期为今天
     const today = new Date().toISOString().split('T')[0];
     const datePicker = document.getElementById('api-date-picker');
     if (datePicker) {
         datePicker.value = today;
     }
-    
+
     // 监听用户活动
     window.addEventListener('mousemove', resetInactivityTimer);
     window.addEventListener('keydown', resetInactivityTimer);
     window.addEventListener('scroll', resetInactivityTimer);
     window.addEventListener('click', resetInactivityTimer);
+}
+
+// 登录入口（遮罩按钮 / 回车触发）
+async function doLogin() {
+    await DbAdminAuth.doLogin(function () {
+        // 登录成功：更新导航栏 badge
+        renderDbAdminUserBadge();
+    });
+}
+
+// 渲染导航栏 db-admin 登录状态 badge
+function renderDbAdminUserBadge() {
+    var badge = document.getElementById('dbadmin-user-badge');
+    if (!badge) return;
+    var token = DbAdminAuth.getToken();
+    if (!token) {
+        badge.style.display = 'none';
+        return;
+    }
+    var user = DbAdminAuth.getUser() || '--';
+    var expiresAt = DbAdminAuth.getExpiresAt();
+    badge.style.display = '';
+    document.getElementById('dbadmin-username').textContent = user;
+    if (expiresAt > 0) {
+        var remainSec = expiresAt - Math.floor(Date.now() / 1000);
+        var remainDays = Math.max(0, Math.ceil(remainSec / 86400));
+        document.getElementById('dbadmin-token-days').textContent = '· 剩 ' + remainDays + ' 天';
+    } else {
+        document.getElementById('dbadmin-token-days').textContent = '';
+    }
+}
+
+// 登出：调后端销毁 session，清本地 token，隐藏 badge
+async function dbAdminLogout() {
+    if (!confirm('确定登出 db-admin 账号？')) return;
+    try {
+        await DbAdminAuth.fetch(`${API_BASE}/db-admin/auth/logout`, { method: 'POST' });
+    } catch (e) {
+        // 即使后端调用失败（如网络断），也要清本地 token
+    }
+    DbAdminAuth.clearToken();
+    renderDbAdminUserBadge();   // 隐藏 badge
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    // 匿名访问：不弹遮罩，直接初始化（只读 GET 后端放行）
+    renderDbAdminUserBadge();   // 页面刷新后恢复登录状态 badge
+    await _initMonitorApp();
 });
 
 // 启动不活动计时器
@@ -2973,7 +3021,7 @@ async function clearAlerts() {
     }
     
     try {
-        await fetch(`${API_BASE}/alerts/clear`, { method: 'POST' });
+        await DbAdminAuth.fetch(`${API_BASE}/alerts/clear`, { method: 'POST' });
         previousAlerts = [];
 
         unreadAlertsCount = 0;
@@ -3517,7 +3565,7 @@ async function flushAllEvents() {
     }
     
     try {
-        await fetch(`${API_BASE}/events/flush`, { method: 'POST' });
+        await DbAdminAuth.fetch(`${API_BASE}/events/flush`, { method: 'POST' });
         fetchEventStats();
     } catch (error) {
         console.error('刷新事件失败:', error);
@@ -3533,7 +3581,7 @@ async function flushEvent(eventType) {
     }
     
     try {
-        await fetch(`${API_BASE}/events/flush?event_type=${encodeURIComponent(eventType)}`, { method: 'POST' });
+        await DbAdminAuth.fetch(`${API_BASE}/events/flush?event_type=${encodeURIComponent(eventType)}`, { method: 'POST' });
         fetchEventStats();
     } catch (error) {
         console.error('刷新事件失败:', error);
@@ -3553,7 +3601,7 @@ async function resetEventStats() {
         return;
     }
     try {
-        await fetch(`${API_BASE}/events/reset-stats`, { method: 'POST' });
+        await DbAdminAuth.fetch(`${API_BASE}/events/reset-stats`, { method: 'POST' });
         fetchEventStats();
     } catch (error) {
         console.error('重置事件统计失败:', error);
@@ -4669,7 +4717,7 @@ async function resetAPIStats() {
     }
     
     try {
-        await fetch(`${API_BASE}/http/reset`, { method: 'POST' });
+        await DbAdminAuth.fetch(`${API_BASE}/http/reset`, { method: 'POST' });
         fetchAPIRequests();
     } catch (error) {
         console.error('重置 API 统计失败:', error);
@@ -5437,22 +5485,8 @@ const _runningJobStartTimes = {};
 const _OPTIMISTIC_MAX_AGE_MS = 10 * 60 * 1000;
 
 async function onTriggerSchedulerJob(jobId) {
-    // 每次触发都强制输密码（防滥用），不复用 session 里的 token
-    const entered = await promptOmPassword();
-    if (entered === null) return;  // 用户取消
-    const result = await OmAuth.login(entered);
-    if (!result.success) {
-        const errMsg = result.error === 'wrong_password'
-            ? (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_wrong_pwd') : '密码错误')
-            : result.error === 'too_many_attempts'
-                ? (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_too_many') : '尝试次数过多，请稍后再试')
-                : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_login_failed') : '登录失败');
-        alert(errMsg);
-        return;
-    }
-    const token = result.token;
-
-    // 前端二次校验：密码确认后、真正发触发请求前，重新拉取 /scheduler 定位目标任务的 next_run_time，
+    // 已登录 db-admin 体系（peg_main.t_user 账号），直接复用当前 token 触发
+    // 前端二次校验：重新拉取 /scheduler 定位目标任务的 next_run_time，
     // 若距下一次执行 < 3 分钟则拒绝（与按钮 disable 口径一致，防止按钮被 enable 的窗口期内误触发）
     try {
         const chkResp = await fetch(`${API_BASE}/scheduler`);
@@ -5463,11 +5497,14 @@ async function onTriggerSchedulerJob(jobId) {
             if (!isNaN(nextTs) && nextTs - Date.now() < 3 * 60 * 1000) {
                 const tip = typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_next_soon') : '下一次定时触发临近，为避免系统拥堵，暂时禁止手动触发';
                 alert(tip);
-                OmAuth.clearToken();
                 return;
             }
         }
     } catch (e) {
+        if (e.code === 'unauthorized') {
+            DbAdminAuth.showLogin();
+            return;
+        }
         // 校验拉取失败不阻断主流程，交给后端守卫
         console.warn('触发前 next_run_time 二次校验失败，忽略:', e);
     }
@@ -5475,9 +5512,9 @@ async function onTriggerSchedulerJob(jobId) {
     // 展示遮罩并计时（方案A：接口立即返回，遮罩仅作「已加入队列」提示 + 防连点）
     showTriggerOverlay();
     try {
-        const resp = await fetch(`${API_BASE}/scheduler/jobs/${encodeURIComponent(jobId)}/trigger`, {
+        const resp = await DbAdminAuth.fetch(`${API_BASE}/scheduler/jobs/${encodeURIComponent(jobId)}/trigger`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Om-Token': token },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({})
         });
         const data = await resp.json();
@@ -5492,17 +5529,16 @@ async function onTriggerSchedulerJob(jobId) {
             }, 3000);
         } else {
             hideTriggerOverlay();
-            // 401：token 已被服务端判无效（过期/登出），清掉本地 token，下次触发重新输密码
-            if (resp.status === 401 && typeof OmAuth !== 'undefined') {
-                OmAuth.clearToken();
+            // 401：token 已被服务端判无效，清掉本地 token 弹登录遮罩
+            if (resp.status === 401) {
+                DbAdminAuth.clearToken();
+                DbAdminAuth.showLogin();
             }
             const errText = data.error === 'job_already_queued'
                 ? (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_already_queued') : '任务已在执行队列中')
                 : data.error === 'manual_trigger_not_allowed'
                     ? (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_not_allowed') : '该任务不允许手动触发')
-                : data.error === 'wrong_password'
-                    ? (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_wrong_pwd') : '密码错误')
-                    : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_failed') : '触发失败');
+                : (typeof i18n !== 'undefined' ? i18n.t('monitor.scheduler.trigger_failed') : '触发失败');
             alert(errText);
         }
     } catch (e) {
@@ -6512,7 +6548,7 @@ async function resetOutboundStats() {
     }
     
     try {
-        const response = await fetch(`${API_BASE}/outbound-http/reset`, { method: 'POST' });
+        const response = await DbAdminAuth.fetch(`${API_BASE}/outbound-http/reset`, { method: 'POST' });
         const data = await response.json();
         alert(data.message);
         fetchOutboundRequests();
@@ -7517,7 +7553,7 @@ async function refreshDeadLetterStats() {
 // 清空DeadLetter队列
 async function clearDeadLetters() {
     try {
-        const response = await fetch(`${API_BASE}/dead-letter/clear`, {
+        const response = await DbAdminAuth.fetch(`${API_BASE}/dead-letter/clear`, {
             method: 'POST'
         });
         const data = await response.json();
@@ -7585,7 +7621,7 @@ function updateDeadLetterDisplay(data) {
 // 重新处理DeadLetter
 async function reprocessDeadLetter(letterId) {
     try {
-        const response = await fetch(`${API_BASE}/dead-letter/reprocess/${letterId}`, {
+        const response = await DbAdminAuth.fetch(`${API_BASE}/dead-letter/reprocess/${letterId}`, {
             method: 'POST'
         });
         const data = await response.json();

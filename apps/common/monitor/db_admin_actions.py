@@ -13,6 +13,7 @@
 
 import json
 import re
+import secrets
 import time
 from dataclasses import dataclass
 from datetime import date
@@ -647,21 +648,164 @@ class RunRequest(BaseModel):
 
 
 # ============================================================================
+# 独立鉴权（与 OM 运维页隔离）
+# ============================================================================
+# 账号源：peg_main.t_user（MyAPS 平台用户表，只读校验）
+# 登录态：进程内存 session，token 存 localStorage，TTL 15 天（运维工具，同浏览器长效免登）
+# 注意：_DBADMIN_SESSIONS 是单进程内存 dict，GUNICORN_WORKERS 必须保持 1（当前默认）；
+# 如需多 worker 横向扩展，必须先把 session 迁到 Redis，否则 token 只在签发进程有效，
+# 轮询到其它 worker 的请求会随机 401。
+_DBADMIN_SESSIONS: Dict[str, Dict[str, Any]] = {}   # token -> {user, expires, last_check}
+_DBADMIN_SESSION_TTL = 15 * 24 * 3600               # 15 天
+_DBADMIN_RECHECK_INTERVAL = 3600                    # 每小时回查一次 t_user，账号删除/停用即吊销
+_DBADMIN_FAIL: Dict[str, List[float]] = {}          # ip -> [失败时间戳]
+_DBADMIN_FAIL_WINDOW = 600                          # 10 分钟窗口
+_DBADMIN_FAIL_MAX = 5                               # 窗口内最多 5 次失败
+
+
+def _dbadmin_cleanup_expired():
+    now = time.time()
+    for k in [t for t, v in _DBADMIN_SESSIONS.items() if v["expires"] < now]:
+        del _DBADMIN_SESSIONS[k]
+
+
+def _dbadmin_is_blocked(ip: str) -> bool:
+    now = time.time()
+    fails = [t for t in _DBADMIN_FAIL.get(ip, []) if now - t < _DBADMIN_FAIL_WINDOW]
+    _DBADMIN_FAIL[ip] = fails
+    return len(fails) >= _DBADMIN_FAIL_MAX
+
+
+def _dbadmin_client_ip(request: Request) -> str:
+    """客户端 IP：优先取 X-Forwarded-For 首段。
+
+    反代（nginx 等）后 request.client 恒为代理 IP，只按直连 IP 限流会把全站
+    用户共同计入失败阈值，登录失败锁定与审计也会失真。
+    信任前提：本服务仅在内网/反代后暴露，不直接公网接待直连。
+    """
+    xff = request.headers.get("X-Forwarded-For", "")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+async def _dbadmin_validate(token: str) -> Optional[str]:
+    """token 有效性公共校验（路由内 _require 与 routers.py 全局依赖共用一把钥匙）。
+
+    - 过期/不存在：返回 None
+    - 吊销路径：距上次回查超过 _DBADMIN_RECHECK_INTERVAL 时查 t_user 确认账号仍
+      存在且 Active='Y'，否则销毁 session（避免 15 天长效 token 在账号停用后仍可用）
+    - 回查异常（DB 瞬断）：放行并推迟下次回查，不把数据库抖动放大成运维页全员踢线
+    """
+    _dbadmin_cleanup_expired()
+    sess = _DBADMIN_SESSIONS.get(token)
+    if not sess or sess["expires"] <= time.time():
+        return None
+    now = time.time()
+    if now - sess.get("last_check", 0) >= _DBADMIN_RECHECK_INTERVAL:
+        sess["last_check"] = now
+        username = sess["user"]
+        try:
+            conn = await aiomysql.connect(
+                host=MYAPS_DB_HOST, port=MYAPS_DB_PORT,
+                user=MYAPS_DB_USER, password=MYAPS_DB_PASSWORD,
+                db="peg_main", autocommit=True,
+            )
+            try:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT 1 FROM t_user WHERE User=%s AND Active='Y'",
+                        (username,),
+                    )
+                    alive = await cur.fetchone()
+            finally:
+                conn.close()
+            if not alive:
+                _DBADMIN_SESSIONS.pop(token, None)
+                logger.warning(f"db-admin session 已吊销: user={username} 账号已删除或停用")
+                return None
+        except Exception as e:
+            logger.warning(f"db-admin 吊销回查失败（本次放行）: {e}")
+    return sess["user"]
+
+
+async def _require_dbadmin_auth(request: Request) -> str:
+    """db-admin 独立 session token 鉴权（X-DbAdmin-Token）。
+
+    - token 缺失/无效/过期/已吊销：401，前端清 token 并弹登录遮罩
+    - 返回用户名，供后续审计使用
+    """
+    token = request.headers.get("X-DbAdmin-Token", "")
+    user = await _dbadmin_validate(token) if token else None
+    if user is None:
+        raise HTTPException(status_code=401, detail="unauthorized")
+    return user
+
+
+class DbAdminLoginRequest(BaseModel):
+    username: str = ""
+    password: str = ""
+
+
+@router.post("/auth/login")
+async def dbadmin_login(body: DbAdminLoginRequest, request: Request):
+    """db-admin 独立登录：查 peg_main.t_user 校验用户名密码，签发长效 token。"""
+    username = body.username.strip()
+    password = body.password
+    client_ip = _dbadmin_client_ip(request)
+
+    if not username or not password:
+        raise HTTPException(status_code=400, detail="请输入用户名和密码")
+
+    if _dbadmin_is_blocked(client_ip):
+        raise HTTPException(status_code=429, detail="失败次数过多，请 10 分钟后再试")
+
+    conn = await aiomysql.connect(
+        host=MYAPS_DB_HOST,
+        port=MYAPS_DB_PORT,
+        user=MYAPS_DB_USER,
+        password=MYAPS_DB_PASSWORD,
+        db="peg_main",
+        autocommit=True,
+    )
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT User FROM t_user WHERE User=%s AND Password=%s AND Active='Y'",
+                (username, password),
+            )
+            row = await cur.fetchone()
+    finally:
+        conn.close()
+
+    if not row:
+        _DBADMIN_FAIL.setdefault(client_ip, []).append(time.time())
+        logger.warning(f"db-admin 登录失败: ip={client_ip} user={username}")
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+
+    _DBADMIN_FAIL.pop(client_ip, None)
+    token = secrets.token_hex(32)
+    _DBADMIN_SESSIONS[token] = {
+        "user": username,
+        "expires": time.time() + _DBADMIN_SESSION_TTL,
+        "last_check": time.time(),   # 登录已查过 t_user，推迟一小时才回查
+    }
+    logger.info(f"db-admin 登录成功: user={username} ip={client_ip}")
+    return {"success": True, "token": token, "user": username, "expires_at": _DBADMIN_SESSIONS[token]["expires"]}
+
+
+# ============================================================================
 # 接口
 # ============================================================================
 
-def _require_om_auth(request: Request):
-    """OM session token 鉴权（X-Om-Token），与 monitor/routers.py 的 om 敏感端点对齐。
 
-    - 未配置 ADMIN_PASSWORD：全局禁用（403 auth_not_enabled），不暴露任何数据
-    - token 无效/缺失/过期：401，前端 om-auth.js 会清 token 并弹出登录遮罩
-    延迟导入 monitor.routers，避免模块顶层拉起其庞大的导入链。
-    """
-    from apps.common.monitor.routers import _get_admin_password, _om_verify_token
-    if not _get_admin_password():
-        raise HTTPException(status_code=403, detail="auth_not_enabled：未配置 ADMIN_PASSWORD，主账套数据管理已禁用")
-    if not _om_verify_token(request):
-        raise HTTPException(status_code=401, detail="unauthorized")
+@router.post("/auth/logout")
+async def db_admin_logout(request: Request):
+    """登出：销毁当前 token 对应的服务端 session"""
+    token = request.headers.get("X-DbAdmin-Token", "")
+    if token:
+        _DBADMIN_SESSIONS.pop(token, None)
+    return {"success": True}
 
 
 @router.get("/actions")
@@ -672,7 +816,7 @@ async def list_actions(request: Request):
     - ["query_xxx"] 表示对对应 query 页签生效
     for_query 必填且引用的 query 必须存在（启动时 _validate_registry 已校验）
     """
-    _require_om_auth(request)
+    await _require_dbadmin_auth(request)
     result = []
     for table_name, admin_cls in _TABLE_REGISTRY.items():
         for a in admin_cls.all_actions():
@@ -710,7 +854,7 @@ async def list_actions(request: Request):
 @router.get("/tables")
 async def list_tables(request: Request):
     """返回左栏可见表（注册表派生），每项含表名 + 中文显示名"""
-    _require_om_auth(request)
+    await _require_dbadmin_auth(request)
     tables = [
         {"name": name, "label": admin.table_label()}
         for name, admin in _TABLE_REGISTRY.items()
@@ -727,7 +871,7 @@ async def get_table_rows(table_name: str, request: Request, page: int = 1, page_
     只允许 Admin.filterable_columns 内的列，参数化 LIKE %s 全包含匹配。
     表数据页签是全表（可能上万行），filter 走后端 WHERE，不依赖前端缓存。
     """
-    _require_om_auth(request)
+    await _require_dbadmin_auth(request)
     _check_ident(table_name, "表名")
     admin_cls = _get_admin(table_name)
     page_size = min(max(page_size, 1), 2000)
@@ -813,7 +957,7 @@ async def get_table_rows(table_name: str, request: Request, page: int = 1, page_
 
 @router.post("/actions/{action_id}/run")
 async def run_action(action_id: str, body: RunRequest, request: Request):
-    _require_om_auth(request)
+    await _require_dbadmin_auth(request)
     # 在所有已注册 Admin 类中找这个动作（合并 query + batch）
     target_action: Optional[Dict[str, Any]] = None
     target_admin: Optional[Type[TableBaseAdmin]] = None

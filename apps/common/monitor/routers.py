@@ -10,7 +10,7 @@ import json
 import re
 import asyncio
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, HTTPException, WebSocket, Request, Query
+from fastapi import APIRouter, HTTPException, WebSocket, Request, Query, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
 from typing import Dict, Any, List, Optional
 from tortoise import Tortoise
@@ -48,7 +48,81 @@ from .schemas import (
     EventMetrics,
 )
 
-router = APIRouter(prefix="/monitor/api", tags=["monitor"])
+# ============================================================
+# db-admin 体系全局鉴权（X-DbAdmin-Token）
+# ============================================================
+# 放行清单：这些路径不需要 db-admin token（OM 登录入口、健康探针等）
+_DBADMIN_AUTH_EXEMPT_PATHS = {
+    "/monitor/api/om/auth/status",
+    "/monitor/api/om/auth/challenge",
+    "/monitor/api/om/auth/login",
+    "/monitor/api/db-admin/auth/login",   # db-admin 登录入口本身
+    "/monitor/api/health",                # 运维探针 / LB 健康检查
+}
+
+# 前缀放行（路径参数场景，如 /health/database/demo16）
+_DBADMIN_AUTH_EXEMPT_PREFIXES = {
+    "/monitor/api/health/database",
+}
+
+# OM 高危写操作路径（只认 X-Om-Token，拒绝 X-DbAdmin-Token，隔离 t_user 账号）
+# 涉及部署/重启/改 .env 等高危操作，与 OM 运维页的 ADMIN_PASSWORD 绑定
+_OM_HIGH_RISK_PREFIXES = (
+    "/monitor/api/deploy/",       # /deploy/bundle /deploy/docker /deploy/docker/tar
+    "/monitor/api/restart",       # 服务重启
+    "/monitor/api/config-files",  # 保存 .env / project.json / client.py
+)
+
+
+async def _dbadmin_auth_dependency(request: Request):
+    """全局依赖：/monitor/api/* 写操作（POST/PUT/DELETE）双钥匙分区鉴权：
+    - X-Om-Token（ADMIN_PASSWORD 体系）：全部写路径有效（om.html 运维入口）
+    - X-DbAdmin-Token（peg_main.t_user 体系）：仅非高危写路径有效；
+      deploy/restart/config-files 只认 OM，隔离 t_user 账号（_OM_HIGH_RISK_PREFIXES）
+    只读 GET 放行匿名（监控面板常开展示），高危 GET 路由内另有 _om_verify_token 兜底。
+    登录入口与运维探针见 _DBADMIN_AUTH_EXEMPT_PATHS / PREFIXES。
+
+    WebSocket（/ws）与 SSE（/live-logs/stream）是只读推送通道，匿名可达：
+    - websocket 路由不经过 HTTP 全局依赖（FastAPI 机制如此），且推送内容仅为日志/指标；
+    - SSE 是 GET，按上面只读放行口径同样匿名。
+    这是已知决策，不是遗漏；若后续要收紧，token 需走 query 参数（WS/SSE 无法设自定义头）。
+    """
+    path = request.url.path
+    # 精确匹配放行
+    if path in _DBADMIN_AUTH_EXEMPT_PATHS:
+        return
+    # 前缀匹配放行（如 /health/database/{db_name}）
+    if any(path.startswith(prefix) for prefix in _DBADMIN_AUTH_EXEMPT_PREFIXES):
+        return
+
+    # 只读 GET 放行匿名
+    if request.method == "GET":
+        return
+
+    # 写操作必须鉴权
+    # 分区鉴权：OM 高危路径只认 OM token，其他写路径两种都认（兼容）
+    is_om_high_risk = any(path.startswith(p) for p in _OM_HIGH_RISK_PREFIXES)
+
+    # 1) OM token（ADMIN_PASSWORD HMAC 体系）— 任意写路径都有效
+    om_token = request.headers.get("X-Om-Token", "")
+    if om_token and _om_verify_token(request):
+        return   # OM token 有效，放行（含高危路径）
+
+    # 2) db-admin token（peg_main.t_user 账号体系）— 高危路径拒绝
+    if not is_om_high_risk:
+        dbadmin_token = request.headers.get("X-DbAdmin-Token", "")
+        if dbadmin_token:
+            try:
+                from apps.common.monitor.db_admin_actions import _dbadmin_validate
+                if await _dbadmin_validate(dbadmin_token) is not None:
+                    return   # db-admin token 有效，放行（仅限非高危路径）
+            except Exception:
+                pass
+
+    raise HTTPException(status_code=401, detail="unauthorized")
+
+
+router = APIRouter(prefix="/monitor/api", tags=["monitor"], dependencies=[Depends(_dbadmin_auth_dependency)])
 
 
 @router.get("/health", response_model=HealthStatus)
@@ -185,21 +259,15 @@ async def trigger_scheduler_job(job_id: str, request: Request):
     1. job_id 路径参数白名单校验（防注入）
     2. job 存在
     3. 该任务注册时 allow_manual_trigger=True
-    4. 已配置 ADMIN_PASSWORD（未配置则全局禁用）
-    5. 鉴权：X-Om-Token 有效 或 请求体带正确 ADMIN_PASSWORD（复用 restart 同款失败锁定）
-    6. 防重复排队：任务已到点但尚未被调度器取走（next_run_time <= now）返回 409；
+    4. 鉴权：由全局依赖 _dbadmin_auth_dependency 保证（POST 无有效 X-DbAdmin-Token
+       到不了路由）；早期路由内的 OM 明文密码/X-Om-Token 兜底在全局依赖下已是
+       死代码，已移除
+    5. 防重复排队：任务已到点但尚未被调度器取走（next_run_time <= now）返回 409 ；
        真正的重入保护由 job 的 max_instances=1 兜底
     """
     # 1) 路径参数白名单（job_id 形如 apps_common_monitor_tasks_xxx / project_files.WXZJJX.client_xxx，含模块路径点号）
     if not re.match(r"^[A-Za-z0-9_.\-]+$", job_id):
         return JSONResponse(status_code=400, content={"success": False, "error": "invalid_job_id"})
-
-    client_ip = request.client.host if request.client else "unknown"
-    now = time.time()
-
-    # 失败锁定（复用 restart 同款）
-    if _is_fail_blocked(client_ip):
-        return JSONResponse(status_code=429, content={"success": False, "error": "too_many_attempts"})
 
     from apps.data_opt.utils.scheduler import scheduler_manager
 
@@ -214,24 +282,17 @@ async def trigger_scheduler_job(job_id: str, request: Request):
     if not scheduler_manager._job_allow_manual.get(job_id, True):
         return JSONResponse(status_code=403, content={"success": False, "error": "manual_trigger_not_allowed"})
 
-    # 4) 已配置 ADMIN_PASSWORD
-    admin_pwd = _get_admin_password()
-    if not admin_pwd:
-        return JSONResponse(status_code=403, content={"success": False, "error": "auth_not_enabled"})
+    # 4) 鉴权已由全局依赖完成（含每小时吊销回查），审计用用户名从 session 反查
+    dbadmin_user = "?"
+    try:
+        from apps.common.monitor.db_admin_actions import _DBADMIN_SESSIONS
+        sess = _DBADMIN_SESSIONS.get(request.headers.get("X-DbAdmin-Token", ""))
+        if sess:
+            dbadmin_user = sess["user"]
+    except Exception:
+        pass
 
-    # 5) 鉴权：token 桥接 或 明文密码
-    if not _om_verify_token(request):
-        try:
-            body = await request.json()
-            password = body.get("password", "")
-        except Exception:
-            password = ""
-        if not hmac.compare_digest(password.encode("utf-8"), admin_pwd.encode("utf-8")):
-            _record_fail(client_ip, now)
-            return JSONResponse(status_code=401, content={"success": False, "error": "wrong_password"})
-    _reset_fail(client_ip)
-
-    # 6) 防重复排队：next_run_time <= now 说明任务已到点（或被上次手动触发置为当前时刻），
+    # 5) 防重复排队：next_run_time <= now 说明任务已到点（或被上次手动触发置为当前时刻），
     #    但尚未被调度器取走；此窗口内连续点击/并发请求一律拒绝，避免同一 job 重复入队。
     #    注意：任务执行期间 cron 会把 next_run_time 推进到下一个计划点（未来），
     #    故本判断无法识别"正在执行"；真正防重入依赖 job 的 max_instances=1（重复触发会被 APScheduler 跳过）。
@@ -241,7 +302,7 @@ async def trigger_scheduler_job(job_id: str, request: Request):
 
     # 触发：把 next_run_time 提前到当前时刻，APScheduler 下一个周期立即执行
     job.modify(next_run_time=now_dt)
-    logger.warning("定时任务手动触发", job_id, "管理员触发，已加入执行队列")
+    logger.warning("定时任务手动触发", job_id, f"db-admin 用户 {dbadmin_user} 触发，已加入执行队列")
 
     return JSONResponse(
         status_code=202,

@@ -212,26 +212,49 @@
         .msg-warn { background: #fef3c7; color: #92400e; }
         .msg-error { background: #fee2e2; color: #991b1b; }
 
-        /* 登录遮罩 */
+        /* 登录遮罩（与 om.html 同款暗色主题，背景不透明保证干净） */
         .auth-overlay {
-            position: fixed; inset: 0; background: rgba(11, 18, 32, 0.7);
-            display: flex; align-items: center; justify-content: center; z-index: 1000;
+            position: fixed; inset: 0; background: #282c34;
+            display: flex; align-items: center; justify-content: center; z-index: 10000;
         }
+        /* 未登录时隐藏整个容器，避免闪烁透底 */
+        body.logging-in .container { display: none; }
         .auth-box {
-            background: #fff; padding: 32px; border-radius: 10px;
-            width: 340px; text-align: center;
+            background: #282c34; border: 1px solid #3e4451; border-radius: 10px;
+            padding: 36px 40px; width: 380px; max-width: 90vw;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.5);
         }
-        .auth-title { font-size: 20px; font-weight: 600; margin-bottom: 4px; }
-        .auth-subtitle { font-size: 13px; color: #6b7280; margin-bottom: 20px; }
+        .auth-title { font-size: 18px; font-weight: 600; color: #abb2bf; margin-bottom: 8px; text-align: center; }
+        .auth-subtitle { font-size: 12px; color: #5c6370; margin-bottom: 24px; text-align: center; }
         .auth-input {
-            width: 100%; padding: 10px 12px; border: 1px solid #d1d5db;
-            border-radius: 6px; font-size: 14px; margin-bottom: 12px;
+            width: 100%; padding: 10px 14px; border: 1px solid #3e4451; border-radius: 6px;
+            background: #21252b; color: #abb2bf; font-size: 14px;
+            box-sizing: border-box; margin-bottom: 12px;
         }
+        .auth-input:focus { outline: none; border-color: #61afef; }
         .auth-btn {
-            width: 100%; padding: 10px; background: #2563eb; color: #fff;
-            border: none; border-radius: 6px; font-size: 14px; cursor: pointer;
+            width: 100%; padding: 10px; border: none; border-radius: 6px;
+            background: #61afef; color: #282c34; font-size: 14px; font-weight: 600;
+            cursor: pointer; margin-top: 8px;
         }
-        .auth-error { color: #dc2626; font-size: 12px; margin-top: 8px; min-height: 16px; }
+        .auth-btn:hover { background: #82c8ff; }
+        .auth-error { color: #e06c75; font-size: 12px; text-align: center; margin-top: 10px; min-height: 16px; }
+
+        /* db-admin 登录状态 badge（导航栏） */
+        .dbadmin-user-badge {
+            font-size: 12px; color: #67e8f9; font-family: monospace;
+            background: rgba(103,232,249,0.12); padding: 3px 10px; border-radius: 4px;
+            margin-right: 8px; font-weight: 600; align-items: center;
+        }
+        .dbadmin-token-days {
+            margin-left: 6px; color: #98c379;
+        }
+        .dbadmin-logout-btn {
+            margin-left: 8px; padding: 1px 6px; border: none; border-radius: 3px;
+            background: rgba(224,108,117,0.2); color: #e06c75; font-size: 12px;
+            cursor: pointer; font-family: monospace;
+        }
+        .dbadmin-logout-btn:hover { background: rgba(224,108,117,0.4); }
     </style>
 </head>
 <body>
@@ -239,8 +262,9 @@
     <div class="auth-overlay" id="auth-overlay" style="display:none;">
         <div class="auth-box">
             <div class="auth-title">🗃 主账套数据管理</div>
-            <div class="auth-subtitle">请输入运维密码（与 OM 运维页相同）</div>
-            <input type="password" class="auth-input" id="auth-password" placeholder="运维密码" onkeydown="if(event.key==='Enter')doLogin()">
+            <div class="auth-subtitle">请输入 MyAPS 账号密码</div>
+            <input type="text" class="auth-input" id="auth-username" placeholder="用户名" autocomplete="username">
+            <input type="password" class="auth-input" id="auth-password" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
             <button class="auth-btn" onclick="doLogin()">登 录</button>
             <div class="auth-error" id="auth-error"></div>
         </div>
@@ -255,6 +279,12 @@
                 <div id="table-list">加载中…</div>
             </div>
             <div style="display:flex; gap:16px; align-items:center; flex-shrink:0;">
+                <!-- db-admin 登录状态（仅登录后显示） -->
+                <span id="dbadmin-user-badge" class="dbadmin-user-badge" style="display:none;" title="db-admin 已登录（t_user 账号）">
+                    👤 <span id="dbadmin-username">--</span>
+                    <span id="dbadmin-token-days" class="dbadmin-token-days">--</span>
+                    <button id="dbadmin-logout-btn" class="dbadmin-logout-btn" onclick="dbAdminLogout()" title="登出">⏻</button>
+                </span>
                 <span class="meta" id="main-db-badge">账套：检测中…</span>
                 <a href="/monitor">← 返回监控首页</a>
             </div>
@@ -309,8 +339,8 @@
     </div>
 
     <script>var API_BASE = '/monitor/api';</script>
-    <script src="/static/monitor/js/om-auth.js"></script>
+    <script src="/static/monitor/js/dbadmin-auth.js?v=20270102-2"></script>
     <script src="/static/monitor/lib/tabulator.min.js"></script>
-    <script src="/static/monitor/js/db-admin.js?v=20270102-15"></script>
+    <script src="/static/monitor/js/db-admin.js?v=20270102-18"></script>
 </body>
 </html>

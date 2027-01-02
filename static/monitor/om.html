@@ -107,11 +107,13 @@
         }
         .header-info .btn-primary:hover { background: #059669; }
 
-        /* ---------- 登录遮罩 ---------- */
+        /* ---------- 登录遮罩（背景不透明，保证干净） ---------- */
         .auth-overlay {
-            position: fixed; inset: 0; background: rgba(15,23,42,0.85);
+            position: fixed; inset: 0; background: #282c34;
             display: flex; align-items: center; justify-content: center; z-index: 10000;
         }
+        /* 未登录时隐藏整个容器，避免闪烁透底 */
+        body.logging-in .container { display: none; }
         .auth-box {
             background: #282c34; border: 1px solid #3e4451; border-radius: 10px;
             padding: 36px 40px; width: 380px; max-width: 90vw;
@@ -696,6 +698,7 @@
         }
 
         function showAuthOverlay() {
+            document.body.classList.add('logging-in');   // 隐藏主内容，背景干净
             document.getElementById('auth-overlay').style.display = 'flex';
             document.getElementById('auth-password').value = '';
             document.getElementById('auth-error').textContent = '';
@@ -703,6 +706,7 @@
         }
 
         function hideAuthOverlay() {
+            document.body.classList.remove('logging-in');
             document.getElementById('auth-overlay').style.display = 'none';
         }
 
