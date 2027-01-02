@@ -820,13 +820,35 @@ SupplyAdmin.append_action({
     "for_query": ["zest_query_x"],        # 必填，引用已存在的 query id
     "set": {"Status": "CRE"},             # 列名必须在 ORM 字段内且非审计列；DELETE 时不配 set
 })
+
+# 行内 action（row_only=True 时不显示顶部批量按钮，只在每行末尾「操作」列显示）
+SupplyAdmin.append_action({
+    "id": "zest_reset_single",
+    "label": "单行还原",
+    "for_query": ["zest_query_x"],
+    "row_only": True,                      # 行内按钮模式
+    "row_when": [[("Status", "=", "CRE")]],  # 三层结构：外层 OR，中层 AND，内层 tuple；不满足条件的行按钮置灰禁用（仍显示）
+    "set": {"Status": "CRE"},
+})
 ```
+
+**row_only / row_when（可选）**：
+- `row_only: True`：该 action 不在顶部批量按钮区出现，改为在每行末尾「操作」列渲染行内按钮，点击只对当前行生效（复用 dry-run 模态框）；row_only 的 action 不允许带 `required` 参数（行内执行无参数表单，运行期必然 400，启动校验直接拦截）
+- `row_when`：三层条件结构 `[[(col, op, val), ...], ...]`，**纯前端显示逻辑，不进 SQL、不参与后端过滤**
+  - 外层 list：多个条件组之间 OR（任一组满足即按钮可用）
+  - 中层 list：组内多个条件之间 AND（全部满足）
+  - 内层 tuple：原子条件 `(列名, 运算符, 值)`
+  - 运算符支持：`=`、`!=`、`>`、`>=`、`<`、`<=`、`in`、`like`（后端 `_ALLOWED_ROW_OPS` 白名单，写错直接拒启动；前端对未知运算符 fail-closed 禁用按钮）
+  - `>`、`>=`、`<`、`<=` 按 `Number` 比较，非数值（如日期字符串）NaN 恒 false，**不适用于日期条件**（用 `=`/`in`/`like`）
+  - 列名必须在该表 ORM 字段内**且在 `for_query` 引用的每个 query 的显示列内**（行数据只有显示列，越界列前端拿空值误判，启动校验拦截）
+  - 不配置 = 所有行按钮均可用；不满足条件的行按钮**显示但禁用**（置灰，非隐藏）
 
 **防呆（基类方法内置，append 当下 fail-fast）**：
 - query/action 的 `id` 必填，且不可与已有项冲突（撞了直接 ValueError 拒启动）
 - action 的 `for_query` 必填且引用的 query 必须已存在
 - query 显示列必须覆盖该表全部业务键（与启动校验同一套 `_validate_one_admin`）
 - action 不能「既无 `set`/`do` 也无 `before`/`after` 钩子」——否则执行个寂寞（校验在 `_validate_one_admin`，启动与 append 同一套规则）
+- `row_when` 结构/运算符白名单/列名（ORM 字段 + for_query 显示列）与 `row_only`+required 参数冲突，均在 `_validate_one_admin` 启动/append fail-fast
 
 **action 钩子（before/after，可选）**：action 配置可带 `before: async fn(ctx)` / `after: async fn(ctx, result)`，`ctx` 为 `ActionContext`（含 `conn / action_id / table_name / keys / apply_values（set 值清单）/ params / admin_cls`）。
 

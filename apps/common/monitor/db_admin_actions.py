@@ -51,8 +51,10 @@ _ALLOWED_QUERY_KEYS = {
 }
 _ALLOWED_ACTION_KEYS = {
     "id", "label", "description", "style", "icon", "params",
-    "for_query", "set", "do", "before", "after",
+    "for_query", "set", "do", "before", "after", "row_only", "row_when",
 }
+# row_when 原子条件运算符白名单（与前端 matchRowWhen 的 switch 分支同口径，新增需两端同步）
+_ALLOWED_ROW_OPS = {"=", "!=", ">", ">=", "<", "<=", "in", "like"}
 # 审计列（sys_user/sys_date/sys_stamp 等）由业务链路/数据库自行维护，db-admin 的 set 不得包含也不自动追加
 
 
@@ -436,6 +438,55 @@ def _validate_one_admin(cls: Type[TableBaseAdmin]):
                 f"[db-admin] 表 {table_name} 动作 {a['id']} 既无 set/do 也无 before/after 钩子，"
                 f"至少要提供其一"
             )
+        # ---- row_only / row_when（行内 action）校验 ----
+        if "row_only" in a and not isinstance(a["row_only"], bool):
+            raise ValueError(f"[db-admin] 表 {table_name} 动作 {a['id']} 的 row_only 必须是 bool")
+        # 行内执行路径没有参数表单，required 参数运行期必然 400，属配置错误，启动就拦
+        if a.get("row_only"):
+            for spec in a.get("params", []):
+                if spec.get("required"):
+                    raise ValueError(
+                        f"[db-admin] 表 {table_name} 动作 {a['id']} 配了 row_only，"
+                        f"行内执行无参数表单，不能有 required 参数：{spec.get('name')}"
+                    )
+        if a.get("row_when") is not None:
+            rw = a["row_when"]
+            if not isinstance(rw, (list, tuple)) or not rw:
+                raise ValueError(
+                    f"[db-admin] 表 {table_name} 动作 {a['id']} 的 row_when 必须是非空条件组列表（外层 OR）"
+                )
+            for group in rw:
+                if not isinstance(group, (list, tuple)) or not group:
+                    raise ValueError(
+                        f"[db-admin] 表 {table_name} 动作 {a['id']} 的 row_when 每个条件组必须是非空列表（组内 AND）"
+                    )
+                for cond in group:
+                    if not isinstance(cond, (list, tuple)) or len(cond) != 3:
+                        raise ValueError(
+                            f"[db-admin] 表 {table_name} 动作 {a['id']} 的 row_when 原子条件必须是 3 元组 (col, op, val)，当前：{cond!r}"
+                        )
+                    col, op = cond[0], cond[1]
+                    if op not in _ALLOWED_ROW_OPS:
+                        raise ValueError(
+                            f"[db-admin] 表 {table_name} 动作 {a['id']} 的 row_when 非法运算符：{op!r}，"
+                            f"允许 {sorted(_ALLOWED_ROW_OPS)}"
+                        )
+                    if not isinstance(col, str) or not _IDENT_RE.match(col):
+                        raise ValueError(
+                            f"[db-admin] 表 {table_name} 动作 {a['id']} 的 row_when 非法列名：{col!r}"
+                        )
+                    if col not in field_map:
+                        raise ValueError(
+                            f"[db-admin] 表 {table_name} 动作 {a['id']} 的 row_when 列 {col} 不在该表 ORM 字段内，疑似拼错"
+                        )
+                    # row_when 在前端对行数据求值，行里只有该 query 的显示列；列不在显示列内会静默拿空值误判
+                    for qid in fq:
+                        q_cfg = next(q for q in cls.query if q["id"] == qid)
+                        if col not in cls.resolve_columns(q_cfg):
+                            raise ValueError(
+                                f"[db-admin] 表 {table_name} 动作 {a['id']} 的 row_when 列 {col} "
+                                f"不在 query {qid} 的显示列内，前端求值恒空会误判按钮可用性"
+                            )
     for q in cls.query:
         # 未知 key 白名单校验
         stray = set(q.keys()) - _ALLOWED_QUERY_KEYS
@@ -641,6 +692,9 @@ async def list_actions(request: Request):
             if a["kind"] == "batch_update":
                 item["for_query"] = a["for_query"]
                 item["do"] = a.get("do", "UPDATE")
+                item["row_only"] = bool(a.get("row_only", False))
+                if a.get("row_when"):
+                    item["row_when"] = a["row_when"]
             # query 类动作下发可过滤字段清单（前端本地 filter-bar，不重新查库）
             if a["kind"] == "query":
                 item["filterable"] = a.get("filterable", [])

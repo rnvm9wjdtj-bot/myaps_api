@@ -24,6 +24,33 @@ function rowKey(actionId, row) {
     return JSON.stringify(keys.map(function (k) { return row[k]; }));
 }
 
+// row_when 三层结构：groups = [group, ...]，group = [condition, ...]，condition = [col, op, val]
+// 语义：group 间 OR（任一组满足即可），group 内 AND（全部满足）
+// op 支持：=、!=、>、>=、<、<=、in、like（后端启动校验同口径白名单）
+// 注意：> >= < <= 按 Number 比较，非数值（如日期串）NaN 恒 false，不适用于日期条件
+function matchRowWhen(row, groups) {
+    if (!groups || !groups.length) return true;
+    return groups.some(function (conditions) {
+        if (!conditions || !conditions.length) return false;
+        return conditions.every(function (c) {
+            var col = c[0], op = c[1], val = c[2];
+            var v = row[col];
+            if (v === undefined || v === null) v = '';
+            switch (op) {
+                case '=':  return String(v) == String(val);
+                case '!=': return String(v) != String(val);
+                case '>':  return Number(v) > Number(val);
+                case '>=': return Number(v) >= Number(val);
+                case '<':  return Number(v) < Number(val);
+                case '<=': return Number(v) <= Number(val);
+                case 'in': return Array.isArray(val) ? val.indexOf(v) >= 0 : false;
+                case 'like': return String(v).indexOf(String(val)) >= 0;
+                default: return false;  // fail-closed：row_when 是限制性条件，未知运算符不得静默放行（后端已拦，此为纵深）
+            }
+        });
+    });
+}
+
 // 勾选/取消勾选单行
 function toggleQueryRowSelect(actionId, key, checked) {
     if (!actionId || !key) return;
@@ -325,7 +352,8 @@ function renderQueryTabActions(queryActionId, tableName) {
 
     var actions = allActions.filter(function (a) {
         return a.table === tableName && a.kind === 'batch_update' &&
-               a.for_query && a.for_query.indexOf(queryActionId) >= 0;
+               a.for_query && a.for_query.indexOf(queryActionId) >= 0 &&
+               !a.row_only;   // row_only 的 action 只在行内显示，不在顶部批量按钮区出现
     });
 
     // 创建按钮容器（插在 tab 按钮后面，初始折叠）
@@ -571,13 +599,84 @@ function renderQueryPane(actionId, data) {
             return { title: titleHtml, field: name, hozAlign: 'center', headerHozAlign: 'center', maxWidth: 400, formatter: 'plaintext', variableHeight: true, cellClick: function () {} };
         }).filter(Boolean));
 
+        // 末尾追加「操作」列：当前 query 关联的 row_only action 作为行内按钮，点击只对当前行生效
+        // 表名从 query 配置自身取（非全局 currentBrowseTable），kind 口径与顶部批量区一致
+        var qCfg = null;
+        for (var qi = 0; qi < allActions.length; qi++) {
+            if (allActions[qi].id === actionId) { qCfg = allActions[qi]; break; }
+        }
+        var rowActions = allActions.filter(function (a) {
+            return qCfg && a.table === qCfg.table && a.kind === 'batch_update' &&
+                   a.for_query && a.for_query.indexOf(actionId) >= 0 &&
+                   a.row_only;   // 仅 row_only 的 action 在行内显示
+        });
+        if (rowActions.length > 0) {
+            // 弹性占位列：吸收 fitDataStretch 的剩余空间，让操作列紧贴最右侧
+            columns.push({
+                title: '', field: '_row_spacer',
+                widthGrow: 1, width: 200,   // 给足够大的初始宽度，避免 Tabulator 计算异常
+                headerSort: false, sorter: false, resizable: false,
+                cssClass: 'border-0',
+            });
+            // 根据按钮内容动态计算列宽
+            var actionColWidth = rowActions.reduce(function (sum, a) {
+                var label = a.label || a.id;
+                var textW = label.length * 13 + 24;
+                return sum + textW;
+            }, 0) + 20;
+            columns.push({
+                title: '<div style="font-weight:600;">操作</div>',
+                field: '_row_actions',
+                hozAlign: 'center',
+                headerHozAlign: 'center',
+                width: actionColWidth,
+                maxWidth: actionColWidth,
+                widthGrow: 0,
+                sorter: false,
+                headerSort: false,
+                frozen: true,
+                formatter: function (cell) {
+                    var row = cell.getRow().getData();
+                    var rk = rowKey(actionId, row);
+                    return rowActions.map(function (a) {
+                        // row_when 逐行判断：不满足条件的行按钮显示但禁用
+                        var enabled = !a.row_when || matchRowWhen(row, a.row_when);
+                        var style = enabled ? (a.style || 'btn-primary') : 'btn-secondary';
+                        if (a.do === 'DELETE' && enabled) style = 'btn-danger';
+                        var icon = a.icon || '⚡';
+                        var label = a.label || a.id;
+                        var disabledAttr = enabled ? '' : 'disabled';
+                        var disabledStyle = enabled ? '' : 'opacity:0.5; cursor:not-allowed;';
+                        return '<button class="btn btn-sm ' + escHtml(style) + ' row-action-btn" ' +
+                               'style="white-space:nowrap; font-size:11px; padding:3px 10px; margin:0 3px; display:inline-flex; align-items:center; gap:4px;' + disabledStyle + '" ' +
+                               disabledAttr + ' ' +
+                               'data-action-id="' + escHtml(a.id) + '" ' +
+                               'data-row-key="' + escHtml(rk) + '" ' +
+                               'title="' + escHtml(a.description || label) + '">' +
+                               '<span style="font-size:12px;">' + escHtml(icon) + '</span>' +
+                               '<span>' + escHtml(label) + '</span>' +
+                               '</button>';
+                    }).join('');
+                },
+                cellClick: function (e, cell) { e.stopPropagation(); },
+            });
+        }
+
         if (!tableBox._rowSelectBound) {
             tableBox._rowSelectBound = true;
             tableBox.addEventListener('click', function (e) {
-                var cb = e.target;
-                if (!cb || !cb.classList || !cb.classList.contains('query-row-checkbox')) return;
-                e.stopPropagation();
-                toggleQueryRowSelect(actionId, cb.dataset.rowKey, cb.checked);
+                // 用 closest 向上找：行内按钮内含 icon/label 两个 span，点文字时 e.target 是子元素而非 button
+                var cb = e.target.closest ? e.target.closest('.query-row-checkbox') : null;
+                if (cb) {
+                    e.stopPropagation();
+                    toggleQueryRowSelect(actionId, cb.dataset.rowKey, cb.checked);
+                    return;
+                }
+                var btn = e.target.closest ? e.target.closest('.row-action-btn') : null;
+                if (btn && !btn.disabled) {
+                    e.stopPropagation();
+                    runRowAction(btn.dataset.actionId, btn.dataset.rowKey);
+                }
             });
         }
 
@@ -676,6 +775,44 @@ function openActionPanel(action) {
     var btnRun = document.getElementById('btn-run');
     btnRun.className = 'btn btn-danger';
     // DELETE 类动作按钮文案专属化，避免与普通更新混淆
+    btnRun.textContent = action.do === 'DELETE' ? '⚠ 确认删除' : '⚠ 确认写入';
+    btnRun.onclick = function () { runAction(true); };
+    runAction(false);  // 自动 dry-run
+}
+
+// ===== 行内按钮执行：只对当前行生效，复用 dry-run 模态框 =====
+function runRowAction(actionId, rowKeyStr) {
+    // 找到 action 配置
+    var action = null;
+    for (var i = 0; i < allActions.length; i++) {
+        if (allActions[i].id === actionId) { action = allActions[i]; break; }
+    }
+    if (!action) { alert('未找到动作配置: ' + actionId); return; }
+
+    // 从 rowKey 反解单个 key
+    var bkList = tableBusinessKeys[action.table];
+    if (!bkList || !bkList.length) {
+        alert('表 ' + action.table + ' 未配置业务键，无法按行定位写入');
+        return;
+    }
+    var vals = JSON.parse(rowKeyStr);
+    var kv = {};
+    bkList.forEach(function (col, idx) { kv[col] = vals[idx]; });
+
+    // 直接打开模态框，pendingKeys 设为单行
+    currentAction = action;
+    pendingKeys = [kv];
+    var panel = document.getElementById('action-modal-overlay');
+    panel.style.display = 'flex';
+
+    document.getElementById('action-title').textContent = action.label;
+    document.getElementById('action-desc').textContent = action.description;
+
+    // 清空参数表单（行内执行不显示 params 输入）
+    document.getElementById('param-form').innerHTML = '';
+
+    var btnRun = document.getElementById('btn-run');
+    btnRun.className = 'btn btn-danger';
     btnRun.textContent = action.do === 'DELETE' ? '⚠ 确认删除' : '⚠ 确认写入';
     btnRun.onclick = function () { runAction(true); };
     runAction(false);  // 自动 dry-run

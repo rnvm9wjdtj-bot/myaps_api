@@ -65,15 +65,16 @@ SupplyAdmin.append_query({
 SupplyAdmin.append_action({
     "id": "zest_test_reset_a2e",
     "label": "ZEST测试置A2E",
-    "description": "【ZEST租户测试】把勾选行 Status 置为 A2E，验证 append_action",
+    "description": "【ZEST租户测试】行内按钮，仅 Status=CRE 的行显示，验证 row_when",
     "params": [],
     "for_query": ["zest_test_query"],
+    "row_only": True,
+    "row_when": [[("Status", "=", "CRE")]],   # 三层结构：外层 OR，中层 AND，内层元组；Status=CRE 才显示
     "set": {
         "Status": "A2E",
-        # 审计列（Sys_Date 等）由业务链路/数据库维护，db-admin 不写
     },
-    "icon": "🔧",          # 自定义图标（默认 ⚡）
-    "style": "btn-warning",  # 自定义按钮颜色 bootstrap 类（默认 btn-primary）
+    "icon": "🔧",
+    "style": "btn-warning",
 })
 
 
