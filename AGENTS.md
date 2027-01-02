@@ -812,6 +812,8 @@ class SupplyAdmin(TableBaseAdmin):
 - **监控写操作全局依赖**：`routers.py` 的 `monitor` router 挂了 `Depends(_dbadmin_auth_dependency)`——`/monitor/api/*` 的 **POST/PUT/DELETE 要求鉴权**（登录入口/健康探针在 `_DBADMIN_AUTH_EXEMPT_PATHS` 放行）；**只读 GET 放行匿名**（监控面板常开展示）。
 - **分区鉴权（双向隔离）**：写操作按路径分区——`_OM_HIGH_RISK_PREFIXES`（`/deploy/*`、`/restart`、`/config-files/*`）**只认 `X-Om-Token`**，拒绝 `X-DbAdmin-Token`（防止 t_user 账号调部署/重启/改 .env）；其他写路径（清告警/清事件/触发定时任务等）两种 token 都认（兼容）。即：OM 密码碰不了主账套数据，t_user 账号碰不了部署/重启。
 - **前端共享模块**：`static/monitor/js/dbadmin-auth.js` 提供 `DbAdminAuth.fetch()/login()/showLogin()/doLogin()`，index.html 与 db-admin.html 共用；token 存 localStorage（key: `dbadmin_token`），TTL 15 天；导航栏显示 `👤 用户名 · 剩 N 天 ⏻`。
+- **MDS 页面鉴权**：`staging_routers.py` 在导入期给 `rt` 追加全局依赖 `Depends(_mds_auth_dependency)`（`rt.dependencies.append`，必须在路由创建循环之前执行；装饰时快照继承，之后 include 的子 router 也覆盖）。`/api/mds/*` 页面操作要求 `X-DbAdmin-Token`；豁免仅限外部推送形态（POST 单段路径且精确命中 `STAGING_TABLE_CONFIG` key）；鉴权失败落审计 `mds_auth_failed`。
+- **MDS 迁移分区（一次性 OM 凭证）**：迁移执行类路径（`/migrate/check-permission|diff|execute`，`_MDS_OM_ONLY_PATH_SUFFIXES`）只认 `X-Om-Token`（复用 monitor 双钥匙分区口径，DDL 高危同级），db-admin token 不放行；`drift-status`/`versions` 只读提示通道走 db-admin token。前端经共享桥 `static/mds/js/mds-fetch-bridge.js` 注入：OM token 只存内存变量（页面刷新即失效、口令与 token 均不落 storage），401 即作废下次操作重新弹窗输入口令。
 - **多 worker 约束**：session 是单进程内存 dict，`GUNICORN_WORKERS` 必须保持 1；横向扩展前需把 session 迁 Redis。
 
 ### 租户运行时扩展（client.py 猴子补丁）

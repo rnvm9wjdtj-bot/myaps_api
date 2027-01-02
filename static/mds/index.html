@@ -17,6 +17,42 @@
             min-height: 100vh;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Courier New", monospace;
         }
+        /* 未登录时隐藏主内容，只显示登录框 */
+        body.logging-in .container { display: none; }
+        /* 登录遮罩（与 db-admin.html 同款暗色主题） */
+        .mds-auth-overlay {
+            position: fixed; inset: 0; background: #282c34; z-index: 9999;
+            display: flex; align-items: center; justify-content: center;
+        }
+        .mds-auth-box {
+            background: #282c34; border: 1px solid #3e4451; border-radius: 10px;
+            padding: 32px; width: 340px; text-align: center;
+        }
+        .mds-auth-title { font-size: 20px; font-weight: 600; margin-bottom: 4px; color: #abb2bf; }
+        .mds-auth-subtitle { font-size: 13px; color: #5c6370; margin-bottom: 20px; }
+        .mds-auth-input {
+            width: 100%; padding: 10px 12px; border: 1px solid #3e4451;
+            border-radius: 6px; font-size: 14px; margin-bottom: 12px;
+            background: #21252b; color: #abb2bf;
+        }
+        .mds-auth-input:focus { outline: none; border-color: #61afef; }
+        .mds-auth-btn {
+            width: 100%; padding: 10px; background: #61afef; color: #282c34;
+            border: none; border-radius: 6px; font-size: 14px; cursor: pointer;
+            font-weight: 600;
+        }
+        .mds-auth-error { color: #e06c75; font-size: 12px; margin-top: 8px; min-height: 16px; }
+        /* 用户 badge */
+        .mds-user-badge {
+            display: inline-flex; align-items: center; gap: 4px;
+            padding: 4px 12px; border-radius: 20px;
+            background: rgba(255,255,255,0.2); color: #fff; font-size: 12px;
+        }
+        .mds-logout-btn {
+            background: none; border: none; color: #fff; cursor: pointer;
+            font-size: 14px; padding: 2px 4px; opacity: 0.8;
+        }
+        .mds-logout-btn:hover { opacity: 1; }
         .card-nav {
             background: white;
             border-radius: 16px;
@@ -115,7 +151,19 @@
         }
     </style>
 </head>
-<body>
+<body class="logging-in">
+    <!-- 登录遮罩 -->
+    <div class="mds-auth-overlay" id="auth-overlay">
+        <div class="mds-auth-box">
+            <div class="mds-auth-title">🗃 主数据清洗</div>
+            <div class="mds-auth-subtitle">请输入 MyAPS 账号密码</div>
+            <input type="text" class="mds-auth-input" id="auth-username" placeholder="用户名">
+            <input type="password" class="mds-auth-input" id="auth-password" placeholder="密码" onkeydown="if(event.key==='Enter')DbAdminAuth.doLogin()">
+            <button class="mds-auth-btn" onclick="DbAdminAuth.doLogin(function(){ location.reload(); })">登 录</button>
+            <div class="mds-auth-error" id="auth-error"></div>
+        </div>
+    </div>
+
     <div class="container py-5">
         <div class="text-center text-white mb-5">
             <h1 class="mb-2 font-monospace" data-i18n="mds.app.title">MasterDataStaging For MyAPS</h1>
@@ -127,6 +175,13 @@
                 <a href="/docs" class="header-link me-3">
                     <i class="bi bi-code-slash"></i> <span data-i18n="mds.app.apiDoc">API文档</span>
                 </a>
+                <a href="/monitor" class="header-link me-3">
+                    <i class="bi bi-speedometer2"></i> <span data-i18n="mds.app.monitor">监控</span>
+                </a>
+                <span class="mds-user-badge me-3" id="user-badge" style="display:none;">
+                    <span id="user-info"></span>
+                    <button class="mds-logout-btn" id="logout-btn" title="登出">⏻</button>
+                </span>
                 <select id="lang-selector" class="form-select form-select-sm" style="width: auto; background-color: rgba(255,255,255,0.9); border: none;">
                     <option value="zh-CN">🇨🇳 中文</option>
                     <option value="en-US">🇺🇸 English</option>
@@ -167,6 +222,8 @@
         var MODULES_CONFIG = {modules_config};
 
         async function loadStats() {
+            // 未登录不发请求：登录遮罩由 initAuth 负责，登录成功后 reload 会再走本函数
+            if (!DbAdminAuth.getToken()) return;
             try {
                 const controller = new AbortController();
                 const timeoutId = setTimeout(function() { controller.abort(); }, 5000);
@@ -386,14 +443,61 @@
         </div>
     </div>
 
+    <script src="/static/monitor/js/dbadmin-auth.js?v=20270102-1"></script>
+    <script src="/static/monitor/js/om-auth.js?v=20270102-1"></script>
+    <script src="/static/mds/js/mds-fetch-bridge.js?v=20270102-1"></script>
+    <script>
+
+        // 初始化：检查 token，决定显示登录框还是主内容
+        (function initAuth() {
+            var token = DbAdminAuth.getToken();
+            if (token) {
+                // 有 token：隐藏登录框，显示主内容 + 用户 badge
+                document.body.classList.remove('logging-in');
+                document.getElementById('auth-overlay').style.display = 'none';
+                updateUserBadge();
+            }
+            // 无 token：保持 logging-in，显示登录遮罩（body 初始 class 已是 logging-in）
+        })();
+
+        function updateUserBadge() {
+            var user = DbAdminAuth.getUser();
+            var badge = document.getElementById('user-badge');
+            var info = document.getElementById('user-info');
+            if (user) {
+                var daysLeft = Math.max(0, Math.ceil((DbAdminAuth.getExpiresAt() - Date.now() / 1000) / 86400));
+                info.textContent = '👤 ' + user + ' · 剩 ' + daysLeft + ' 天';
+                badge.style.display = 'inline-flex';
+            }
+        }
+
+        // 登出
+        document.getElementById('logout-btn').addEventListener('click', async function() {
+            if (!confirm('确认登出？')) return;
+            try {
+                await DbAdminAuth.fetch('/monitor/api/db-admin/auth/logout', { method: 'POST' });
+            } catch (e) {}
+            DbAdminAuth.clearToken();
+            location.reload();
+        });
+
+        // 旧版独立鉴权 loadStats 已删除：顶部原 loadStats 经全局 fetch 桥自动带 token
+    </script>
+
     <!-- i18n国际化支持 -->
     <script src="/static/lib/i18n/i18n.js"></script>
     <script src="/static/lib/i18n/zh-CN.js"></script>
     <script src="/static/lib/i18n/en-US.js"></script>
     <script src="/static/lib/i18n/de-DE.js"></script>
-    <script src="/static/mds/js/global-ops-controller.js"></script>
-    <script src="/static/mds/js/migrate-controller.js"></script>
+    <script src="/static/mds/js/global-ops-controller.js?v=20270102-1"></script>
+    <script src="/static/mds/js/migrate-controller.js?v=20270102-2"></script>
     <script>
+        // 全局 fetch 桥安装：置于所有控制器脚本之后——om-auth.js 与 migrate-controller.js
+        // 模块加载时各自捕获原生 window.fetch 快照（OM 握手/迁移请求不经桥），
+        // 安装必须晚于它们；页面数据请求均发生在 DOMContentLoaded 之后，此时桥已就绪。
+        // /api/mds 自动注 db-admin token，迁移执行路径挂一次性 OM token；本页 401 弹登录遮罩（不跳转）
+        MdsFetchBridge.install({});
+
         // 初始化i18n并设置语言
         document.addEventListener('DOMContentLoaded', function() {
             // 初始化i18n实例

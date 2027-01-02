@@ -709,6 +709,7 @@ window.__i18n_en_US__ = {
     'mds.app.title': 'MasterDataStaging For MyAPS',
     'mds.app.guide': 'User Guide',
     'mds.app.apiDoc': 'API Docs',
+    'mds.app.monitor': 'Monitor',
     
     // ============ Navigation ============
     'mds.nav.material': 'Material',

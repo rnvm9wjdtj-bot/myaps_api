@@ -17,9 +17,14 @@
     var TOKEN_KEY = 'om_token';
     var EXPIRES_KEY = 'om_expires';
 
-    // API_BASE 由各页面在引入本脚本前定义（monitor.js / om.html 均已定义）
+    // 原生 fetch 快照：本模块约定在页面全局 fetch 包装（如 MDS mds-fetch-bridge）
+    // 安装之前加载，此处捕获的是未包装版本，保证 challenge/login 握手不被包装误伤
+    var rawFetch = window.fetch.bind(window);
+
+    // API_BASE 由各页面在引入本脚本前定义（monitor.js / om.html 均已定义）；
+    // 未定义的页面（如 MDS）回退到 monitor API 根路径
     function apiBase() {
-        return (typeof API_BASE !== 'undefined') ? API_BASE : '';
+        return (typeof API_BASE !== 'undefined') ? API_BASE : '/monitor/api';
     }
 
     // ===== 纯 JS SHA-256 / HMAC-SHA256（从 om.html 复制，经测试兼容 HTTP/非 localhost） =====
@@ -128,13 +133,13 @@
             return { success: false, error: 'empty_password' };
         }
         try {
-            var chResp = await fetch(apiBase() + '/om/auth/challenge');
+            var chResp = await rawFetch(apiBase() + '/om/auth/challenge');
             var chData = await chResp.json();
             if (!chData.success) {
                 return { success: false, error: 'auth_not_enabled' };
             }
             var hmac = hmacSha256Hex(password, chData.nonce);
-            var loginResp = await fetch(apiBase() + '/om/auth/login', {
+            var loginResp = await rawFetch(apiBase() + '/om/auth/login', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ nonce: chData.nonce, hmac: hmac }),

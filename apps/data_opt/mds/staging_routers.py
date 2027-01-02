@@ -5,7 +5,7 @@
 import json
 from typing import List, Dict, Optional, Literal
 from datetime import datetime, timezone
-from fastapi import APIRouter, Query, Body, HTTPException, status, Request, UploadFile, File
+from fastapi import APIRouter, Query, Body, HTTPException, status, Request, UploadFile, File, Depends
 from tortoise.models import Q
 
 from ._base import StagingStatus, ManualRemoveMode, INTERNAL_FIELDS, EXCLUDE_FIELDS, TABLE_PROCESS_ORDER, convert_record_to_lowercase, generate_validation_rules_doc, get_field_map
@@ -41,6 +41,57 @@ MONITOR_STATUS_FIELDS = (
 MONITOR_TIME_FIELDS = ("last_created", "last_synced")
 
 rt = APIRouter(prefix="/mds", tags=["数据清洗"])
+
+
+# 数据库迁移执行类路径：只认一次性 OM 凭证（X-Om-Token），不接受 15 天长效的
+# db-admin token——DDL 属高危写操作，与 monitor /deploy /restart 同级分区口径
+_MDS_OM_ONLY_PATH_SUFFIXES = ("/migrate/check-permission", "/migrate/diff", "/migrate/execute")
+
+
+async def _mds_auth_dependency(request: Request):
+    """MDS 页面操作鉴权：X-DbAdmin-Token 与 monitor/db-admin 共用。
+
+    豁免：外部系统数据推送端点（POST /api/mds/{table_key}）不鉴权，
+    因为调用方是外部系统（ERP/APS），没有浏览器 token。
+
+    分区：数据库迁移执行类路径（check-permission/diff/execute）只认一次性
+    OM 凭证 X-Om-Token（与 monitor 双钥匙分区同口径，db-admin token 不放行）；
+    drift-status/versions 只读提示通道仍走 db-admin token。
+    """
+    path = request.url.path
+    method = request.method
+
+    # 豁免：外部数据推送（POST /api/mds/{table_key}，单段路径）
+    if method == "POST":
+        parts = [p for p in path.split("/") if p]
+        # /api/mds/material → parts = ['api', 'mds', 'material']
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "mds":
+            table_key = parts[2]
+            if table_key in STAGING_TABLE_CONFIG:
+                return  # 外部推送，放行
+
+    from apps.common.monitor.db_admin_actions import (
+        _dbadmin_validate, _dbadmin_client_ip,
+    )
+    from apps.common.monitor.routers import _om_verify_token, audit_write
+
+    if any(path.endswith(s) for s in _MDS_OM_ONLY_PATH_SUFFIXES):
+        user = "om" if _om_verify_token(request) else None
+    else:
+        token = request.headers.get("X-DbAdmin-Token", "")
+        user = await _dbadmin_validate(token) if token else None
+    if user is None:
+        # 与 db-admin 路由口径一致：鉴权失败落审计（audit 页签可查 mds_auth_failed）
+        try:
+            await audit_write("mds", method, path, 401, _dbadmin_client_ip(request),
+                              "mds_auth_failed", label="MDS鉴权失败")
+        except Exception:
+            pass  # 审计失败不改变拒绝结果
+        raise HTTPException(status_code=401, detail="unauthorized")
+    return user
+
+
+rt.dependencies.append(Depends(_mds_auth_dependency))
 
 
 def create_staging_endpoint(table_key: str, config: Dict):

@@ -251,6 +251,14 @@
     </div>
 
     <script src="/static/lib/bootstrap/bootstrap.bundle.min.js"></script>
+    <script src="/static/monitor/js/dbadmin-auth.js?v=20270102-1"></script>
+    <script src="/static/monitor/js/om-auth.js?v=20270102-1"></script>
+    <script src="/static/mds/js/mds-fetch-bridge.js?v=20270102-1"></script>
+    <script>
+        // 全局 fetch 桥：/api/mds 自动注 db-admin token，迁移执行路径挂一次性 OM token；
+        // 模块页 401 清 token 跳回 /mds 登录（与首页同款鉴权出口）
+        MdsFetchBridge.install({ redirectOnUnauthorized: true });
+    </script>
     <script>
         // 按模块路由命名窗口，确保首页卡片点击时能复用已打开的模块页
         var _route = location.pathname.replace(/^\/mds\/?/, '').replace(/\/.*$/, '');

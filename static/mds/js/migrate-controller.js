@@ -6,8 +6,14 @@
  * 1. 按钮默认隐藏且禁用
  * 2. 鼠标悬停右下角5秒后显示
  * 3. 点击前校验数据库权限
+ * 4. 迁移执行类接口（check-permission/diff/execute）需一次性 OM 口令鉴权：
+ *    token 只存 MdsFetchBridge 内存变量，页面刷新即失效，不落任何 storage；
+ *    每次面板操作前 ensureOmAuth() 按需弹窗输入口令换取
  */
 var MigrateController = (function() {
+    // 原生 fetch 快照：OM 握手类请求不经全局桥，避免被误注/误拦
+    var rawFetch = window.fetch.bind(window);
+
     var API = {
         checkPermission: '/api/mds/migrate/check-permission',
         diff: '/api/mds/migrate/diff',
@@ -120,9 +126,83 @@ var MigrateController = (function() {
         }
     }
 
+    /**
+     * 运维口令输入模态框（type=password 掩码输入，替代明文回显的 prompt）。
+     * 动态创建 DOM，无页面结构依赖；确认返回口令（可能为空串），取消返回 null。
+     */
+    function omPromptPassword() {
+        return new Promise(function (resolve) {
+            var ov = document.createElement('div');
+            ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:10000;display:flex;align-items:center;justify-content:center;';
+            ov.innerHTML =
+                '<div style="background:#282c34;border:1px solid #3e4451;border-radius:10px;padding:24px;width:320px;font-family:inherit;">' +
+                '<div style="font-size:15px;font-weight:600;color:#abb2bf;margin-bottom:4px;">🔐 运维口令验证</div>' +
+                '<div style="font-size:12px;color:#5c6370;margin-bottom:14px;">数据库迁移属高危操作，口令一次性使用，不会被保存</div>' +
+                '<input type="password" autocomplete="off" style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #3e4451;border-radius:6px;font-size:14px;margin-bottom:12px;background:#21252b;color:#abb2bf;">' +
+                '<div style="display:flex;gap:8px;">' +
+                '<button id="om-pwd-cancel" style="flex:1;padding:8px;background:#3e4451;color:#abb2bf;border:none;border-radius:6px;cursor:pointer;">取消</button>' +
+                '<button id="om-pwd-ok" style="flex:1;padding:8px;background:#61afef;color:#282c34;border:none;border-radius:6px;cursor:pointer;font-weight:600;">确 认</button>' +
+                '</div></div>';
+            document.body.appendChild(ov);
+            var input = ov.querySelector('input[type="password"]');
+            function done(val) {
+                document.removeEventListener('keydown', onKey, true);
+                ov.remove();
+                resolve(val);
+            }
+            function confirm() { done(input.value); }
+            function onKey(e) {
+                if (e.key === 'Enter') { e.preventDefault(); confirm(); }
+                else if (e.key === 'Escape') { e.preventDefault(); done(null); }
+            }
+            ov.querySelector('#om-pwd-ok').addEventListener('click', confirm);
+            ov.querySelector('#om-pwd-cancel').addEventListener('click', function () { done(null); });
+            document.addEventListener('keydown', onKey, true);
+            input.focus();
+        });
+    }
+
+    /**
+     * 确保持有有效的一次性 OM 凭证（迁移执行类接口只认 X-Om-Token）。
+     * 无凭证时弹窗输入 ADMIN_PASSWORD，经 OmAuth 握手后只存内存变量；
+     * 口令本身不存任何位置。窗口过期（401 om_unauthorized）后下次操作会重新弹窗。
+     */
+    async function ensureOmAuth() {
+        if (MdsFetchBridge.getOmToken()) return true;
+        var pwd = await omPromptPassword();
+        if (!pwd) return false;  // 取消（null）或空口令均视为放弃
+        var r = await MdsFetchBridge.omLogin(pwd);
+        pwd = null;
+        if (!r.success) {
+            var tips = { wrong_password: '口令错误', too_many_attempts: '失败次数过多，已临时锁定', invalid_or_expired_nonce: '验证过期，请重试', auth_not_enabled: '运维口令未启用', network_error: '网络错误' };
+            alert('OM 验证失败: ' + (tips[r.error] || r.error));
+            return false;
+        }
+        return true;
+    }
+
+    // 迁移执行类请求用原生 fetch + 手动注 X-Om-Token，
+    // 避免全局桥在 OM 过期时连带清掉 db-admin 登录态；
+    // 401 时一次性凭证立即作废，下次操作重新弹窗输入口令
+    async function omFetch(url, init) {
+        init = init || {};
+        var headers = new Headers(init.headers || {});
+        if (MdsFetchBridge.getOmToken()) headers.set('X-Om-Token', MdsFetchBridge.getOmToken());
+        init.headers = headers;
+        return rawFetch(url, init).then(function(resp) {
+            if (resp.status === 401) {
+                MdsFetchBridge.clearOmToken();
+                var e = new Error('OM 凭证已过期或失效，请重新输入口令');
+                e.code = 'om_unauthorized';
+                throw e;
+            }
+            return resp;
+        });
+    }
+
     async function checkPermission() {
         try {
-            var response = await fetch(API.checkPermission);
+            var response = await omFetch(API.checkPermission);
             var result = await response.json();
             
             if (result.success && result.data && result.data.has_permission) {
@@ -143,8 +223,10 @@ var MigrateController = (function() {
     }
 
     async function handleMigrateClick() {
+        // 一次性 OM 鉴权：每次进入迁移面板都要求有效 OM 凭证（刷新后需重新输入）
+        if (!await ensureOmAuth()) return;
+
         var permResult = await checkPermission();
-        
         if (!permResult.hasPermission) {
             return;
         }
@@ -155,7 +237,7 @@ var MigrateController = (function() {
         dom.migrateBtn.innerHTML = '<i class="bi bi-arrow-repeat spin-animation"></i>';
 
         try {
-            var response = await fetch(API.diff);
+            var response = await omFetch(API.diff);
             var result = await response.json();
 
             if (result.success && result.data) {
@@ -165,7 +247,7 @@ var MigrateController = (function() {
                 alert('差异检测失败: ' + (result.message || '未知错误'));
             }
         } catch (e) {
-            alert('请求失败: ' + e.message);
+            alert('请求失败: ' + (e.message || e));
         } finally {
             dom.migrateBtn.disabled = false;
             dom.migrateBtn.innerHTML = '<i class="bi bi-database-gear"></i>';
@@ -232,7 +314,12 @@ var MigrateController = (function() {
         updateProgress(10, '正在执行迁移...');
 
         try {
-            var response = await fetch(API.execute, {
+            // OM 窗口（20 分钟 TTL）可能在浏览 diff 期间过期，执行前再确认一次
+            if (!await ensureOmAuth()) {
+                progressModal.hide();
+                return;
+            }
+            var response = await omFetch(API.execute, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json'
@@ -258,7 +345,7 @@ var MigrateController = (function() {
             updateProgress(100, '迁移失败');
             setTimeout(function() {
                 progressModal.hide();
-                alert('迁移失败: ' + e.message);
+                alert('迁移失败: ' + (e.message || e));
             }, 500);
         }
     }
@@ -335,6 +422,8 @@ var MigrateController = (function() {
     }
 
     async function checkDriftBadge() {
+        // 未登录不发请求：徽标仅为提示通道，登录后 reload 会重新拉取
+        if (!DbAdminAuth.getToken()) return;
         try {
             var response = await fetch(API.driftStatus, {
                 method: 'GET',

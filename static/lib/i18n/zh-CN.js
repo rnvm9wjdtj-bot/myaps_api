@@ -710,6 +710,7 @@ window.__i18n_zh_CN__ = {
     'mds.app.title': 'MasterDataStaging For MyAPS',
     'mds.app.guide': '操作指引',
     'mds.app.apiDoc': 'API文档',
+    'mds.app.monitor': '监控',
     
     // ============ 导航菜单 ============
     'mds.nav.material': '物料',
