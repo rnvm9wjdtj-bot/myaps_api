@@ -83,7 +83,11 @@ class LogStreamService:
         self._add_log_handler()
         # 使用 print 避免递归调用 logging
         # print("[日志流] 服务已启动", flush=True)
-        sys.stdout.flush()
+        # 重启/后台运行时 stdout 管道可能已断开，flush 抛 BrokenPipeError 属无害噪声，静默吞掉
+        try:
+            sys.stdout.flush()
+        except (BrokenPipeError, ValueError, OSError):
+            pass
 
     async def stop(self):
         """停止日志流服务"""
