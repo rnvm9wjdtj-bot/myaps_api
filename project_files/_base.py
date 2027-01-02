@@ -200,7 +200,11 @@ def event_batch_handler(
                     content = f"开始【{actual_description}】"
                 
                 content += f"\n 🚩 在收到完成提示前请耐心等待\n ⚠️ 请勿进行其他操作"
-                await reminder.remind(content)
+                try:
+                    await reminder.remind(content)
+                except Exception as e:
+                    # 通知是附加信息，send 失败不得阻断业务执行（remind 重试耗尽会抛）
+                    CLIENT_LOGGER.warning(f"开始通知发送失败（不阻断业务）: {e}")
             
             # 6. 执行被装饰函数（带重试机制）
             retry_count = 0
@@ -289,7 +293,11 @@ def event_batch_handler(
                 if reminder is not None and reminder.email_to:
                     notification = _erp.format_notification(actual_description)
                     CLIENT_LOGGER.info(f"通知内容: {notification}")
-                    await reminder.remind(notification)
+                    try:
+                        await reminder.remind(notification)
+                    except Exception as e:
+                        # 同上：完成通知失败不能让已成功的业务在调用方误判为失败
+                        CLIENT_LOGGER.warning(f"完成通知发送失败（不阻断业务）: {e}")
                 
                 # 8. 执行 final_handler
                 if final_handler is not None:

@@ -34,9 +34,10 @@ class RemindType(Enum):
 class RemindManager:
     """提示发送器"""
     
-    def __init__(self, remind_cooldown: Optional[Dict[RemindType, int]] = {}, *args, **kwargs):
+    def __init__(self, remind_cooldown: Optional[Dict[RemindType, int]] = None, *args, **kwargs):
         self._remind_callbacks: Dict[RemindType, List[Callable]] = defaultdict(list)
-        self._last_remind_time: Dict[str, float] = {}    # 记录每种告警的最后发送时间
+        self._last_remind_time: Dict[str, float] = {}    # 记录每种告警的最后全成功投递时间
+        self._cb_done: Dict[str, set] = {}                # 逐回调投递状态（防部分失败后全部重发轰炸）
         # 初始化冷却时间字典
         self._remind_cooldown = {
             RemindType.REQUEST_SLOW.value: 7200,
@@ -68,10 +69,33 @@ class RemindManager:
             self._remind_callbacks[remind_type].append(reminder.remind)
     
 
+    @staticmethod
+    def _required_positional_count(sig: inspect.Signature) -> int:
+        """绑定方法上「不含 self」的必需位置参数个数（忽略 *args/**kwargs）。
+        用于区分 remind(type, content) vs remind(content) 两种契约。"""
+        n = 0
+        for p in sig.parameters.values():
+            if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD):
+                if p.default is p.empty:
+                    n += 1
+            else:
+                break  # 遇 *args / keyword_only 即停
+        return n
+
+    def _cooldown_sweep(self, current_time: float):
+        """机会性清理：字典超 512 条时删除已过期（> 2×cooldown）的条目。"""
+        if len(self._last_remind_time) <= 512:
+            return
+        max_ttl = max(self._remind_cooldown.values(), default=7200) * 2
+        stale = [k for k, t in self._last_remind_time.items() if current_time - t > max_ttl]
+        for k in stale:
+            del self._last_remind_time[k]
+            self._cb_done.pop(k, None)
+
     async def trigger_remind(self, remind_type: RemindType, remind_content: Any):
         """
-        触发提示回调，包含提示去重和频率限制
-        
+        触发提示回调，包含提示去重和频率限制（逐回调成功记录，防部分失败后全部重发）。
+
         Args:
             remind_type: 提示类型
             remind_content: 提示讯息，可以是字符串、整数、浮点数或字典类型
@@ -80,37 +104,48 @@ class RemindManager:
         content_str = json.dumps(remind_content, sort_keys=True, ensure_ascii=False)
         content_hash = hashlib.sha256(content_str.encode('utf-8')).hexdigest()
         remind_key = f"{remind_type.value}:{content_hash}"
-        
-        # 检查是否在冷却期内
+
+        # 顶层冷却：上次全部回调成功投递的时间（任一回调未成功则不写入，允许下次重试）
         current_time = time.time()
-        last_time = self._last_remind_time.get(remind_key, 0)
-        # 获取该类型提示的冷却时间
-        cooldown = self._remind_cooldown.get(remind_type.value, 7200)  # 默认7200秒
-        if current_time - last_time < cooldown:
+        last_all_ok = self._last_remind_time.get(remind_key, 0)
+        cooldown = self._remind_cooldown.get(remind_type.value, 7200)
+        if current_time - last_all_ok < cooldown:
             return
-        
-        # 触发提示回调
-        callback = self._remind_callbacks.get(remind_type)   
-        if callback:
+
+        # 机会性清理过期条目，防字典无限增长
+        self._cooldown_sweep(current_time)
+
+        callbacks = self._remind_callbacks.get(remind_type)
+        if not callbacks:
+            return
+
+        # 逐回调投递：已成功的本轮跳过，仅重试失败的，避免部分失败后全部重发
+        done: set = self._cb_done.setdefault(remind_key, set())
+        all_ok = True
+        for cb in callbacks:
+            cb_id = str(cb)  # 绑定方法 str 包含类名+对象地址，进程内唯一
+            if cb_id in done:
+                continue
             try:
-                if inspect.iscoroutinefunction(callback):
-                    # 检查回调函数参数数量
-                    sig = inspect.signature(callback)
-                    if len(sig.parameters) == 2:
-                        await callback(remind_type, remind_content)
+                if inspect.iscoroutinefunction(cb):
+                    if self._required_positional_count(inspect.signature(cb)) >= 2:
+                        await cb(remind_type, remind_content)
                     else:
-                        await callback(remind_content)
+                        await cb(remind_content)
                 else:
-                    # 检查回调函数参数数量
-                    sig = inspect.signature(callback)
-                    if len(sig.parameters) == 2:
-                        callback(remind_type, remind_content)
+                    if self._required_positional_count(inspect.signature(cb)) >= 2:
+                        cb(remind_type, remind_content)
                     else:
-                        callback(alert_content)
-                # 更新最后发送时间
-                self._last_remind_time[alert_key] = current_time
+                        cb(remind_content)
+                done.add(cb_id)
             except Exception as e:
-                pass
+                all_ok = False
+                from globalobjects import logger
+                logger.warning(f"trigger_remind 回调失败 {remind_type.value} {cb_id}: {e}")
+
+        if all_ok:
+            self._last_remind_time[remind_key] = current_time
+            self._cb_done.pop(remind_key, None)
 
 
 
@@ -161,7 +196,14 @@ class Reminder(ABC):
             "source": "service_daemon"
         }
 
-        await self.remind(alert_content)
+        try:
+            await self.remind(alert_content)
+        except Exception as e:
+            # remind 重试耗尽会抛（fail-loud）；send_alert 对外语义保持布尔返回，
+            # 失败不再谎报 True，同时显式留日志
+            from globalobjects import logger
+            logger.warning(f"send_alert 发送失败: {e}")
+            return False
         return True
 
 
@@ -195,7 +237,7 @@ class TencentSmsReminder(Reminder):
             template_id: 腾讯云短信模板ID，从 https://console.cloud.tencent.com/smsv2/csms-template 获取
             phone_numbers: 默认手机号列表，逗号分隔
         """
-        super().__init__(remind_types=remind_types)
+        super().__init__()
         self.secret_id = secret_id
         self.secret_key = secret_key
         self.sms_sdk_app_id = sms_sdk_app_id
@@ -295,6 +337,7 @@ class TencentSmsReminder(Reminder):
         }
 
         max_retries = 3
+        last_err: Optional[Exception] = None
         
         # 持续重试直到所有手机号都成功或达到最大重试次数
         for retry_count in range(max_retries):
@@ -303,6 +346,7 @@ class TencentSmsReminder(Reminder):
             
             # 构建请求参数
             payload["PhoneNumberSet"] = phone_number_set
+            last_err = None
             
             try:
                 response = await self.call_tecent_api(
@@ -323,11 +367,16 @@ class TencentSmsReminder(Reminder):
                     
                     # 只对失败的手机号进行重试
                     phone_number_set = failed_numbers
+                    last_err = RuntimeError(f"SMS 部分/全部发送失败: {failed_numbers}")
             except Exception as e:
-                pass
+                last_err = e
             
-            if retry_count <= max_retries:
+            if retry_count < max_retries - 1:
                 await asyncio.sleep(1)  # 重试前等待1秒
+
+        # 重试耗尽仍未全部送达 → 抛出，让 trigger_remind 层可见且不写冷却（静默吞会导致租户以为在发实际从未送达）
+        if phone_number_set:
+            raise RuntimeError(f"SMS 重试 {max_retries} 次后仍有未送达号码: {phone_number_set}") from last_err
 
 
     def remind_by_shell(self, *args, **kwargs):
@@ -383,18 +432,26 @@ class QqEmailReminder(Reminder):
         msg.attach(MIMEText(body, 'plain', 'utf-8'))
         
         max_retries = 3
+        last_err: Optional[Exception] = None
+        sent = False
         for retry_count in range(max_retries):
             try:
-                # 连接 SMTP 服务器
-                with smtplib.SMTP(self.smtp_server, self.smtp_port) as server:
+                # 连接 SMTP 服务器（显式短超时：默认无超时会在网络黑洞时长时间
+                # 阻塞事件循环——trigger_remind 多数跑在主循环协程里）
+                with smtplib.SMTP(self.smtp_server, self.smtp_port, timeout=15) as server:
                     server.starttls()
                     server.login(self.smtp_user, self.smtp_password)
                     server.send_message(msg)
+                sent = True
                 break  # 发送成功，退出重试 
             except Exception as e:
+                last_err = e
                 if retry_count < max_retries - 1:
                     await asyncio.sleep(1)  # 重试前等待1秒
-                pass
+
+        # 重试耗尽仍失败 → 抛出，让 trigger_remind 层可见且不写冷却（而非静默丢告警）
+        if not sent:
+            raise RuntimeError(f"邮件重试 {max_retries} 次后仍发送失败: {last_err}") from last_err
 
 
     def remind_by_shell(self, *args, **kwargs):
