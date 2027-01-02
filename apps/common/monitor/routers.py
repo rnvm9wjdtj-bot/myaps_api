@@ -125,7 +125,9 @@ async def _dbadmin_auth_dependency(request: Request):
 router = APIRouter(prefix="/monitor/api", tags=["monitor"], dependencies=[Depends(_dbadmin_auth_dependency)])
 
 
-@router.get("/health", response_model=HealthStatus)
+@router.get("/health", response_model=HealthStatus,
+    tags=["监控 - 健康"],
+    summary="系统健康检查")
 async def health_check():
     """
     健康检查端点
@@ -135,7 +137,9 @@ async def health_check():
     return await monitor_service.get_health_status()
 
 
-@router.get("/health/database")
+@router.get("/health/database",
+    tags=["监控 - 健康"],
+    summary="数据库连接健康检查")
 async def check_database_health() -> Dict[str, Any]:
     """
     检查所有数据库连接状态
@@ -194,7 +198,9 @@ async def check_database_health() -> Dict[str, Any]:
     return result
 
 
-@router.get("/health/database/{db_name}")
+@router.get("/health/database/{db_name}",
+    tags=["监控 - 健康"],
+    summary="指定账套数据库健康检查")
 async def check_specific_database(db_name: str) -> Dict[str, Any]:
     """检查指定数据库连接状态"""
     if not Tortoise._inited:
@@ -220,7 +226,9 @@ async def check_specific_database(db_name: str) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"数据库连接失败: {e}")
 
 
-@router.get("/resource", response_model=ResourceMetrics)
+@router.get("/resource", response_model=ResourceMetrics,
+    tags=["监控 - 资源"],
+    summary="资源使用指标（CPU/内存/磁盘）")
 async def get_resource_metrics():
     """
     获取资源使用指标
@@ -230,7 +238,9 @@ async def get_resource_metrics():
     return monitor_service.get_resource_metrics()
 
 
-@router.get("/database")
+@router.get("/database",
+    tags=["监控 - 数据库"],
+    summary="数据库概览")
 async def get_database_metrics():
     """
     获取数据库监控指标
@@ -240,7 +250,9 @@ async def get_database_metrics():
     return await monitor_service.get_database_metrics()
 
 
-@router.get("/scheduler", response_model=SchedulerMetrics)
+@router.get("/scheduler", response_model=SchedulerMetrics,
+    tags=["监控 - 定时任务"],
+    summary="定时任务指标")
 async def get_scheduler_metrics():
     """
     获取定时任务监控指标
@@ -250,7 +262,9 @@ async def get_scheduler_metrics():
     return monitor_service.get_scheduler_metrics()
 
 
-@router.post("/scheduler/jobs/{job_id}/trigger")
+@router.post("/scheduler/jobs/{job_id}/trigger",
+    tags=["监控 - 定时任务"],
+    summary="手动触发定时任务")
 async def trigger_scheduler_job(job_id: str, request: Request):
     """
     手动立即触发指定定时任务（仅把任务插入执行队列，接口立即返回 202，不等任务真正执行完）。
@@ -310,7 +324,9 @@ async def trigger_scheduler_job(job_id: str, request: Request):
     )
 
 
-@router.get("/overview")
+@router.get("/overview",
+    tags=["监控 - 概览"],
+    summary="监控总览数据")
 async def get_monitor_overview():
     """
     获取监控总览
@@ -320,7 +336,9 @@ async def get_monitor_overview():
     return await monitor_service.get_overview()
 
 
-@router.get("/alerts")
+@router.get("/alerts",
+    tags=["监控 - 告警"],
+    summary="告警铃铛列表")
 async def get_alerts(limit: int = 10):
     """
     获取最近告警
@@ -334,7 +352,9 @@ async def get_alerts(limit: int = 10):
     return {"alerts": monitor_service.get_recent_alerts(limit)}
 
 
-@router.post("/alerts/clear")
+@router.post("/alerts/clear",
+    tags=["监控 - 告警"],
+    summary="清除告警铃铛")
 async def clear_alerts():
     """
     清空告警列表
@@ -346,7 +366,9 @@ async def clear_alerts():
     return {"message": "告警已清空"}
 
 
-@router.get("/system-info")
+@router.get("/system-info",
+    tags=["监控 - 系统"],
+    summary="系统信息")
 async def get_system_info():
     """
     获取系统信息
@@ -358,7 +380,9 @@ async def get_system_info():
     return collector.get_system_info()
 
 
-@router.get("/network")
+@router.get("/network",
+    tags=["监控 - 网络"],
+    summary="网络接口状态")
 async def get_network_metrics():
     """
     获取网络 I/O 指标
@@ -370,7 +394,9 @@ async def get_network_metrics():
     return collector.get_network_metrics()
 
 
-@router.get("/network/bandwidth")
+@router.get("/network/bandwidth",
+    tags=["监控 - 网络"],
+    summary="网络带宽监控")
 async def get_network_bandwidth():
     """
     获取实时网络带宽
@@ -383,7 +409,9 @@ async def get_network_bandwidth():
     return collector.get_network_bandwidth()
 
 
-@router.get("/http")
+@router.get("/http",
+    tags=["监控 - HTTP"],
+    summary="入站 HTTP 请求概览")
 async def get_http_metrics():
     """
     获取 接收请求指标
@@ -393,7 +421,9 @@ async def get_http_metrics():
     return await monitor_service.get_http_metrics()
 
 
-@router.get("/http/slow")
+@router.get("/http/slow",
+    tags=["监控 - HTTP"],
+    summary="慢查询列表")
 async def get_slow_requests(limit: int = 10):
     """
     获取慢请求列表
@@ -407,7 +437,9 @@ async def get_slow_requests(limit: int = 10):
     return {"slow_requests": await monitor_service.http_collector.get_slow_requests(limit)}
 
 
-@router.get("/http/errors")
+@router.get("/http/errors",
+    tags=["监控 - HTTP"],
+    summary="错误请求列表")
 async def get_error_requests(limit: int = 10):
     """
     获取错误请求列表
@@ -421,7 +453,9 @@ async def get_error_requests(limit: int = 10):
     return {"error_requests": await monitor_service.http_collector.get_error_requests(limit)}
 
 
-@router.post("/http/reset")
+@router.post("/http/reset",
+    tags=["监控 - HTTP"],
+    summary="清除 HTTP 监控数据")
 async def reset_http_stats():
     """
     重置 HTTP 统计
@@ -433,7 +467,9 @@ async def reset_http_stats():
     return {"message": "HTTP 统计已重置"}
 
 
-@router.get("/http/requests")
+@router.get("/http/requests",
+    tags=["监控 - HTTP"],
+    summary="入站请求分页列表")
 async def get_requests_by_date(date: str, limit: int = 1000):
     """
     按日期获取请求记录
@@ -449,7 +485,9 @@ async def get_requests_by_date(date: str, limit: int = 1000):
     return {"requests": requests, "count": len(requests), "date": date}
 
 
-@router.get("/http/requests/recent")
+@router.get("/http/requests/recent",
+    tags=["监控 - HTTP"],
+    summary="最近入站请求")
 async def get_recent_http_requests(hours: int = 24, limit: int = 100, offset: int = 0, include_internal: bool = False):
     """接收请求：最近 N 小时明细（DB 分页；include_internal 控制是否包含内部请求；首屏短缓存）"""
     # 参数边界校验（路由层信任边界）：hours 最多 30 天、limit 最多 500，防止超大查询
@@ -459,7 +497,9 @@ async def get_recent_http_requests(hours: int = 24, limit: int = 100, offset: in
     return await monitor_service.http_collector.get_recent_requests(hours, limit, offset, include_internal)
 
 
-@router.get("/http/requests/{request_id}")
+@router.get("/http/requests/{request_id}",
+    tags=["监控 - HTTP"],
+    summary="入站请求详情")
 async def get_http_request_detail(request_id: int):
     """接收请求单条详情（懒加载：返回完整大字段 request_body / response_body / user_agent）"""
     from .models import APIRequest
@@ -487,7 +527,9 @@ async def get_http_request_detail(request_id: int):
     }
 
 
-@router.get("/http/slow/date")
+@router.get("/http/slow/date",
+    tags=["监控 - HTTP"],
+    summary="按日期范围慢查询")
 async def get_slow_requests_by_date(date: str, limit: int = 100):
     """
     按日期获取慢请求记录
@@ -503,7 +545,9 @@ async def get_slow_requests_by_date(date: str, limit: int = 100):
     return {"slow_requests": slow_requests, "count": len(slow_requests), "date": date}
 
 
-@router.get("/http/errors/date")
+@router.get("/http/errors/date",
+    tags=["监控 - HTTP"],
+    summary="按日期范围错误请求")
 async def get_error_requests_by_date(date: str, limit: int = 100):
     """
     按日期获取错误请求记录
@@ -520,7 +564,9 @@ async def get_error_requests_by_date(date: str, limit: int = 100):
 
 
 # 对外 HTTP 请求端点
-@router.get("/outbound-http")
+@router.get("/outbound-http",
+    tags=["监控 - 出站 HTTP"],
+    summary="出站 HTTP 概览")
 async def get_outbound_http_metrics():
     """
     获取对外请求指标
@@ -530,7 +576,9 @@ async def get_outbound_http_metrics():
     return await monitor_service.get_outbound_http_metrics()
 
 
-@router.get("/outbound-http/requests")
+@router.get("/outbound-http/requests",
+    tags=["监控 - 出站 HTTP"],
+    summary="出站请求分页列表")
 async def get_outbound_requests_by_date(date: str, limit: int = 1000):
     """
     按日期获取对外请求记录
@@ -546,7 +594,9 @@ async def get_outbound_requests_by_date(date: str, limit: int = 1000):
     return {"requests": requests, "count": len(requests), "date": date}
 
 
-@router.get("/outbound-http/requests/recent")
+@router.get("/outbound-http/requests/recent",
+    tags=["监控 - 出站 HTTP"],
+    summary="最近出站请求")
 async def get_recent_outbound_requests(hours: int = 24, limit: int = 100, offset: int = 0, include_internal: bool = False):
     """发送请求：最近 N 小时明细（DB 分页；include_internal 控制是否包含内部请求；首屏短缓存）"""
     # 参数边界校验（路由层信任边界）：hours 最多 30 天、limit 最多 500，防止超大查询
@@ -556,7 +606,9 @@ async def get_recent_outbound_requests(hours: int = 24, limit: int = 100, offset
     return await monitor_service.outbound_http_collector.get_recent_requests(hours, limit, offset, include_internal)
 
 
-@router.get("/outbound-http/requests/{request_id}")
+@router.get("/outbound-http/requests/{request_id}",
+    tags=["监控 - 出站 HTTP"],
+    summary="出站请求详情")
 async def get_outbound_http_request_detail(request_id: int):
     """发送请求单条详情（懒加载：返回完整大字段 headers / request_body / response_body）"""
     from .models import OutboundAPIRequest
@@ -585,7 +637,9 @@ async def get_outbound_http_request_detail(request_id: int):
     }
 
 
-@router.get("/outbound-http/slow/date")
+@router.get("/outbound-http/slow/date",
+    tags=["监控 - 出站 HTTP"],
+    summary="按日期范围出站慢查询")
 async def get_outbound_slow_requests_by_date(date: str, limit: int = 100):
     """
     按日期获取对外慢请求记录
@@ -601,7 +655,9 @@ async def get_outbound_slow_requests_by_date(date: str, limit: int = 100):
     return {"slow_requests": slow_requests, "count": len(slow_requests), "date": date}
 
 
-@router.get("/outbound-http/errors/date")
+@router.get("/outbound-http/errors/date",
+    tags=["监控 - 出站 HTTP"],
+    summary="按日期范围出站错误")
 async def get_outbound_error_requests_by_date(date: str, limit: int = 100):
     """
     按日期获取对外错误请求记录
@@ -617,7 +673,9 @@ async def get_outbound_error_requests_by_date(date: str, limit: int = 100):
     return {"error_requests": error_requests, "count": len(error_requests), "date": date}
 
 
-@router.get("/logs")
+@router.get("/logs",
+    tags=["监控 - 日志"],
+    summary="系统日志列表")
 async def get_recent_logs(limit: int = 50, level: str = None):
     """
     获取最近的日志
@@ -635,7 +693,9 @@ async def get_recent_logs(limit: int = 50, level: str = None):
 # ========== 实时日志流端点 ==========
 
 
-@router.get("/live-logs/stream")
+@router.get("/live-logs/stream",
+    tags=["监控 - 日志"],
+    summary="实时日志 SSE 推送")
 async def live_logs_stream(level: Optional[str] = None):
     """
     SSE 实时日志流端点（独立于现有日志功能）
@@ -674,7 +734,9 @@ async def live_logs_stream(level: Optional[str] = None):
     )
 
 
-@router.get("/live-logs/recent")
+@router.get("/live-logs/recent",
+    tags=["监控 - 日志"],
+    summary="最近实时日志")
 async def get_live_logs_recent(limit: int = 50, level: Optional[str] = None):
     """
     获取最近的实时日志（用于初始加载）
@@ -692,7 +754,9 @@ async def get_live_logs_recent(limit: int = 50, level: Optional[str] = None):
     return {"logs": logs, "count": len(logs)}
 
 
-@router.get("/live-logs/status")
+@router.get("/live-logs/status",
+    tags=["监控 - 日志"],
+    summary="实时日志流状态")
 async def get_live_logs_status():
     """
     获取日志流服务状态（调试用）
@@ -707,7 +771,9 @@ async def get_live_logs_status():
     }
 
 
-@router.get("/live-logs/test")
+@router.get("/live-logs/test",
+    tags=["监控 - 日志"],
+    summary="实时日志测试")
 async def test_live_logs():
     """
     测试日志流（调试用）
@@ -727,7 +793,9 @@ async def test_live_logs():
     }
 
 
-@router.get("/database/pool-leak-detection")
+@router.get("/database/pool-leak-detection",
+    tags=["监控 - 数据库"],
+    summary="连接池泄漏检测")
 async def get_pool_leak_detection():
     """
     获取数据库连接池泄漏检测信息
@@ -890,7 +958,9 @@ async def get_db_server_metrics_history(
         return {"timestamp": time.time(), "hours": hours, "count": 0, "history": [], "error": str(e)}
 
 
-@router.get("/env")
+@router.get("/env",
+    tags=["监控 - 环境"],
+    summary="环境变量配置")
 async def get_environment():
     """
     获取环境变量信息
@@ -1029,7 +1099,9 @@ def _resolve_config_file_path(kind: str) -> "Path":
     return path
 
 
-@router.get("/config-files/{kind}")
+@router.get("/config-files/{kind}",
+    tags=["OM - 配置"],
+    summary="读取配置文件")
 async def get_config_file(kind: str, request: Request):
     """
     读取配置文件内容（只读）。
@@ -1096,7 +1168,9 @@ _EDITABLE_BY_ENV = {
 }
 
 
-@router.get("/config-editable/{kind}")
+@router.get("/config-editable/{kind}",
+    tags=["OM - 配置"],
+    summary="检查配置文件可编辑性")
 async def get_config_editable(kind: str, request: Request):
     """返回当前环境下某 kind 是否允许编辑（供前端 disable 按钮 + tooltip）。"""
     if not _om_verify_token(request):
@@ -1125,7 +1199,9 @@ async def get_config_editable(kind: str, request: Request):
     }
 
 
-@router.post("/config-files/{kind}")
+@router.post("/config-files/{kind}",
+    tags=["OM - 配置"],
+    summary="保存配置文件")
 async def save_config_file(kind: str, request: Request):
     """
     保存配置文件内容（覆盖写）。
@@ -1247,7 +1323,9 @@ def get_outbound_http_error_requests(limit: int = 10):
     return outbound_http_collector.get_error_requests(limit)
 
 
-@router.post("/outbound-http/reset")
+@router.post("/outbound-http/reset",
+    tags=["监控 - 出站 HTTP"],
+    summary="清除出站 HTTP 监控数据")
 def reset_outbound_http_stats():
     """重置对外 HTTP 请求统计"""
     from .collectors import outbound_http_collector
@@ -1255,7 +1333,9 @@ def reset_outbound_http_stats():
     return {"message": "对外 HTTP 请求统计已重置"}
 
 
-@router.get("/events", response_model=EventMetrics)
+@router.get("/events", response_model=EventMetrics,
+    tags=["监控 - 事件"],
+    summary="事件指标")
 def get_event_metrics():
     """
     获取事件监控指标
@@ -1265,7 +1345,9 @@ def get_event_metrics():
     return monitor_service.get_event_metrics()
 
 
-@router.post("/events/flush")
+@router.post("/events/flush",
+    tags=["监控 - 事件"],
+    summary="清空 Redis 事件队列")
 def flush_events_now(event_type: str = None):
     """
     立即刷新事件聚合器
@@ -1280,8 +1362,12 @@ def flush_events_now(event_type: str = None):
     return {"message": "事件聚合器已刷新"}
 
 
-@router.post("/events/reset-stats")
-@router.get("/events/reset-stats")
+@router.post("/events/reset-stats",
+    tags=["监控 - 事件"],
+    summary="重置事件统计")
+@router.get("/events/reset-stats",
+    tags=["监控 - 事件"],
+    summary="查询事件统计")
 def reset_event_stats(event_type: str = None):
     """
     重置事件统计数据
@@ -1296,7 +1382,9 @@ def reset_event_stats(event_type: str = None):
     return {"message": "事件统计已重置"}
 
 
-@router.get("/event-helpers")
+@router.get("/event-helpers",
+    tags=["监控 - 事件"],
+    summary="事件处理助手")
 async def get_event_helpers_metrics():
     """
     获取事件辅助模块监控指标
@@ -1306,7 +1394,9 @@ async def get_event_helpers_metrics():
     return monitor_service.get_event_helpers_metrics()
 
 
-@router.get("/binlog-listener")
+@router.get("/binlog-listener",
+    tags=["监控 - Binlog"],
+    summary="Binlog 监听状态")
 async def get_binlog_listener_status():
     """
     获取binlog listener状态
@@ -1316,7 +1406,9 @@ async def get_binlog_listener_status():
     return monitor_service.get_binlog_listener_status()
 
 
-@router.get("/dead-letter")
+@router.get("/dead-letter",
+    tags=["监控 - 死信"],
+    summary="死信队列列表")
 async def get_dead_letter_events(limit: int = 50):
     """
     获取DeadLetter队列事件
@@ -1330,7 +1422,9 @@ async def get_dead_letter_events(limit: int = 50):
     return monitor_service.get_dead_letter_events(limit)
 
 
-@router.post("/dead-letter/clear")
+@router.post("/dead-letter/clear",
+    tags=["监控 - 死信"],
+    summary="清空死信队列")
 async def clear_dead_letters():
     """
     清空DeadLetter队列
@@ -1395,7 +1489,9 @@ def local_to_utc(local_time_str: str, timezone_offset_minutes: int) -> datetime:
         raise HTTPException(status_code=400, detail=f"无效的时间格式: {local_time_str}")
 
 
-@router.get("/http/by-time-range")
+@router.get("/http/by-time-range",
+    tags=["监控 - HTTP"],
+    summary="按时间范围查询入站请求")
 async def get_http_requests_by_time_range(
     start_time: str,
     end_time: str,
@@ -1451,7 +1547,9 @@ async def get_http_requests_by_time_range(
     }
 
 
-@router.get("/outbound-http/by-time-range")
+@router.get("/outbound-http/by-time-range",
+    tags=["监控 - 出站 HTTP"],
+    summary="按时间范围查询出站请求")
 async def get_outbound_http_requests_by_time_range(
     start_time: str,
     end_time: str,
@@ -1505,7 +1603,9 @@ async def get_outbound_http_requests_by_time_range(
     }
 
 
-@router.get("/logs/by-time-range")
+@router.get("/logs/by-time-range",
+    tags=["监控 - 日志"],
+    summary="按时间范围查询日志")
 async def get_logs_by_time_range(
     start_time: str,
     end_time: str,
@@ -1558,7 +1658,9 @@ async def get_logs_by_time_range(
     }
 
 
-@router.get("/history/query")
+@router.get("/history/query",
+    tags=["监控 - 历史"],
+    summary="历史查询")
 async def get_history_by_time_range(
     start_time: str = None,
     end_time: str = None,
@@ -1966,7 +2068,9 @@ async def _collect_trace_events(trace_id: str) -> List[Dict[str, Any]]:
     return events
 
 
-@router.get("/history/trace/{trace_id}")
+@router.get("/history/trace/{trace_id}",
+    tags=["监控 - 历史"],
+    summary="按 trace_id 查询链路")
 async def get_trace_timeline(trace_id: str):
     """
     按链路 trace_id 审计查询：返回该链路全部事件（入站根行 + 出站外呼 + 业务日志），
@@ -1997,7 +2101,9 @@ async def get_trace_timeline(trace_id: str):
     }
 
 
-@router.get("/history/orphans")
+@router.get("/history/orphans",
+    tags=["监控 - 历史"],
+    summary="孤立请求查询")
 async def get_orphan_links(
     start_time: str = Query(..., description="开始时间（YYYY-MM-DD[ HH:MM:SS]），必填"),
     end_time: str = Query(..., description="结束时间（YYYY-MM-DD[ HH:MM:SS]），必填"),
@@ -2046,7 +2152,9 @@ async def get_orphan_links(
 
 # ========== 统计数据端点 ==========
 
-@router.get("/history/stats")
+@router.get("/history/stats",
+    tags=["监控 - 历史"],
+    summary="历史统计")
 async def get_history_stats(
     start_time: str,
     end_time: str,
@@ -2121,7 +2229,9 @@ async def get_history_stats(
 
 # ========== 时间线端点 ==========
 
-@router.get("/history/timeline")
+@router.get("/history/timeline",
+    tags=["监控 - 历史"],
+    summary="历史时间线")
 async def get_history_timeline(
     start_time: str,
     end_time: str,
@@ -2266,7 +2376,9 @@ async def get_history_timeline(
 
 # ========== 增量拉取端点 ==========
 
-@router.get("/history/recent")
+@router.get("/history/recent",
+    tags=["监控 - 历史"],
+    summary="最近历史请求")
 async def get_recent_data(
     since_timestamp: str = None,
     data_type: str = "logs",
@@ -2345,7 +2457,9 @@ import csv
 import io
 
 
-@router.get("/history/export")
+@router.get("/history/export",
+    tags=["监控 - 历史"],
+    summary="导出历史数据")
 async def export_history_data(
     start_time: str,
     end_time: str,
@@ -2478,7 +2592,9 @@ async def export_history_data(
 
 # ========== 详情懒加载端点 ==========
 
-@router.get("/history/outbound/{request_id}")
+@router.get("/history/outbound/{request_id}",
+    tags=["监控 - 历史"],
+    summary="出站请求历史详情")
 async def get_outbound_request_detail(request_id: int):
     """
     获取发送请求详情（懒加载，包含request_body、response_body等大字段）
@@ -2509,7 +2625,9 @@ async def get_outbound_request_detail(request_id: int):
         raise HTTPException(status_code=500, detail=f"查询详情失败: {str(e)}")
 
 
-@router.get("/history/http/{request_id}")
+@router.get("/history/http/{request_id}",
+    tags=["监控 - 历史"],
+    summary="入站请求历史详情")
 async def get_http_request_detail(request_id: int):
     """
     获取HTTP请求详情（懒加载，包含request_body、response_body等大字段）
@@ -2541,7 +2659,9 @@ async def get_http_request_detail(request_id: int):
         raise HTTPException(status_code=500, detail=f"查询详情失败: {str(e)}")
 
 
-@router.get("/history/http/by-request-id/{request_id}")
+@router.get("/history/http/by-request-id/{request_id}",
+    tags=["监控 - 历史"],
+    summary="按 request_id 查 HTTP 历史")
 async def get_http_request_by_request_id(request_id: str):
     """
     根据request_id（UUID）获取HTTP请求详情（包含完整的request_body、response_body）
@@ -2575,7 +2695,9 @@ async def get_http_request_by_request_id(request_id: str):
         raise HTTPException(status_code=500, detail=f"查询详情失败: {str(e)}")
 
 
-@router.get("/history/log/{log_id}")
+@router.get("/history/log/{log_id}",
+    tags=["监控 - 历史"],
+    summary="日志历史详情")
 async def get_log_detail(log_id: int):
     """
     获取系统日志详情（懒加载，包含stack_trace等大字段）
@@ -2599,7 +2721,9 @@ async def get_log_detail(log_id: int):
         raise HTTPException(status_code=500, detail=f"查询详情失败: {str(e)}")
 
 
-@router.get("/deadlock/stats")
+@router.get("/deadlock/stats",
+    tags=["监控 - 死锁"],
+    summary="死锁统计")
 async def get_deadlock_stats():
     """
     获取死锁监控统计信息
@@ -2713,7 +2837,9 @@ async def get_deadlock_stats():
     return report
 
 
-@router.get("/deadlock/history")
+@router.get("/deadlock/history",
+    tags=["监控 - 死锁"],
+    summary="死锁历史")
 async def get_deadlock_history(hours: int = 24):
     """
     获取死锁历史趋势数据（用于图表展示）
@@ -2869,7 +2995,9 @@ def _reset_fail(ip: str) -> None:
         pass
 
 
-@router.post("/restart")
+@router.post("/restart",
+    tags=["OM"],
+    summary="重启服务")
 async def restart_service(request: Request):
     """
     重启服务
