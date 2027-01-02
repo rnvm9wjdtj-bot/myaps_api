@@ -69,6 +69,7 @@
                 <a href="#" class="nav-item" data-page="api-requests"><span data-i18n="monitor.nav.http_requests">📥 接收请求</span><span id="api-requests-badge" class="nav-badge" style="display: none;"></span></a>
                 <a href="#" class="nav-item" data-page="outbound-requests"><span data-i18n="monitor.nav.outbound_requests">📤 发送请求</span><span id="outbound-requests-badge" class="nav-badge" style="display: none;"></span></a>
                 <a href="#" class="nav-item" data-page="logs"><span data-i18n="monitor.nav.logs">📋 日志</span><span id="logs-badge" class="nav-badge" style="display: none;"></span></a>
+                <a href="#" class="nav-item" data-page="audit">🔐 审计</a>
             </nav>
             <div class="header-info">
 
@@ -810,6 +811,47 @@
             </section>
         </main>
 
+        <!-- 审计页面 -->
+        <main class="main-content page-content" id="page-audit">
+            <section class="card full-width">
+                <div class="card-header">
+                    <h2>🔐 操作审计</h2>
+                    <div class="events-actions">
+                        <input type="text" id="audit-filter-actor" placeholder="过滤用户名…" style="padding:4px 8px; font-size:12px; width:120px;">
+                        <select id="audit-filter-status" style="padding:4px 8px; font-size:12px;">
+                            <option value="0">全部状态</option>
+                            <option value="200">200 放行</option>
+                            <option value="401">401 拒绝</option>
+                        </select>
+                        <button class="btn btn-small" onclick="loadAuditLogs()">🔍 查询</button>
+                        <button class="btn btn-small" onclick="loadAuditLogs()">🔄 刷新</button>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <div class="logs-table-container">
+                        <table class="logs-table" id="audit-table">
+                            <thead>
+                                <tr>
+                                    <th style="width:50px; text-align:center;">#</th>
+                                    <th style="width:150px;">时间</th>
+                                    <th style="width:80px;">用户</th>
+                                    <th style="width:70px; text-align:center;">方法</th>
+                                    <th style="width:auto;">路径</th>
+                                    <th style="width:80px;">状态</th>
+                                    <th style="width:110px;">IP</th>
+                                    <th style="width:120px;">备注</th>
+                                </tr>
+                            </thead>
+                            <tbody id="audit-tbody">
+                                <!-- 动态生成 -->
+                            </tbody>
+                        </table>
+                    </div>
+                    <div style="margin-top:8px; font-size:12px; color:#6b7280;" id="audit-meta">--</div>
+                </div>
+            </section>
+        </main>
+
         <!-- 事件处理页面 -->
         <main class="main-content page-content" id="page-event-helpers">
             <!-- 事件监听卡片 -->
@@ -1142,6 +1184,6 @@
 
     <script src="/static/monitor/js/dbadmin-auth.js?v=20270102-2"></script>
     <script src="/static/monitor/js/om-auth.js?v=20261225-trigger1"></script>
-    <script src="/static/monitor/js/monitor.js?v=20270102-dbadmin1"></script>
+    <script src="/static/monitor/js/monitor.js?v=20270102-audit1"></script>
 </body>
 </html>

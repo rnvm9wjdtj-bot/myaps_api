@@ -732,14 +732,30 @@ async def _dbadmin_validate(token: str) -> Optional[str]:
 async def _require_dbadmin_auth(request: Request) -> str:
     """db-admin 独立 session token 鉴权（X-DbAdmin-Token）。
 
-    - token 缺失/无效/过期/已吊销：401，前端清 token 并弹登录遮罩
+    - token 缺失/无效/过期/已吊销：401（并落审计，补齐 db-admin router 不经
+      routers 全局依赖的 401 无痕面）
     - 返回用户名，供后续审计使用
     """
     token = request.headers.get("X-DbAdmin-Token", "")
     user = await _dbadmin_validate(token) if token else None
     if user is None:
+        try:
+            from apps.common.monitor.routers import audit_write
+            await audit_write("invalid", request.method, request.url.path, 401,
+                              _dbadmin_client_ip(request), "dbadmin_auth_failed")
+        except Exception:
+            pass
         raise HTTPException(status_code=401, detail="unauthorized")
     return user
+
+
+async def _dbadmin_audit_login(username: str, ip: str, status: int, detail: str):
+    """登录事件写审计表（成败/锁定都记，爆破痕迹可查）；失败静默。"""
+    try:
+        from apps.common.monitor.routers import audit_write
+        await audit_write(username or "?", "POST", "/monitor/api/db-admin/auth/login", status, ip, detail)
+    except Exception:
+        pass
 
 
 class DbAdminLoginRequest(BaseModel):
@@ -758,6 +774,7 @@ async def dbadmin_login(body: DbAdminLoginRequest, request: Request):
         raise HTTPException(status_code=400, detail="请输入用户名和密码")
 
     if _dbadmin_is_blocked(client_ip):
+        await _dbadmin_audit_login(username, client_ip, 429, "login_locked")
         raise HTTPException(status_code=429, detail="失败次数过多，请 10 分钟后再试")
 
     conn = await aiomysql.connect(
@@ -781,6 +798,7 @@ async def dbadmin_login(body: DbAdminLoginRequest, request: Request):
     if not row:
         _DBADMIN_FAIL.setdefault(client_ip, []).append(time.time())
         logger.warning(f"db-admin 登录失败: ip={client_ip} user={username}")
+        await _dbadmin_audit_login(username, client_ip, 401, "login_wrong_password")
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
     _DBADMIN_FAIL.pop(client_ip, None)
@@ -791,6 +809,7 @@ async def dbadmin_login(body: DbAdminLoginRequest, request: Request):
         "last_check": time.time(),   # 登录已查过 t_user，推迟一小时才回查
     }
     logger.info(f"db-admin 登录成功: user={username} ip={client_ip}")
+    await _dbadmin_audit_login(username, client_ip, 200, "login_ok")
     return {"success": True, "token": token, "user": username, "expires_at": _DBADMIN_SESSIONS[token]["expires"]}
 
 
@@ -957,7 +976,7 @@ async def get_table_rows(table_name: str, request: Request, page: int = 1, page_
 
 @router.post("/actions/{action_id}/run")
 async def run_action(action_id: str, body: RunRequest, request: Request):
-    await _require_dbadmin_auth(request)
+    actor = await _require_dbadmin_auth(request)
     # 在所有已注册 Admin 类中找这个动作（合并 query + batch）
     target_action: Optional[Dict[str, Any]] = None
     target_admin: Optional[Type[TableBaseAdmin]] = None
@@ -1197,6 +1216,20 @@ async def run_action(action_id: str, body: RunRequest, request: Request):
                 await after_hook(ctx, result)
             except Exception as e:
                 logger.warning("主账套动作 after 钩子失败 %s@%s：%s", action_id, target_admin.table_name(), e)
+
+        # 操作审计（仅真正写库确认后记录；dry-run 预览不记）
+        try:
+            from apps.common.monitor.routers import audit_write
+            client_ip = (
+                request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+                or (request.client.host if request.client else "")
+            )
+            actor = (actor or "dbadmin")
+            label = f"db-admin {action_verb} {target_admin.table_name()}（{action_id}，成功{success}行/失败{len(failed)}行）"
+            await audit_write(actor, "POST", f"/monitor/api/db-admin/actions/{action_id}/run",
+                              200, client_ip, "confirmed", label=label)
+        except Exception:
+            pass
 
         # 审计日志：用便捷方法拼完整上下文（统一日志不支持关键字参数，会静默丢弃）
         logger.success(

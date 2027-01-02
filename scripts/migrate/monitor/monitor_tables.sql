@@ -201,6 +201,25 @@ CREATE TABLE IF NOT EXISTS schema_version (
 );
 
 -- =====================================================
+-- 8. 监控操作审计表（受保护端点写操作 + 登录事件）
+-- =====================================================
+CREATE TABLE IF NOT EXISTS monitor_audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts DATETIME DEFAULT CURRENT_TIMESTAMP,
+    actor VARCHAR(100) NOT NULL,        -- 用户名 / om / anonymous
+    method VARCHAR(10) NOT NULL,        -- GET/POST/PUT/DELETE
+    path VARCHAR(512) NOT NULL,        -- 请求路径
+    status INTEGER NOT NULL,            -- 响应状态码
+    ip VARCHAR(64),                     -- 客户端 IP
+    detail TEXT                         -- 简要参数摘要
+);
+
+-- 索引（幂等创建，引用的都是本表原有列，可留在 SQL 脚本）
+CREATE INDEX IF NOT EXISTS idx_audit_ts ON monitor_audit_log(ts);
+CREATE INDEX IF NOT EXISTS idx_audit_actor ON monitor_audit_log(actor);
+CREATE INDEX IF NOT EXISTS idx_audit_path ON monitor_audit_log(path);
+
+-- =====================================================
 -- 记录版本（幂等）
 -- =====================================================
 INSERT OR IGNORE INTO schema_version (version, description, sql_scripts)

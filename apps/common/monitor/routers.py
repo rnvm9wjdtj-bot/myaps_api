@@ -31,11 +31,54 @@ from .collectors.db_server_metrics_collector import (
     status_to_dict,
     filter_recent_slow,
 )
-from core.settings import TIMEZONE_OFFSET, SQLITE_FILE
+from core.settings import TIMEZONE_OFFSET, SQLITE_FILE, SQLITE_DB_PATH
 from apps.common.utils.redis_pool_manager import get_redis_client
 from globalobjects import logger as log_config
 
 logger = log_config.get_logger(__name__)
+
+
+# ========== 操作审计 ==========
+
+# 入库前清洗 HTML 危险字符的字符集（路由无 summary 时 label 回退裸 path，
+# path 含路径参数可被调用者注入，如 actions/{action_id}/run）
+_AUDIT_SANITIZE_RE = re.compile(r'[<>"\'`]')
+
+
+def _audit_write_sync(actor: str, method: str, path: str, status: int, ip: str, detail: str, label: str):
+    import sqlite3
+    # datetime/timezone/timedelta 已在模块顶部导入
+    # 对合并结果统一清洗：label 多由调用方拼入用户可控的路径参数/表单值（如
+    # db-admin run_action 的 action_id、config-files 的 filename），与 fallback path 同等对待
+    display = _AUDIT_SANITIZE_RE.sub("", label or path)[:512]
+    # actor 来自 t_user 用户名/请求体，同样按可注入数据对待（与 display 同口径清洗）
+    actor = _AUDIT_SANITIZE_RE.sub("", actor)[:100]
+    # 按 TIMEZONE_OFFSET 存本地时间（与面板展示对齐，避免 SQLite CURRENT_TIMESTAMP 存 UTC）
+    ts_local = (datetime.now(timezone.utc) + timedelta(minutes=TIMEZONE_OFFSET)).strftime("%Y-%m-%d %H:%M:%S")
+    conn = sqlite3.connect(str(SQLITE_DB_PATH), timeout=1.0)
+    try:
+        conn.execute(
+            "INSERT INTO monitor_audit_log (ts, actor, method, path, status, ip, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (ts_local, actor, method, display, status, ip[:64], detail[:1000]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def audit_write(actor: str, method: str, path: str, status: int, ip: str = "", detail: str = "", label: str = ""):
+    """写操作审计：落 SQLite monitor_audit_log 表。失败静默（审计不能影响业务）。
+    label 由调用方从路由 summary 传入；为空则回退到清洗后的裸路径。
+    sqlite 写走线程池：同一库文件还有 logger handler/快照采集并发写，
+    直接同步调用在锁竞争时会阻塞事件循环最长一个 busy-timeout。
+    """
+    try:
+        await asyncio.to_thread(_audit_write_sync, actor, method, path, status, ip, detail, label)
+    except Exception as e:
+        try:
+            logger.warning(f"审计写入失败: {e}")
+        except Exception:
+            pass
 
 # 导入定时任务模块，确保它们被注册
 from . import tasks
@@ -51,13 +94,20 @@ from .schemas import (
 # ============================================================
 # db-admin 体系全局鉴权（X-DbAdmin-Token）
 # ============================================================
-# 放行清单：这些路径不需要 db-admin token（OM 登录入口、健康探针等）
+# 放行清单：这些路径不需要 db-admin token（OM 登录入口、健康探针、日常低危写操作）
 _DBADMIN_AUTH_EXEMPT_PATHS = {
     "/monitor/api/om/auth/status",
     "/monitor/api/om/auth/challenge",
     "/monitor/api/om/auth/login",
     "/monitor/api/db-admin/auth/login",   # db-admin 登录入口本身
     "/monitor/api/health",                # 运维探针 / LB 健康检查
+    # 日常低危写操作：监控面板常用，匿名放行（不涉及业务数据/部署/配置）
+    "/monitor/api/alerts/clear",          # 清除告警铃铛
+    "/monitor/api/events/flush",          # 清空 Redis 事件队列
+    "/monitor/api/events/reset-stats",    # 重置事件统计
+    "/monitor/api/http/reset",            # 清除 HTTP 监控数据
+    "/monitor/api/outbound-http/reset",   # 清除对外 HTTP 监控数据
+    "/monitor/api/dead-letter/clear",     # 清空死信队列
 }
 
 # 前缀放行（路径参数场景，如 /health/database/demo16）
@@ -86,26 +136,39 @@ async def _dbadmin_auth_dependency(request: Request):
     - websocket 路由不经过 HTTP 全局依赖（FastAPI 机制如此），且推送内容仅为日志/指标；
     - SSE 是 GET，按上面只读放行口径同样匿名。
     这是已知决策，不是遗漏；若后续要收紧，token 需走 query 参数（WS/SSE 无法设自定义头）。
+
+    审计：写操作（POST/PUT/DELETE）无论放行/拒绝/401，全部落 monitor_audit_log。
+    注意作用范围是本 router（routers.py）的路由；db-admin router 独立挂载不经本依赖，
+    由其路由内 _require_dbadmin_auth（401 审计）+ run_action 确认写审计自行覆盖。
     """
     path = request.url.path
-    # 精确匹配放行
-    if path in _DBADMIN_AUTH_EXEMPT_PATHS:
-        return
-    # 前缀匹配放行（如 /health/database/{db_name}）
-    if any(path.startswith(prefix) for prefix in _DBADMIN_AUTH_EXEMPT_PREFIXES):
-        return
 
-    # 只读 GET 放行匿名
+    # 只读 GET 放行匿名（监控面板常开展示；deploy/current、config-files 等敏感 GET 路由内另有 _om_verify_token 兜底）
     if request.method == "GET":
         return
 
-    # 写操作必须鉴权
-    # 分区鉴权：OM 高危路径只认 OM token，其他写路径两种都认（兼容）
+    # ---- 以下为写操作（POST/PUT/DELETE），进入审计流程 ----
+    client_ip = (
+        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or (request.client.host if request.client else "")
+    )
+    # 从 FastAPI 路由对象取 summary（单一数据源，避免硬编码映射表）
+    route = request.scope.get("route")
+    route_label = getattr(route, "summary", "") or ""
+
+    # 豁免清单（登录入口/健康探针/低危写操作）：低危写也记一笔匿名放行审计；
+    # 登录类接口由登录逻辑自行记（带用户名/成败，见 dbadmin_login/om_auth_login），此处不重复
+    if path in _DBADMIN_AUTH_EXEMPT_PATHS or any(path.startswith(p) for p in _DBADMIN_AUTH_EXEMPT_PREFIXES):
+        if "/auth/" not in path:
+            await audit_write("anonymous", request.method, path, 200, client_ip, "exempt", label=route_label)
+        return
+
     is_om_high_risk = any(path.startswith(p) for p in _OM_HIGH_RISK_PREFIXES)
 
     # 1) OM token（ADMIN_PASSWORD HMAC 体系）— 任意写路径都有效
     om_token = request.headers.get("X-Om-Token", "")
     if om_token and _om_verify_token(request):
+        await audit_write("om", request.method, path, 200, client_ip, "om_token", label=route_label)
         return   # OM token 有效，放行（含高危路径）
 
     # 2) db-admin token（peg_main.t_user 账号体系）— 高危路径拒绝
@@ -114,15 +177,71 @@ async def _dbadmin_auth_dependency(request: Request):
         if dbadmin_token:
             try:
                 from apps.common.monitor.db_admin_actions import _dbadmin_validate
-                if await _dbadmin_validate(dbadmin_token) is not None:
+                actor = await _dbadmin_validate(dbadmin_token)
+                if actor is not None:
+                    await audit_write(actor, request.method, path, 200, client_ip, "dbadmin_token", label=route_label)
                     return   # db-admin token 有效，放行（仅限非高危路径）
             except Exception:
                 pass
 
+    # 拒绝：401 也记一笔（便于追踪未授权尝试）
+    await audit_write("anonymous", request.method, path, 401, client_ip, "unauthorized", label=route_label)
     raise HTTPException(status_code=401, detail="unauthorized")
 
 
 router = APIRouter(prefix="/monitor/api", tags=["monitor"], dependencies=[Depends(_dbadmin_auth_dependency)])
+
+
+@router.get("/audit/logs",
+    tags=["监控 - 审计"],
+    summary="操作审计日志查询")
+async def get_audit_logs(
+    request: Request,
+    page: int = Query(1, ge=1, description="页码"),
+    page_size: int = Query(100, ge=1, le=500, description="每页条数"),
+    actor: str = Query("", description="按用户名过滤（模糊）"),
+    status: int = Query(0, description="按状态码过滤（0=全部）"),
+):
+    """操作审计日志查询：按时间倒序，分页返回。
+    审计含用户名/IP/操作轨迹（敏感信息），不走 GET 匿名放行口径，路由内要求
+    有效 db-admin 或 OM token（防侦察）。
+    """
+    # 路由级收紧：两种 token 任一有效即可读
+    ok = False
+    dbadmin_token = request.headers.get("X-DbAdmin-Token", "")
+    if dbadmin_token:
+        try:
+            from apps.common.monitor.db_admin_actions import _dbadmin_validate
+            ok = await _dbadmin_validate(dbadmin_token) is not None
+        except Exception:
+            ok = False
+    if not ok and not _om_verify_token(request):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    try:
+        import sqlite3
+        conn = sqlite3.connect(str(SQLITE_DB_PATH), timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        where, params = "WHERE 1=1", []
+        if actor:
+            # 转义 LIKE 通配符，避免用户输入的 %/_ 扩大匹配面（配合 ESCAPE \）
+            safe = actor.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            where += " AND actor LIKE ? ESCAPE '\\'"
+            params.append(f"%{safe}%")
+        if status:
+            where += " AND status = ?"
+            params.append(status)
+
+        total = conn.execute(f"SELECT COUNT(*) FROM monitor_audit_log {where}", params).fetchone()[0]
+        offset = (page - 1) * page_size
+        rows = conn.execute(
+            f"SELECT ts, actor, method, path, status, ip, detail FROM monitor_audit_log {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            params + [page_size, offset],
+        ).fetchall()
+        conn.close()
+        return {"success": True, "total": total, "page": page, "page_size": page_size,
+                "rows": [dict(r) for r in rows]}
+    except Exception as e:
+        return {"success": False, "error": str(e), "rows": [], "total": 0}
 
 
 @router.get("/health", response_model=HealthStatus,
@@ -3255,6 +3374,7 @@ async def om_auth_login(request: Request):
 
     client_ip = request.client.host if request.client else "unknown"
     if _om_is_fail_blocked(client_ip):
+        await audit_write("om", "POST", "/monitor/api/om/auth/login", 429, client_ip, "login_locked")
         return JSONResponse(status_code=429, content={"success": False, "error": "too_many_attempts"})
 
     try:
@@ -3275,6 +3395,7 @@ async def om_auth_login(request: Request):
 
     if not _hmac.compare_digest(expected, hmac_result):
         _om_record_fail(client_ip)
+        await audit_write("om", "POST", "/monitor/api/om/auth/login", 401, client_ip, "login_wrong_password")
         return JSONResponse(status_code=401, content={"success": False, "error": "wrong_password"})
 
     _om_reset_fail(client_ip)
@@ -3283,6 +3404,7 @@ async def om_auth_login(request: Request):
     expires = time.time() + _OM_SESSION_TTL
     _OM_SESSIONS[token] = {"expires": expires}
 
+    await audit_write("om", "POST", "/monitor/api/om/auth/login", 200, client_ip, "login_ok")
     return {
         "success": True,
         "token": token,

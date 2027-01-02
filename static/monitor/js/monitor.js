@@ -3021,7 +3021,7 @@ async function clearAlerts() {
     }
     
     try {
-        await DbAdminAuth.fetch(`${API_BASE}/alerts/clear`, { method: 'POST' });
+        await fetch(`${API_BASE}/alerts/clear`, { method: 'POST' });
         previousAlerts = [];
 
         unreadAlertsCount = 0;
@@ -3377,10 +3377,58 @@ function switchPage(pageName) {
         fetchBinlogListenerStatus();
     } else if (pageName === 'logs') {
         fetchLogsPage();
+    } else if (pageName === 'audit') {
+        loadAuditLogs();
     }
 
     // 统一校准快速轮询：进入 scheduler 页签启动，离开则停止（内部按 currentPage 判断）
     ensureSchedulerFastPoll();
+}
+
+
+// ========== 操作审计页签 ==========
+
+async function loadAuditLogs() {
+    const actor = document.getElementById('audit-filter-actor').value.trim();
+    const status = document.getElementById('audit-filter-status').value;
+    const tbody = document.getElementById('audit-tbody');
+    const meta = document.getElementById('audit-meta');
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:#6b7280;">加载中…</td></tr>';
+    try {
+        const params = new URLSearchParams();
+        if (actor) params.set('actor', actor);
+        if (status && status !== '0') params.set('status', status);
+        // 审计是敏感数据（用户名/IP/操作轨迹），后端路由级要求 token，走 DbAdminAuth.fetch
+        const resp = await DbAdminAuth.fetch(`/monitor/api/audit/logs?${params.toString()}`);
+        const data = await resp.json();
+        if (!data.success || !data.rows || data.rows.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:#6b7280;">暂无记录</td></tr>';
+            meta.textContent = '共 0 条';
+            return;
+        }
+        // 所有入库字段一律 escapeHtml：path/detail 可能来自攻击者可控的 URL（存储型 XSS 防线）
+        tbody.innerHTML = data.rows.map((r, i) => {
+            const methodClass = escapeHtml((r.method || '').toLowerCase());
+            const statusClass = r.status >= 400 ? 'error' : (r.status >= 300 ? 'warning' : 'success');
+            return `<tr>
+                <td class="font-mono" style="text-align:center;">${i + 1}</td>
+                <td class="font-mono" style="white-space:nowrap;">${escapeHtml(r.ts || '')}</td>
+                <td class="font-mono"><strong>${escapeHtml(r.actor || '')}</strong></td>
+                <td style="text-align:center;"><span class="api-method ${methodClass}">${escapeHtml(r.method || '')}</span></td>
+                <td class="font-mono" style="font-size:12px; max-width:30%; word-break:break-all;">${escapeHtml(r.path || '')}</td>
+                <td><span class="api-status ${statusClass}">${escapeHtml(String(r.status ?? ''))}</span></td>
+                <td class="font-mono" style="font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(r.ip || '-')}</td>
+                <td style="font-size:12px; color:#6b7280;">${escapeHtml(r.detail || '')}</td>
+            </tr>`;
+        }).join('');
+        meta.textContent = `共 ${data.total} 条，第 ${data.page} 页`;
+    } catch (e) {
+        if (e.code === 'unauthorized') {
+            tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:#6b7280;">需登录 db-admin 账号后查看</td></tr>';
+            return;
+        }
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:#dc2626;">加载失败: ${escapeHtml(e.message || String(e))}</td></tr>`;
+    }
 }
 
 
@@ -3565,7 +3613,7 @@ async function flushAllEvents() {
     }
     
     try {
-        await DbAdminAuth.fetch(`${API_BASE}/events/flush`, { method: 'POST' });
+        await fetch(`${API_BASE}/events/flush`, { method: 'POST' });
         fetchEventStats();
     } catch (error) {
         console.error('刷新事件失败:', error);
@@ -3581,7 +3629,7 @@ async function flushEvent(eventType) {
     }
     
     try {
-        await DbAdminAuth.fetch(`${API_BASE}/events/flush?event_type=${encodeURIComponent(eventType)}`, { method: 'POST' });
+        await fetch(`${API_BASE}/events/flush?event_type=${encodeURIComponent(eventType)}`, { method: 'POST' });
         fetchEventStats();
     } catch (error) {
         console.error('刷新事件失败:', error);
@@ -3601,7 +3649,7 @@ async function resetEventStats() {
         return;
     }
     try {
-        await DbAdminAuth.fetch(`${API_BASE}/events/reset-stats`, { method: 'POST' });
+        await fetch(`${API_BASE}/events/reset-stats`, { method: 'POST' });
         fetchEventStats();
     } catch (error) {
         console.error('重置事件统计失败:', error);
@@ -4717,7 +4765,7 @@ async function resetAPIStats() {
     }
     
     try {
-        await DbAdminAuth.fetch(`${API_BASE}/http/reset`, { method: 'POST' });
+        await fetch(`${API_BASE}/http/reset`, { method: 'POST' });
         fetchAPIRequests();
     } catch (error) {
         console.error('重置 API 统计失败:', error);
@@ -6548,7 +6596,7 @@ async function resetOutboundStats() {
     }
     
     try {
-        const response = await DbAdminAuth.fetch(`${API_BASE}/outbound-http/reset`, { method: 'POST' });
+        const response = await fetch(`${API_BASE}/outbound-http/reset`, { method: 'POST' });
         const data = await response.json();
         alert(data.message);
         fetchOutboundRequests();
@@ -7553,7 +7601,7 @@ async function refreshDeadLetterStats() {
 // 清空DeadLetter队列
 async function clearDeadLetters() {
     try {
-        const response = await DbAdminAuth.fetch(`${API_BASE}/dead-letter/clear`, {
+        const response = await fetch(`${API_BASE}/dead-letter/clear`, {
             method: 'POST'
         });
         const data = await response.json();

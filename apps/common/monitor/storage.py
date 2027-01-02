@@ -1188,6 +1188,27 @@ async def clean_all_old_data(days: int = MONITOR_RETENTION_DAYS):
     except Exception as e:
         logger.fail("失败操作记录表清理", "", str(e))
 
+    # 清理操作审计日志（monitor_audit_log）：保留期故意比业务快照长（90 天），
+    # 审计需要回溯窗口；ts 列是带 TIMEZONE_OFFSET 的本地时间串，cutoff 同口径比较
+    try:
+        logger.info("开始清理操作审计日志...")
+        import sqlite3
+        from core.settings import SQLITE_DB_PATH, TIMEZONE_OFFSET
+        cutoff_local = (
+            datetime.now(timezone.utc) + timedelta(minutes=TIMEZONE_OFFSET) - timedelta(days=90)
+        ).strftime("%Y-%m-%d %H:%M:%S")
+        conn = sqlite3.connect(str(SQLITE_DB_PATH), timeout=5.0)
+        try:
+            cur = conn.execute("DELETE FROM monitor_audit_log WHERE ts < ?", (cutoff_local,))
+            audit_deleted = cur.rowcount or 0
+            conn.commit()
+        finally:
+            conn.close()
+        deleted_count += audit_deleted
+        logger.success(f"操作审计日志清理（删除 {audit_deleted} 条）")
+    except Exception as e:
+        logger.fail("操作审计日志清理", "", str(e))
+
     # 说明：VACUUM 不再随每小时清理任务触发（历史上每小时 :30 触发一次，
     # WAL 库 VACUUM 持全局排他锁可达数十秒，期间本进程所有 SQLite 读写排队，
     # 表现为 failed_operations 轮询与 api_requests 点查恒定 56~63s 慢查询）。
