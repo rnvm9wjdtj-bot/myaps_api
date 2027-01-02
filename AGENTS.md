@@ -718,6 +718,25 @@ gunicorn -c scripts/deploy/gunicorn.conf.py main:app
 - 监控面板重启服务功能已下线，统一迁移至 OM 页原地重启入口
 - 部署告警会落盘，`.env` 写入后自动回读校验
 
+### 监控运维缺失项（待补，按优先级）
+
+> 这些是当前监控/运维体系**已知缺口**，未实现。后续做监控增强时按此清单补，避免重复评估。
+
+| 优先级 | 缺失项 | 现状 | 建议做法 |
+|---|---|---|---|
+| **P0** | 配置变更 Diff 预览 | `save_config_file` 纯覆盖写（[routers.py](apps/common/monitor/routers.py)），改之前不知改了啥 | 保存前调 `difflib.unified_diff` 生成旧 vs 新对比，前端确认才真写；旧值实时从磁盘读，**不强制每版全量存档** |
+| **P1** | 配置历史版本回滚 | 误改 `.env`/`project.json` 后无后悔药 | SQLite 表 `config_change_log(ts, actor, kind, old_snapshot)`，每个 kind 只留最近 10 份全量，更早的只留 diff 摘要 |
+| **P1** | db-admin 写操作回滚 | action 结构化 UPDATE/DELETE 直接 commit，无 undo；误写主账套数据无后悔药 | **框架自动生成反向操作，租户无需定义 undo 函数**：①执行前逐行 SELECT 当前值存 before image（SQLite 表 `db_admin_undo(ts, actor, table_name, action_id, key_json, before_json)`）；②UPDATE 类回滚 = 把 before_json 旧值写回，DELETE 类回滚 = 整行重新 INSERT；③前端动作成功后显示「↩ 撤销本次」按钮；④边界：回滚时对比当前值，已被他人修改则提示人工确认 |
+| **P1** | 资源趋势图 | resource 只有当前快照，看不到劣化曲线 | 复用 SQLite 历史采样画 24h 趋势 |
+| **P2** | 一键诊断包导出 | 出问题要手动各处截图 | 打包 logs/health/resource/db 状态 + 审计导出 |
+
+### 告警出口（Reminder 体系）
+
+- **两头原则落地**：通用层 `globalobjects/reminder.py` 只界定告警种类（`RemindType`）和冷却去重（7200s），**出口完全由租户注入**。
+- **租户接入方式**：在 `project_files/{租户}/remind.py` 实例化 `QqEmailReminder` / `TencentSmsReminder`，调 `regist_to_manager([...])` 注册要接收的告警类型。示例见 [JYHDXS/remind.py](project_files/JYHDXS/remind.py) 的注释块。
+- **bus vs ops 分工**：`bus_reminder` 挂 `@event_batch_handler` 负责业务数据同步结果（binlog→ERP 推送）；`ops_reminder` 才是 monitor 运维告警出口（资源/DB/binlog）。**不要混注册**。
+- **未注册 = 静默丢弃**：`trigger_remind` 无任何回调时直接返回，不报错、不影响面板运行——没配 remind 的租户安全。
+
 ## 主账套数据管理（db-admin）
 
 `/monitor/db-admin` 提供主账套（`MYAPS_MAIN_DB`）表浏览 + 预设批量改功能。后端 [apps/common/monitor/db_admin_actions.py](apps/common/monitor/db_admin_actions.py)，前端 [static/monitor/db-admin.html](static/monitor/db-admin.html) + [static/monitor/js/db-admin.js](static/monitor/js/db-admin.js)。
