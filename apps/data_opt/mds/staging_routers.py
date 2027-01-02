@@ -492,6 +492,8 @@ async def sync_to_production(
         reset_retry: 是否重置重试次数（将retry_count设为0）
         skip_truncate: 刷新模式分批调用时，后续批次跳过 TRUNCATE
     """
+    # 审计成败标记：try/except 内赋值，finally 兜底引用（防 NameError 导致审计丢失）
+    audit_state = "unknown"
     try:
         # 依赖失效传播：推送前先降级引用键已消失的 sync_error/relation_pass/synced 记录
         await propagate_dependency_removal()
@@ -547,6 +549,7 @@ async def sync_to_production(
             for db_name, stats in all_stats.items()
         ]
         
+        audit_state = f"success=1,同步{total_synced}条,失败{total_failed}条,移除{total_removed}条"
         return standard_response(
             success=1,
             message=f"同步完成: {len(target_db_list)}个账套, 成功{total_synced}条, 删除{total_removed}条, 去重失败{total_dedup}条, 其他失败{total_failed}条",
@@ -561,8 +564,24 @@ async def sync_to_production(
             }
         )
     except Exception as e:
+        audit_state = f"success=0,err={str(e)[:200]}"
         logger.error(f"推送失败 [{table_name}]: {str(e)}")
         return standard_response(success=0, message=str(e))
+    finally:
+        # 审计：记录推送主账套行为（无论成功失败）
+        try:
+            from apps.common.monitor.routers import audit_write, _om_verify_token
+            from apps.common.monitor.db_admin_actions import _dbadmin_validate, _dbadmin_client_ip
+            token = request.headers.get("X-DbAdmin-Token", "")
+            actor = await _dbadmin_validate(token) if token else ("om" if _om_verify_token(request) else "unknown")
+            await audit_write(
+                actor=actor, method="POST", path=f"/api/mds/sync/{table_name}",
+                status=200, ip=_dbadmin_client_ip(request),
+                detail=f"mode={mode},target_dbs={target_dbs},{audit_state}",
+                label=f"MDS推送主账套({table_name})"
+            )
+        except Exception:
+            pass
 
 
 @rt.post("/sync_all", summary="同步所有缓冲表数据到正式表")
@@ -576,6 +595,8 @@ async def sync_all_to_production(
     table_name: Optional[str] = Query(None, description="指定模块表名，为空则处理全部")
 ):
     """按依赖顺序同步所有缓冲表数据到正式表（默认全部账套，多账套两步提交），支持指定单个模块；每表自动分批推送直至推完或达到单请求总预算"""
+    # 审计成败标记：try/except 内赋值，finally 兜底引用（防 NameError 导致审计丢失）
+    audit_state = "unknown"
     try:
         # 依赖失效传播：推送前先降级引用键已消失的记录
         await propagate_dependency_removal()
@@ -639,14 +660,82 @@ async def sync_all_to_production(
                 incomplete = True
             all_stats[tbl] = merged
 
+        audit_state = "success=1" + (",incomplete" if incomplete else "")
         return standard_response(
             success=1,
             message="同步完成" if not incomplete else "单次推送已达预算，部分数据未推送，请再次执行",
             data=all_stats
         )
     except Exception as e:
+        audit_state = f"success=0,err={str(e)[:200]}"
         logger.error(f"批量同步失败: {str(e)}")
         return standard_response(success=0, message=str(e))
+    finally:
+        # 审计：全表推送主账套行为（无论成功失败）
+        # detail/label 只引用参数级变量（target_dbs/table_name），不引用 try 内赋值的
+        # target_db_list/tables_to_process——异常发生在赋值前时 finally 仍可写审计
+        try:
+            from apps.common.monitor.routers import audit_write, _om_verify_token
+            from apps.common.monitor.db_admin_actions import _dbadmin_validate, _dbadmin_client_ip
+            token = request.headers.get("X-DbAdmin-Token", "")
+            actor = await _dbadmin_validate(token) if token else ("om" if _om_verify_token(request) else "unknown")
+            await audit_write(
+                actor=actor, method="POST", path="/api/mds/sync_all",
+                status=200, ip=_dbadmin_client_ip(request),
+                detail=f"target_dbs={target_dbs or 'all'},tables={table_name or 'all'},{audit_state}",
+                label=f"MDS推送主账套({table_name or '全表'})"
+            )
+        except Exception:
+            pass
+
+
+@rt.get("/audit/logs", summary="MDS推送主账套审计日志查询")
+async def get_mds_audit_logs(
+    request: Request,
+    page: int = Query(1, ge=1, description="页码"),
+    page_size: int = Query(100, ge=1, le=500, description="每页条数"),
+    actor: str = Query("", description="按用户名过滤（模糊）"),
+    status: int = Query(0, description="按状态码过滤（0=全部）"),
+):
+    """MDS 范围审计日志查询：只返回 MDS 推送主账套的记录（path 列以 'MDS推送主账套(' 开头）。
+    与 monitor 页面共用 monitor_audit_log 表，但过滤条件不同，两边各自只看自己的范围。
+    鉴权走 _mds_auth_dependency（db-admin token）。
+    """
+    conn = None
+    try:
+        import sqlite3
+        from core.settings import SQLITE_DB_PATH
+        conn = sqlite3.connect(str(SQLITE_DB_PATH), timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        # MDS 审计的 path 列存的是 label（"MDS推送主账套(...)"），用前缀过滤
+        where, params = "WHERE path LIKE ? ESCAPE '\\'", ["MDS推送主账套(%"]
+        if actor:
+            safe = actor.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            where += " AND actor LIKE ? ESCAPE '\\'"
+            params.append(f"%{safe}%")
+        if status:
+            where += " AND status = ?"
+            params.append(status)
+
+        total = conn.execute(f"SELECT COUNT(*) FROM monitor_audit_log {where}", params).fetchone()[0]
+        offset = (page - 1) * page_size
+        rows = conn.execute(
+            f"SELECT ts, actor, method, path, status, ip, detail FROM monitor_audit_log {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            params + [page_size, offset],
+        ).fetchall()
+
+        return {
+            "success": True,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "rows": [dict(r) for r in rows]
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e), "rows": [], "total": 0}
+    finally:
+        if conn:
+            conn.close()
 
 
 @rt.get("/errors/{table_name}", summary="获取校验错误列表")

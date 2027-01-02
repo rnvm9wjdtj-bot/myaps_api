@@ -178,6 +178,9 @@
                 <a href="/monitor" class="header-link me-3">
                     <i class="bi bi-speedometer2"></i> <span data-i18n="mds.app.monitor">监控</span>
                 </a>
+                <a href="javascript:void(0)" class="header-link me-3" id="auditEntryBtn" onclick="openAuditModal()">
+                    <i class="bi bi-journal-text"></i> <span data-i18n="mds.app.audit">审计</span>
+                </a>
                 <span class="mds-user-badge me-3" id="user-badge" style="display:none;">
                     <span id="user-info"></span>
                     <button class="mds-logout-btn" id="logout-btn" title="登出">⏻</button>
@@ -443,6 +446,48 @@
         </div>
     </div>
 
+    <!-- 审计详情模态框 -->
+    <div class="modal fade" id="auditModal" tabindex="-1">
+        <div class="modal-dialog modal-xl modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title"><i class="bi bi-journal-text"></i> MDS 推送主账套 · 审计日志</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="d-flex align-items-center mb-3 gap-2">
+                        <span class="text-muted small">共 <strong id="auditTotal">0</strong> 条</span>
+                        <button class="btn btn-sm btn-outline-primary ms-auto" onclick="loadAuditLogs(1)">
+                            <i class="bi bi-arrow-clockwise"></i> 刷新
+                        </button>
+                    </div>
+                    <div class="table-responsive" style="max-height: 500px; overflow-y: auto;">
+                        <table class="table table-sm table-hover table-bordered" style="font-family: monospace; font-size: 0.85rem;">
+                            <thead class="table-light" style="position: sticky; top: 0; z-index: 1;">
+                                <tr>
+                                    <th>时间</th>
+                                    <th>用户</th>
+                                    <th>操作</th>
+                                    <th style="width: 60px;">状态</th>
+                                    <th style="width: 120px;">IP</th>
+                                    <th>详情</th>
+                                </tr>
+                            </thead>
+                            <tbody id="auditTableBody">
+                                <tr><td colspan="6" class="text-center text-muted">加载中...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="d-flex align-items-center mt-3">
+                        <button class="btn btn-sm btn-outline-secondary" id="auditPrevBtn" onclick="loadAuditLogs(auditState.page-1)">上一页</button>
+                        <span class="mx-3 small">第 <span id="auditPageNum">1</span> 页</span>
+                        <button class="btn btn-sm btn-outline-secondary" id="auditNextBtn" onclick="loadAuditLogs(auditState.page+1)">下一页</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script src="/static/monitor/js/dbadmin-auth.js?v=20270102-1"></script>
     <script src="/static/monitor/js/om-auth.js?v=20270102-1"></script>
     <script src="/static/mds/js/mds-fetch-bridge.js?v=20270102-1"></script>
@@ -492,6 +537,70 @@
     <script src="/static/mds/js/global-ops-controller.js?v=20270102-1"></script>
     <script src="/static/mds/js/migrate-controller.js?v=20270102-2"></script>
     <script>
+        // ==============================================
+        // 审计详情（MDS 推送主账套范围）
+        // ==============================================
+        var auditState = { page: 1, pageSize: 50, total: 0, modal: null };
+
+        function openAuditModal() {
+            if (!auditState.modal) {
+                auditState.modal = new bootstrap.Modal(document.getElementById('auditModal'));
+            }
+            auditState.modal.show();
+            loadAuditLogs(1);
+        }
+
+        async function loadAuditLogs(page) {
+            if (page < 1) page = 1;
+            auditState.page = page;
+            try {
+                const resp = await fetch(`/api/mds/audit/logs?page=${page}&page_size=${auditState.pageSize}`, {
+                    method: 'GET',
+                    headers: { 'Accept': 'application/json' }
+                });
+                const data = await resp.json();
+                renderAuditRows(data);
+            } catch (e) {
+                document.getElementById('auditTableBody').innerHTML =
+                    '<tr><td colspan="6" class="text-center text-danger">加载失败: ' + e.message + '</td></tr>';
+            }
+        }
+
+        function renderAuditRows(data) {
+            auditState.total = data.total || 0;
+            document.getElementById('auditTotal').textContent = auditState.total;
+            document.getElementById('auditPageNum').textContent = auditState.page;
+
+            const rows = data.rows || [];
+            if (rows.length === 0) {
+                document.getElementById('auditTableBody').innerHTML =
+                    '<tr><td colspan="6" class="text-center text-muted">暂无审计记录</td></tr>';
+            } else {
+                document.getElementById('auditTableBody').innerHTML = rows.map(r => {
+                    const statusColor = r.status === 200 ? '#198754' : '#dc3545';
+                    return `<tr>
+                        <td style="white-space:nowrap">${r.ts || ''}</td>
+                        <td>${escHtml(r.actor)}</td>
+                        <td>${escHtml(r.path)}</td>
+                        <td style="color:${statusColor}; font-weight:600">${r.status}</td>
+                        <td style="font-size:0.8rem">${escHtml(r.ip || '')}</td>
+                        <td style="font-size:0.78rem; color:#6c757d">${escHtml(r.detail || '')}</td>
+                    </tr>`;
+                }).join('');
+            }
+
+            const maxPage = Math.max(1, Math.ceil(auditState.total / auditState.pageSize));
+            document.getElementById('auditPrevBtn').disabled = (auditState.page <= 1);
+            document.getElementById('auditNextBtn').disabled = (auditState.page >= maxPage);
+        }
+
+        function escHtml(s) {
+            if (!s) return '';
+            const div = document.createElement('div');
+            div.textContent = s;
+            return div.innerHTML;
+        }
+
         // 全局 fetch 桥安装：置于所有控制器脚本之后——om-auth.js 与 migrate-controller.js
         // 模块加载时各自捕获原生 window.fetch 快照（OM 握手/迁移请求不经桥），
         // 安装必须晚于它们；页面数据请求均发生在 DOMContentLoaded 之后，此时桥已就绪。

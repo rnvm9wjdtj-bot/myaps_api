@@ -710,6 +710,7 @@ window.__i18n_en_US__ = {
     'mds.app.guide': 'User Guide',
     'mds.app.apiDoc': 'API Docs',
     'mds.app.monitor': 'Monitor',
+    'mds.app.audit': 'Audit',
     
     // ============ Navigation ============
     'mds.nav.material': 'Material',
